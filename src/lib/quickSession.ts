@@ -239,15 +239,6 @@ export function planNewSession(input: NewSessionPlanInput): NewSessionPlan {
     if (defaultProject?.path.trim()) projectPath = defaultProject.path.trim();
   }
 
-  if (inView?.emptyNew && (!explicitAgent || explicitAgent.id === inView.agentId)) {
-    const shown = inView.projectPath?.trim() || null;
-    const sameProject =
-      projectPath && shown
-        ? projectKeyOf(projectPath, roster.projects) === projectKeyOf(shown, roster.projects)
-        : !projectPath && !shown && (!preferredAgent || preferredAgent.id === inView.agentId);
-    if (sameProject) return { kind: 'reuse' };
-  }
-
   let agent: AgentConfig | null = explicitAgent;
   let agentSource: AgentSource | 'fallback' = 'explicit';
   if (!agent && hasProjectContext && projectPath) {
@@ -268,6 +259,19 @@ export function planNewSession(input: NewSessionPlanInput): NewSessionPlan {
     // No rule names an agent: open on the nearest one and leave the choice to the composer.
     agent = preferredAgent ?? byId(inView?.agentId) ?? roster.agents[0] ?? null;
     agentSource = 'fallback';
+  }
+
+  if (inView?.emptyNew && (!explicitAgent || explicitAgent.id === inView.agentId)) {
+    const shown = inView.projectPath?.trim() || null;
+    const sameProject =
+      projectPath && shown
+        ? projectKeyOf(projectPath, roster.projects) === projectKeyOf(shown, roster.projects)
+        : !projectPath && !shown;
+    // Never reuse an untouched draft belonging to another agent when the selected sidebar chip
+    // resolves to a different agent.
+    const agentCompatible =
+      !preferredAgent || preferredAgent.id === inView.agentId || agent?.id === inView.agentId;
+    if (sameProject && agentCompatible) return { kind: 'reuse' };
   }
 
   return {

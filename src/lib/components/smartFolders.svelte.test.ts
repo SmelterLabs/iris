@@ -77,9 +77,16 @@ beforeEach(async () => {
   vi.mocked(onEventsMissed).mockImplementation((fn) => { listeners.add(fn); return () => listeners.delete(fn); });
   refresh = () => listeners.forEach((fn) => fn());
   // One answer brings a host's sessions with its state and its approvals.
-  vi.mocked(ipc.listAllSessions).mockImplementation(async () => ({
-    sessions: rows, errors: [], health: (await ipc.getHostsHealth())[0], approvals: await ipc.listPendingApprovals(),
-  }));
+  vi.mocked(ipc.listAllSessions).mockImplementation(async () => {
+    const pending = await ipc.listPendingApprovals();
+    return {
+      sessions: rows,
+      errors: [],
+      health: (await ipc.getHostsHealth())[0],
+      approvals: pending.approvals,
+      approvalCoverage: pending.coverage,
+    };
+  });
   vi.mocked(ipc.getSessionMessages).mockResolvedValue([{ id: 1, role: 'user', content: 'Check links' }]);
   vi.mocked(ipc.getModelOptions).mockResolvedValue({ model: 'demo', provider: 'test', providers: [] });
   vi.mocked(ipc.patchSession).mockImplementation(async (_, id, patch) => ({
@@ -220,11 +227,14 @@ it('counts unread sessions on the folder header and leaves separated ones off th
 
 it('reports an external approval while collapsed and answers it from the original folder row', async () => {
   saved.smartFolders = [checks];
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([{
-    agentId: 'local-root', hostId: 'local', sessionId: 'links', requestId: 'req',
-    runId: 'run', executionGeneration: 3, tool: 'example', command: null,
-    description: 'Verify links', choices: ['once', 'deny'], reason: null,
-  }]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({
+    approvals: [{
+      agentId: 'local-root', hostId: 'local', sessionId: 'links', requestId: 'req',
+      runId: 'run', executionGeneration: 3, tool: 'example', command: null,
+      description: 'Verify links', choices: ['once', 'deny'], reason: null,
+    }],
+    coverage: [{ agentId: 'local-root', hostId: 'local', status: 'current' }],
+  });
   vi.mocked(ipc.respondPendingApproval).mockResolvedValue({});
   await open();
   expect(query(folder).textContent).toContain('1 needs approval');

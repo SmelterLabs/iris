@@ -15,11 +15,13 @@ import {
   gatewaySubagentModelFor,
   globalModelAvailability,
   mergeModelOptions,
+  modelAvailability,
   moveFallback,
   nextFallbackModel,
   orphanedOverrides,
   parseAgentSettings,
   parseSubagentModel,
+  peerDiscoveredDefaultCandidate,
   removeAgentOverride,
   removeFallbackAt,
   replaceFallbackAt,
@@ -621,5 +623,43 @@ describe('sub-agent default model and effort', () => {
         { model: SMALL, reasoningEffort: 'low' },
       ),
     ).toBe(true);
+  });
+
+  it('never treats peer-discovered models as verified defaults and flags them for target refresh', () => {
+    const rawTarget: ModelOptionsResponse = {
+      model: 'alpha-large',
+      provider: 'provider-alpha',
+      providers: [
+        {
+          slug: 'provider-alpha',
+          name: 'Provider Alpha',
+          isCurrent: true,
+          isUserDefined: false,
+          authenticated: true,
+          models: ['alpha-large'],
+          featuredModels: ['alpha-large'],
+        },
+      ],
+    };
+    const displayWithPeer: ModelOptionsResponse = {
+      ...rawTarget,
+      providers: [
+        {
+          ...rawTarget.providers[0],
+          models: ['alpha-large', 'alpha-small'],
+          peerDiscoveredModels: ['alpha-small'],
+        },
+      ],
+    };
+    const s = setAgentDefaultModel(settings(), ALPHA, SMALL);
+
+    // Peer-only model is NOT treated as offered/verified even when present on displayOptions.
+    expect(modelAvailability(displayWithPeer, SMALL)).toBe('missing');
+    expect(resolveSessionStartModel(s, ALPHA, displayWithPeer)).toBeNull();
+    // Helper identifies it as a peer-discovered default candidate so the caller refreshes target first.
+    expect(peerDiscoveredDefaultCandidate(s, ALPHA, rawTarget, displayWithPeer)).toEqual(SMALL);
+    // Once target profile verifies it directly, it becomes offered and no refresh is needed.
+    expect(peerDiscoveredDefaultCandidate(s, ALPHA, LOCAL, LOCAL)).toBeNull();
+    expect(resolveSessionStartModel(s, ALPHA, LOCAL)).toEqual(SMALL);
   });
 });

@@ -141,8 +141,10 @@ beforeEach(async () => {
     return found;
   });
   vi.mocked(ipc.listPendingApprovals).mockImplementation(async (agentIds) => {
-    if (!agentIds) return [...approvalsByAgent.values()].flat();
-    return agentIds.flatMap((id) => approvalsByAgent.get(id) ?? []);
+    const approvals = !agentIds
+      ? [...approvalsByAgent.values()].flat()
+      : agentIds.flatMap((id) => approvalsByAgent.get(id) ?? []);
+    return { approvals, coverage: [] };
   });
   vi.mocked(ipc.getSessionMessages).mockResolvedValue({ data: [{ id: 1, role: 'user', content: 'Hi' }] });
   vi.mocked(ipc.getModelOptions).mockResolvedValue({ model: 'demo', provider: 'test', providers: [] });
@@ -432,7 +434,7 @@ it('recovers cleanly from a gateway restart seq reset (500 -> 1) and resumes tar
 
 it('discards stale targeted fetches resolving after refreshAll while preserving changes that arrive mid-refreshAll', async () => {
   const staleSession = deferred<SessionSummary>();
-  const staleApprovals = deferred<GatewayPendingApproval[]>();
+  const staleApprovals = deferred<{ approvals: GatewayPendingApproval[]; coverage: [] }>();
   vi.mocked(ipc.getSession).mockImplementationOnce(() => staleSession.promise);
   vi.mocked(ipc.listPendingApprovals).mockImplementationOnce(() => staleApprovals.promise);
 
@@ -460,7 +462,10 @@ it('discards stale targeted fetches resolving after refreshAll while preserving 
   staleSession.resolve(
     makeSession({ id: 's-other', title: 'Stale Targeted', titleSource: 'user', updatedAt: 700, messageCount: 5 }),
   );
-  staleApprovals.resolve([approval('agent-alpha', 'host-local', 's-other', 'req-stale')]);
+  staleApprovals.resolve({
+    approvals: [approval('agent-alpha', 'host-local', 's-other', 'req-stale')],
+    coverage: [],
+  });
   await settle(50);
 
   expect(sidebarTitles().join(' | ')).toContain('Fresh From Full');
@@ -545,7 +550,7 @@ it('shows and clears non-live cron approvals promptly and ignores out-of-order s
   expect(document.body.textContent).toContain('2 Approvals Pending');
 
   // Overlap two targeted approval fetches for agent-alpha: #1 hangs with stale approval, #2 resolves fast with [].
-  const slowApproval = deferred<GatewayPendingApproval[]>();
+  const slowApproval = deferred<{ approvals: GatewayPendingApproval[]; coverage: [] }>();
   vi.mocked(ipc.listPendingApprovals).mockImplementationOnce(() => slowApproval.promise);
   pushSessionsChanged({
     hostId: 'host-local',
@@ -565,7 +570,10 @@ it('shows and clears non-live cron approvals promptly and ignores out-of-order s
   expect(document.body.textContent).toContain('1 Approval Pending');
 
   // Late stale response #1 must NOT resurrect the resolved approval.
-  slowApproval.resolve([approval('agent-alpha', 'host-local', 's-cron', 'req-cron')]);
+  slowApproval.resolve({
+    approvals: [approval('agent-alpha', 'host-local', 's-cron', 'req-cron')],
+    coverage: [],
+  });
   await settle(50);
   expect(document.body.textContent).toContain('1 Approval Pending');
 });
@@ -582,8 +590,10 @@ it('isolates per-agent approval fetch failures without wiping siblings and recon
   approvalsByAgent.set('agent-beta', []);
   vi.mocked(ipc.listPendingApprovals).mockImplementation(async (agentIds) => {
     if (agentIds?.includes('agent-alpha')) throw new Error('gateway timeout');
-    if (!agentIds) return [...approvalsByAgent.values()].flat();
-    return agentIds.flatMap((id) => approvalsByAgent.get(id) ?? []);
+    const approvals = !agentIds
+      ? [...approvalsByAgent.values()].flat()
+      : agentIds.flatMap((id) => approvalsByAgent.get(id) ?? []);
+    return { approvals, coverage: [] };
   });
 
   pushSessionsChanged({
@@ -602,8 +612,10 @@ it('isolates per-agent approval fetch failures without wiping siblings and recon
   // Next remoteRunning poll reconciles once alpha recovers and clears its resolved approval.
   approvalsByAgent.set('agent-alpha', []);
   vi.mocked(ipc.listPendingApprovals).mockImplementation(async (agentIds) => {
-    if (!agentIds) return [...approvalsByAgent.values()].flat();
-    return agentIds.flatMap((id) => approvalsByAgent.get(id) ?? []);
+    const approvals = !agentIds
+      ? [...approvalsByAgent.values()].flat()
+      : agentIds.flatMap((id) => approvalsByAgent.get(id) ?? []);
+    return { approvals, coverage: [] };
   });
   await settle(16_000);
   expect(document.body.textContent).toContain('1 Approval Pending');

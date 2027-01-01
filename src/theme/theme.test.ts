@@ -465,7 +465,7 @@ describe('Dusk to Morning Glass theme', () => {
       expect(licence).toContain('SIL OPEN FONT LICENSE');
     }
     const config = JSON.parse(await readThemeFile('../../src-tauri/tauri.conf.json'));
-    expect(config.bundle.resources).toEqual({ '../public/licenses/': 'licenses/' });
+    expect(config.bundle.resources).toMatchObject({ '../public/licenses/': 'licenses/' });
   });
 
   it('uses no code font with ligatures, which draw === as three lines', async () => {

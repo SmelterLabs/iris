@@ -8,6 +8,7 @@
     initiallyExpanded,
     isActiveModel,
     isFavorite,
+    isPeerDiscoveredModel,
     isProviderConnected,
     providerModelEfforts,
     providerModels,
@@ -90,6 +91,8 @@
     onClose: (restoreFocus: boolean) => void;
     /** Reload the model list; the refresh and retry buttons are hidden without it. */
     onRefresh: (() => void) | null;
+    /** Open Settings → Providers & accounts when zero usable models are available. */
+    onOpenProviders?: (() => void) | null;
     onToggleFavorite: (fav: FavoriteModel) => void;
     /** `null` means the no-selection row was chosen. */
     onSelect: (selection: ModelPickerSelection | null) => Promise<void> | void;
@@ -120,6 +123,7 @@
     error,
     onClose,
     onRefresh,
+    onOpenProviders = null,
     onToggleFavorite,
     onSelect,
     localModelContext = null,
@@ -159,6 +163,7 @@
   const groups = $derived(buildProviderGroups(options, search, expanded, active));
   const connectedGroups = $derived(groups.filter((g) => g.connected));
   const otherGroups = $derived(groups.filter((g) => !g.connected));
+  const hasConnectedModels = $derived(connectedGroups.some((g) => g.totalCount > 0));
   const providerBySlug = $derived(new Map((options?.providers ?? []).map((p) => [p.slug, p])));
   let endpointModels = $state<Record<string, string[]>>({});
   let localEntries = $state<LocalModelEntry[]>([]);
@@ -566,6 +571,7 @@
     allowInheritEffort && reasoningEffort === null ? null : effortInEffect(levels, carried)}
   {@const marked = isActive ? (effort?.current ?? null) : wanted}
   {@const managed = localModelContext && managedModel(localEntries, localModelContext.agentId, row.provider, row.model)}
+  {@const peerOnly = row.available && isPeerDiscoveredModel(options, row.providerSlug, row.model)}
   <div
     class="iris-picker-row {isActive ? 'iris-row-selected' : row.available ? 'iris-row' : ''}"
     data-picker-row
@@ -576,7 +582,11 @@
       data-model-row
       data-current={isActive}
       disabled={saving || localBusy || !!pending || !selectable || (!!localModelContext && !!row.provider?.isUserDefined && (localLoading || localListFailed))}
-      title={!row.available ? 'No longer offered by the gateway' : (blocked?.reason ?? undefined)}
+      title={!row.available
+        ? 'No longer offered by the gateway'
+        : peerOnly
+          ? 'Seen on another profile on this host — choosing it will refresh this profile to verify availability.'
+          : (blocked?.reason ?? undefined)}
       class="iris-picker-row-main iris-focus-ring"
       onclick={() => pick(row.providerSlug, row.model, wanted)}
     >
@@ -587,6 +597,14 @@
         tag={row.tag}
         class={isActive ? 'iris-ink' : row.available ? '' : 'iris-dim line-through'}
       />
+      {#if peerOnly}
+        <span
+          class="iris-pill shrink-0 px-1.5 py-0.5 text-[10px] iris-muted"
+          data-peer-discovered
+        >
+          seen on another profile
+        </span>
+      {/if}
       {#if row.provider?.isUserDefined}
         {@const models = endpointModels[row.providerSlug]}
         {@const status = localModelContext && localLoading ? 'Checking' : localModelContext && localListFailed ? 'Unverified' : managed ? (localBusy ? 'Checking' : managed.status ?? 'Unverified') : models === undefined ? 'Status unavailable' : models.includes(row.model) ? 'Ready' : 'Stopped'}
@@ -898,8 +916,44 @@
           <p class="p-4 text-center text-xs iris-dim">No matching models found.</p>
         {/if}
       {:else if groups.length === 0}
-        <p class="p-4 text-center text-xs iris-dim">The gateway returned no providers.</p>
+        <div class="space-y-2 p-4 text-center text-xs iris-dim" data-picker-empty-models>
+          <p>The gateway returned no providers.</p>
+          {#if onOpenProviders}
+            <button
+              type="button"
+              data-nav
+              data-picker-setup-provider
+              class="iris-btn-primary iris-focus-ring px-2.5 py-1 text-[11px]"
+              onclick={() => {
+                onClose(false);
+                onOpenProviders();
+              }}
+            >
+              Set up a provider
+            </button>
+          {/if}
+        </div>
       {:else}
+        {#if !hasConnectedModels && onOpenProviders}
+          <div
+            class="iris-card-subtle mx-1 my-1.5 flex items-center justify-between gap-2 px-2.5 py-2 text-[11px]"
+            data-picker-empty-models
+          >
+            <span class="iris-muted">No providers signed in yet.</span>
+            <button
+              type="button"
+              data-nav
+              data-picker-setup-provider
+              class="iris-btn-primary iris-focus-ring shrink-0 px-2 py-1 text-[11px]"
+              onclick={() => {
+                onClose(false);
+                onOpenProviders();
+              }}
+            >
+              Set up a provider
+            </button>
+          </div>
+        {/if}
         <section aria-label="All models">
           <h4 class="iris-picker-heading">All models</h4>
           {#each connectedGroups as group (group.provider.slug)}

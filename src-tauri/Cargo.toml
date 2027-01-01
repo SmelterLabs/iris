@@ -84,8 +84,8 @@ ring = "0.17"
 qrcode = { version = "0.14", default-features = false }
 # Workspace rail terminal: ConPTY on Windows, POSIX PTY elsewhere
 portable-pty = { version = "0.9", optional = true }
-# The gateway's session connection (loopback only, so no TLS)
-tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# The gateway's session connection (loopback WebSocket and remote wss:// via rustls, matching reqwest)
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 
 # Voice calls: the engine's own interface for the page's microphone permission. The same
 # versions Tauri's runtime already builds with.
@@ -105,3 +105,7 @@ tempfile = "3"
 # Reads the compressed answers of the web server back.
 tower-http = { version = "0.6", features = ["decompression-gzip", "decompression-br"] }
 tokio = { version = "1", features = ["net", "io-util"] }
+# In-process TLS mock gateway for remote native HTTPS/WSS integration tests (same crates reqwest already builds).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-pki-types = "1"

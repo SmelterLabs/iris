@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveConfig } from 'vite';
+import { normalizeBasePath } from './lib/publicAsset';
 
 // The config is read as Vite reads it; no server is started.
 describe('vite.config.ts', () => {
@@ -26,5 +27,25 @@ describe('vite.config.ts', () => {
       expect(sent).not.toHaveProperty('Content-Security-Policy');
       expect(sent).not.toHaveProperty('X-Frame-Options');
     }
+  });
+
+  it('normalizes VITE_BASE_PATH for root, relative, and subpath static builds', async () => {
+    expect(normalizeBasePath(undefined)).toBe('/');
+    expect(normalizeBasePath('')).toBe('/');
+    expect(normalizeBasePath('/')).toBe('/');
+    expect(normalizeBasePath('.')).toBe('./');
+    expect(normalizeBasePath('./')).toBe('./');
+    expect(normalizeBasePath('/iris')).toBe('/iris/');
+    expect(normalizeBasePath('iris')).toBe('/iris/');
+    expect(normalizeBasePath('/iris/')).toBe('/iris/');
+
+    vi.stubEnv('VITE_BASE_PATH', '');
+    expect((await resolveConfig({}, 'build')).base).toBe('/');
+
+    vi.stubEnv('VITE_BASE_PATH', '/iris/');
+    expect((await resolveConfig({}, 'build')).base).toBe('/iris/');
+
+    vi.stubEnv('VITE_BASE_PATH', './');
+    expect((await resolveConfig({}, 'build')).base).toBe('./');
   });
 });

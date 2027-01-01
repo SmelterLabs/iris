@@ -6,12 +6,14 @@ Built for people with Hermes agents on more than one computer or project. Iris i
 
 ![Example Iris desktop workspace](docs/images/iris-hero.png)
 
+> **[Try the live demo →](https://smelterlabs.github.io/iris/)** — runs directly in your browser on sample data with no install, gateway, or account required. Open the **Preview mode** badge in the top bar for one-click guided demos.
+
 ## How it works
 
 Iris is a client, not a bundled model or agent server. Your Hermes gateways run the agents, tools, transcripts, model providers, and scheduled jobs; Iris brings every local and remote host together in one desktop window using your system webview (Tauri 2 + Svelte 5).
 
-- **Local gateways:** Iris connects directly over Hermes's native gateway connection — sharing one multiplexed socket across all local agents with live push updates, automatic continuation when background sub-agents finish, and zero `:8642` HTTP API required.
-- **Remote and legacy gateways:** Remote hosts (and older local gateways explicitly set to **HTTP API — older mode**) connect over HTTP/SSE with bearer tokens stored exclusively in your OS credential manager (Windows Credential Manager, macOS Keychain, or Linux Secret Service) and injected only by Rust.
+- **Native gateways (local and remote HTTPS):** Local gateways connect automatically over Hermes's native gateway connection, and remote gateways running Hermes's HTTPS webapp listener (`webapp.enabled: true`, default port `9120` or HTTPS reverse proxy) can opt into **Native gateway connection (HTTPS)** using the gateway's session token (`~/.hermes/webapp/session-token`) stored exclusively in your OS credential store. Both share one multiplexed `/api/ws` socket per host with live push updates, `Ctrl+K` message search, live sub-agents, mid-turn clarify questions, live compaction progress, automatic continuation when background work finishes, and full job run history — with zero `:8642` HTTP API required.
+- **Older `:8642` HTTP API gateways:** Existing remote hosts (and local gateways explicitly switched to **HTTP API — older mode (:8642)**) connect over HTTP/SSE with bearer tokens stored exclusively in your OS credential manager (Windows Credential Manager, macOS Keychain, or Linux Secret Service) and injected only by Rust.
 - **Phone and web access:** The desktop app can serve the same interface to your phone, tablet, or another browser: turn on **Phone & web** in Settings, pair the device once with a QR code or six-digit code (optionally over a private Tailscale HTTPS address), and it stays signed in ([how](USER-GUIDE.md#use-your-own-iris-from-a-phone-or-tablet), with [a few desktop-only differences](USER-GUIDE.md#whats-different-in-the-browser)). A headless `iris-web` server offers the same interface without a desktop.
 - **Zero Hermes core fork:** An optional standalone companion plugin ([`iris-gateway-bridge`](plugins/iris-gateway-bridge/README.md)) adds session `cwd`/git metadata persistence, remote folder and file browsing, streamed remote uploads and media, live context and GPU metrics, fallback and sub-agent config sync, title generation, gateway-wide approvals, account pool controls, and provider sign-in helpers — while degrading cleanly whenever it isn't installed.
 
@@ -48,7 +50,7 @@ Iris is a client, not a bundled model or agent server. Your Hermes gateways run 
 - **Providers, pooled accounts, and local models:** Sign in to providers or save API keys on the gateway, switch and reorder pooled accounts from the top bar, configure local or custom OpenAI-compatible endpoints, and load, swap, or unload local desktop models from the picker or the NVIDIA GPU status panel.
 - **Subscription usage at a glance:** The status bar shows how much of each plan limit is used, for providers that report it; click one for every account, each limit, and its reset time.
 - **Scheduled jobs in plain words:** View, search, create, pause, run, and inspect every agent's scheduled jobs in **Schedules** (`Ctrl+2`) — failed runs first, with last results, **Open run** links, a day-and-time picker, and a chat-header chip tracking jobs created in a conversation.
-- **Live metrics, deep links, and updates:** Watch the composer context ring, context compaction as it happens on local gateways, prompt-cache countdown, tokens/sec, GPU memory, and clearly separated **Iris** and **Hermes** versions; jump straight to chats via `iris://session/...` links; and update in-app on the **Stable** (default) or **Main** channel with automatic session resume after restarts.
+- **Live metrics, deep links, and updates:** Watch the composer context ring, context compaction as it happens on native gateways, prompt-cache countdown, tokens/sec, GPU memory, and clearly separated **Iris** and **Hermes** versions; jump straight to chats via `iris://session/...` links; and update in-app on the **Stable** (default) or **Main** channel with automatic session resume after restarts.
 
 ### Use your workspace on a phone, tablet, or browser — safely
 
@@ -71,9 +73,9 @@ See the [changelog](CHANGELOG.md) and [Releases](https://github.com/SmelterLabs/
 
 > **Platform note:** Prebuilt desktop installers currently ship for **Windows (x64)**. Once running on your desktop, the same workspace opens on any phone, tablet, or browser through **Phone & web** (PWA), and the headless `iris-web` server can be built from source on Windows, macOS, or Linux.
 
-Need the 5-minute walkthrough? Start with the [1-page Quickstart](docs/quickstart.md).
+Want to click around first? **[Try the live demo](https://smelterlabs.github.io/iris/)** in your browser — it runs on sample data with no install, gateway, or account required. Ready to install? The [1-page Quickstart](docs/quickstart.md) takes about five minutes.
 
-1. Have a running local [Hermes Agent](https://hermes-agent.nousresearch.com/docs) gateway (native connection works out of the box, no `:8642` key required), or a remote Hermes gateway's base address and gateway key. A model must be available on the gateway to get a reply.
+1. Have a running local [Hermes Agent](https://hermes-agent.nousresearch.com/docs) gateway (native connection works out of the box), a remote HTTPS Hermes gateway (`webapp.enabled: true` on port `9120` or an HTTPS reverse proxy, plus its `~/.hermes/webapp/session-token`), or an older remote `:8642` gateway's address and API key. A model must be available on the gateway to get a reply.
 2. On Windows, download **Iris_0.7.0_x64-setup.exe** from [Releases](https://github.com/SmelterLabs/iris/releases) and run it — or click **Update available** inside an existing Iris install. Want Iris on your phone too? Once it runs on your computer, see [Use your own Iris from a phone or tablet](USER-GUIDE.md#use-your-own-iris-from-a-phone-or-tablet). Using someone else's `iris-web` server instead? Open the private address its operator gave you.
 3. In **Settings → Gateways**, review **Local Gateway** or add a remote gateway, test the connection, and save it. In **Agents** and **Projects**, verify your agents and project folders.
 4. Start in the new chat (or choose **Sessions → + New**), pick the agent, folder, model, and effort level, and send a message. See the [Quickstart](docs/quickstart.md) or [First conversation](USER-GUIDE.md#first-conversation) for the full setup.

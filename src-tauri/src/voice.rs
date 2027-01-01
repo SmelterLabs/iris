@@ -9,6 +9,7 @@
 //! `configure` stores one of the profile's `voice` settings through the gateway's own
 //! `PUT /api/config`, which merges the one key into the profile's configuration.
 
+use crate::config::HostTransportMode;
 use crate::gateway_answers::{parse_json, MAX_ANSWER_BYTES};
 use crate::native_gateway::{map_native_err, profile_query};
 use crate::AppState;
@@ -73,7 +74,16 @@ pub async fn voice_live(
     action: String,
     body: Option<Value>,
 ) -> Result<Value, String> {
-    let (method, route, body, timeout) = match action.as_str() {
+    voice_live_inner(&state, &agent_id, &action, body).await
+}
+
+pub(crate) async fn voice_live_inner(
+    state: &AppState,
+    agent_id: &str,
+    action: &str,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    let (method, route, body, timeout) = match action {
         "status" => (Method::GET, format!("{ROUTE_PREFIX}/status"), body, TIMEOUT),
         "session" => (Method::POST, format!("{ROUTE_PREFIX}/session"), body, SESSION_TIMEOUT),
         "release" => (Method::POST, format!("{ROUTE_PREFIX}/release"), body, TIMEOUT),
@@ -81,7 +91,15 @@ pub async fn voice_live(
         _ => return Err("Unknown voice request.".to_string()),
     };
     let cfg = state.snapshot_config()?;
-    let (host_link, profile) = state.links.host_link_for_agent(&cfg, &agent_id).ok_or_else(|| {
+    if let Some((_, host)) = cfg.host_for_agent(agent_id) {
+        if host.transport_mode() == HostTransportMode::RemoteNative {
+            return Err(
+                "Live voice calls are not yet supported on remote native gateways. Use a gateway on this computer for live voice."
+                    .to_string(),
+            );
+        }
+    }
+    let (host_link, profile) = state.links.host_link_for_agent(&cfg, agent_id).ok_or_else(|| {
         "Live voice needs a gateway on this computer that Iris reaches over its session connection."
             .to_string()
     })?;

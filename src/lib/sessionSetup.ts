@@ -11,6 +11,7 @@ import type { PendingSession } from './pendingSessions';
 import { DEFAULT_REASONING_EFFORT } from './reasoningEffort';
 import type { NewSessionPrefill } from './sessionDefaults';
 import { normalizePathKey } from './sessions';
+import { isLocalBaseUrl } from './settings/workspace';
 import type {
   AgentConfig,
   FavoriteModel,
@@ -150,8 +151,24 @@ export function withDefaultModel(
 export const FOLDER_FIXED_NOTE =
   'The folder is set when the first message is sent and cannot be changed afterwards. ' +
   'Start a new session to work in another folder.';
+export const FOLDER_REQUESTED_LABEL = 'Requested (not confirmed)';
+export const FOLDER_REQUESTED_NOTE =
+  'Iris requested or inferred this folder on an HTTP host without gateway confirmation. ' +
+  'The gateway may run in a different working directory unless its bridge plugin confirms it.';
 export const AGENT_FIXED_NOTE =
   'A session stays with the agent it was started on. Start a new session to use another agent.';
+
+export type FolderCertainty = 'confirmed' | 'requested' | 'none';
+
+/** True when the host uses the legacy HTTP API (`LegacyHttpApi`) rather than a native session link. */
+export function isHttpHost(
+  host: Pick<HostConfig, 'baseUrl' | 'sessionConnection'> | null | undefined,
+): boolean {
+  if (!host) return false;
+  if (host.sessionConnection === 'api') return true;
+  if (host.sessionConnection === 'native') return false;
+  return !isLocalBaseUrl(host.baseUrl);
+}
 
 export interface SessionFolderView {
   /** Text of the control: the project or folder name, or "No folder". */
@@ -162,27 +179,39 @@ export interface SessionFolderView {
   path: string | null;
   /** The folder is the agent's default, not one recorded or chosen for the session. */
   fromAgentDefault: boolean;
+  /** Whether the folder is confirmed by the gateway or only requested/inferred without confirmation. */
+  certainty: FolderCertainty;
 }
 
 export const NO_FOLDER_LABEL = 'No folder';
 
 /** The folder of a session, pending or existing, as the control beside the composer names it. */
 export function describeSessionFolder(
-  session: Pick<SessionSummary, 'cwd' | 'projectName' | 'projectInferred'>,
-  options: { folderAuto?: boolean } = {},
+  session: Pick<SessionSummary, 'cwd' | 'projectName' | 'projectInferred' | 'localOnly'>,
+  options: { folderAuto?: boolean; httpHost?: boolean } = {},
 ): SessionFolderView {
   const path = cleanPath(session.cwd) ?? null;
   const project = session.projectName?.trim() ?? '';
   const named = project && project.toLowerCase() !== 'unassigned' ? project : '';
   const label = named || (path ? folderName(path) : '');
   if (!label) {
-    return { label: NO_FOLDER_LABEL, hasFolder: false, path: null, fromAgentDefault: false };
+    return {
+      label: NO_FOLDER_LABEL,
+      hasFolder: false,
+      path: null,
+      fromAgentDefault: false,
+      certainty: 'none',
+    };
   }
+  const unconfirmed =
+    Boolean(session.projectInferred) ||
+    (Boolean(options.httpHost) && Boolean(session.localOnly));
   return {
     label,
     hasFolder: true,
     path,
     fromAgentDefault: Boolean(options.folderAuto) || Boolean(session.projectInferred),
+    certainty: unconfirmed ? 'requested' : 'confirmed',
   };
 }
 

@@ -36,7 +36,10 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "../public/licenses/": "licenses/"
+      "../public/licenses/": "licenses/",
+      "../plugins/iris-gateway-bridge/*.py": "bridge-plugin/",
+      "../plugins/iris-gateway-bridge/plugin.yaml": "bridge-plugin/plugin.yaml",
+      "../plugins/iris-gateway-bridge/README.md": "bridge-plugin/README.md"
     },
     "windows": {
       "nsis": {

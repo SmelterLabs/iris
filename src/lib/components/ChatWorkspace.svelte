@@ -160,12 +160,13 @@
     nextWindowStart,
     transcriptKeyFlushAction,
   } from '../turnWindow';
-  import { describeSessionFolder, type FolderChoice } from '../sessionSetup';
+  import { describeSessionFolder, isHttpHost, type FolderChoice } from '../sessionSetup';
   import type {
     ActiveRunState,
     ActivityDetailMode,
     AgentConfig,
     ChatAttachment,
+    ConnectionReadiness,
     DelegationRoutingResponse,
     FavoriteModel,
     HostCapabilities,
@@ -203,6 +204,7 @@
   import ModelMentionPill from './ModelMentionPill.svelte';
   import MessageTime from './MessageTime.svelte';
   import MessageUsage from './MessageUsage.svelte';
+  import ConnectionChecklist from './ConnectionChecklist.svelte';
   import NewChatExtras from './NewChatExtras.svelte';
   import ProjectFilePicker from './ProjectFilePicker.svelte';
   import AttachUrlDialog from './AttachUrlDialog.svelte';
@@ -223,6 +225,7 @@
   import SlashPalette from './SlashPalette.svelte';
   import QuestionCard from './QuestionCard.svelte';
   import SubagentStage from './SubagentStage.svelte';
+  import TranscriptError from './TranscriptError.svelte';
   import type { TaskPaneHandle } from './BackgroundTasksWorkingPane.svelte';
   import { effortText } from '../reasoningEffort';
   import SubagentActivityGroup from './SubagentActivityGroup.svelte';
@@ -232,6 +235,8 @@
     groupSubagentBatches,
     type AnchoredSubagentBatches,
   } from '../subagentView';
+  import { formatNewChatTarget } from '../newSessionTarget';
+  import { formatHostAgent } from '../waitingList';
 
   interface Props {
     session: SessionSummary;
@@ -240,6 +245,12 @@
     /** Completed turns not persisted in gateway storage (e.g. slash command replies) for this session. */
     ephemeralTurns?: readonly EphemeralTurn[];
     externalApproval?: RunApprovalRequest | null;
+    /** True when the external approval's profile failed verification on the last refresh. */
+    externalApprovalStale?: boolean;
+    /** Optional error detail explaining why the external approval could not be verified. */
+    externalApprovalStaleDetail?: string | null;
+    /** Re-check pending approvals across hosts. */
+    onRefreshApprovals?: () => void;
     /** An approval from outside this window's runs that no longer takes an answer. */
     expiredExternalApproval?: RunApprovalRequest | null;
     /** The open approval's deadline passed while its card was on screen. */
@@ -416,6 +427,21 @@
     /** Whether a new chat shows the ready-made ideas. */
     showIdeas?: boolean;
     onHideIdeas?: () => void;
+    /** Open Settings → Providers & accounts for a host/agent (used by empty model picker & checklist). */
+    onOpenProviders?: ((hostId: string | null, agentId: string | null) => void) | null;
+    /** Optional readiness snapshot shown only on an empty new chat when required checks fail. */
+    connectionReadiness?: ConnectionReadiness | null;
+    checkingReadiness?: boolean;
+    readinessBusyAction?: 'start' | 'http' | 'bridge' | null;
+    readinessActionError?: string | null;
+    readinessDismissed?: boolean;
+    onRetryReadiness?: (() => void) | null;
+    onStartLocalGateway?: (() => void) | null;
+    onSwitchHostToHttp?: (() => void) | null;
+    onOpenGateways?: (() => void) | null;
+    onInstallLocalBridge?: ((hostId: string) => void) | null;
+    onOpenHermesDocs?: ((url: string) => void) | null;
+    onDismissReadiness?: (() => void) | null;
   }
 
   let {
@@ -424,6 +450,9 @@
     activeRun,
     ephemeralTurns = [],
     externalApproval = null,
+    externalApprovalStale = false,
+    externalApprovalStaleDetail = null,
+    onRefreshApprovals,
     expiredExternalApproval = null,
     onApprovalExpired,
     onDismissApproval,
@@ -506,6 +535,19 @@
     onSavedRequestsChange = null,
     showIdeas = false,
     onHideIdeas = () => {},
+    onOpenProviders = null,
+    connectionReadiness = null,
+    checkingReadiness = false,
+    readinessBusyAction = null,
+    readinessActionError = null,
+    readinessDismissed = false,
+    onRetryReadiness = null,
+    onStartLocalGateway = null,
+    onSwitchHostToHttp = null,
+    onOpenGateways = null,
+    onInstallLocalBridge = null,
+    onOpenHermesDocs = null,
+    onDismissReadiness = null,
   }: Props = $props();
 
   /** Finished job tool calls of the live turn: each one may have created or changed a job. */
@@ -983,7 +1025,22 @@
   const setupEditable = $derived(Boolean(session.localOnly) && !sending);
   const sessionAgent = $derived(agents.find((a) => a.id === session.agentId) ?? null);
   const sessionHost = $derived(hosts.find((h) => h.id === session.hostId) ?? null);
-  const folderView = $derived(describeSessionFolder(session, { folderAuto }));
+  /** Show `host › agent` on approval cards and compact headers whenever multiple hosts exist. */
+  const decisionOrigin = $derived(
+    hosts.length > 1 ? formatHostAgent(hostName, session.agentName) : null,
+  );
+  const liveApprovalIsStale = $derived(
+    !activeRun?.pendingApproval && Boolean(externalApproval) && externalApprovalStale,
+  );
+  const folderView = $derived(
+    describeSessionFolder(session, {
+      folderAuto,
+      httpHost: isHttpHost(sessionHost) || olderApiChat,
+    }),
+  );
+  const newChatTargetLabel = $derived(
+    formatNewChatTarget(session.agentName, hostName, hosts.length),
+  );
 
   // Opening a new session puts the cursor in the composer.
   $effect(() => {
@@ -4018,11 +4075,22 @@
             <!-- A phone has no tooltip and no room for the pills: a tap shows them all. -->
             <button
               type="button"
-              class="iris-focus-ring block min-h-[44px] w-full truncate rounded text-left"
+              class="iris-focus-ring flex min-h-[44px] w-full flex-col justify-center rounded text-left"
               aria-expanded={detailsOpen}
               aria-controls="chat-header-details"
               data-header-title
-              onclick={() => (detailsOpen = !detailsOpen)}>{session.title}</button>
+              onclick={() => (detailsOpen = !detailsOpen)}
+            >
+              <span class="block w-full truncate">{session.title}</span>
+              {#if decisionOrigin}
+                <span
+                  class="block w-full truncate text-[11px] font-normal leading-tight iris-muted"
+                  data-header-compact-origin
+                >
+                  {decisionOrigin}
+                </span>
+              {/if}
+            </button>
           {:else}{session.title}{/if}
         </h1>
       {/if}
@@ -4239,6 +4307,11 @@
     {:else if !newChat}
       <!-- A turn is: the user's bubble, an unboxed activity stream, the reply bubble. Stored
            turns and the turn in progress are the same structure and render the same way. -->
+      <!-- One turn that cannot be drawn must not take the message box, or other chats, with it. -->
+      <svelte:boundary onerror={(error) => console.error('The transcript could not be drawn', error)}>
+      {#snippet failed(_error, reset)}
+        <TranscriptError watch={historyTurns} onRetry={reset} />
+      {/snippet}
       <div class="iris-chat-column space-y-4" data-zoom-anchors>
         {#if hiddenTurnCount === 0 && (hasMoreHistory || loadingOlderHistory || olderHistoryError)}
           <div class="flex items-center justify-center py-1" data-older-history-bar>
@@ -4323,7 +4396,7 @@
                           </button>
                         {/if}
                       {/each}
-                      {#each block.pictures as picture (picture.key)}
+                      {#each block.pictures as picture, pictureIndex (pictureIndex)}
                         {@const src = pictureSource(picture)}
                         {@const held = src && heldAddress(src)}
                         {#if held}
@@ -4555,6 +4628,7 @@
           />
         {/if}
       </div>
+      </svelte:boundary>
     {/if}
 
     <!-- State changes of the turn in progress, for screen readers. Lines and the timer
@@ -4628,6 +4702,10 @@
             reasoningShown={activityDetail !== 'hidden'}
             mayBeSubagent={subagentRoster?.items.some((item) => isSubagentActive(item.status)) ?? false}
             room={() => (transcriptEl?.clientHeight ?? 0) - 56}
+            origin={decisionOrigin}
+            stale={liveApprovalIsStale}
+            staleDetail={liveApprovalIsStale ? externalApprovalStaleDetail : null}
+            onRefresh={onRefreshApprovals}
             onRespond={handleApprovalResponse}
             onExpire={() => onApprovalExpired?.(card)}
             onDismiss={() => onDismissApproval?.(card)}
@@ -4642,6 +4720,7 @@
         <ApprovalCard
           approval={card}
           submitting={false}
+          origin={decisionOrigin}
           onRespond={async () => {}}
           onDismiss={() => onDismissApproval?.(card)}
         />
@@ -5027,6 +5106,7 @@
               focusOnClose={() => composerField}
               onClose={() => (modelError = null)}
               onRefresh={onRefreshModels}
+              onOpenProviders={onOpenProviders ? () => onOpenProviders(session.hostId, session.agentId) : null}
               onToggleFavorite={(fav) => void handleToggleFavorite(fav)}
               onSelect={handleModelSelection}
             />
@@ -5129,6 +5209,20 @@
             {#if isRunning}
               {@render stopButton()}
             {:else}
+              {#if session.localOnly && newChatTargetLabel}
+                <span
+                  class="inline-flex max-w-48 items-center gap-1.5 truncate text-scaled-[11px] iris-muted"
+                  title="Starts a new chat on {newChatTargetLabel}"
+                  data-composer-target
+                >
+                  <span
+                    class="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style="background-color: {session.agentColor};"
+                    aria-hidden="true"
+                  ></span>
+                  <span class="truncate">{newChatTargetLabel}</span>
+                </span>
+              {/if}
               <button
                 type="button"
                 disabled={sending || held?.state === 'sending' || attachBusy > 0 || (!draft.trim() && attachments.length === 0)}
@@ -5150,10 +5244,28 @@
     <!-- Takes the space left below; in a short window it scrolls and the box stays in view. -->
     <div class="iris-chat-static-gutter min-h-0 flex-[65_1_auto] overflow-y-auto compact:shrink-[9999]" data-new-chat-extras>
       <div class="iris-chat-column pb-4 pt-1">
+        {#if connectionReadiness}
+          <ConnectionChecklist
+            readiness={connectionReadiness}
+            checking={checkingReadiness}
+            busyAction={readinessBusyAction}
+            actionError={readinessActionError}
+            dismissed={readinessDismissed}
+            onRetry={() => onRetryReadiness?.()}
+            onStartGateway={onStartLocalGateway}
+            onSwitchToHttp={onSwitchHostToHttp}
+            onOpenGateways={() => onOpenGateways?.()}
+            onOpenProviders={(hostId, agentId) => onOpenProviders?.(hostId, agentId)}
+            onInstallBridge={onInstallLocalBridge}
+            onOpenHermesDocs={onOpenHermesDocs}
+            onDismiss={() => onDismissReadiness?.()}
+          />
+        {/if}
         {#snippet extras()}
           <NewChatExtras
             requests={offeredRequests}
             {showIdeas}
+            hasFolder={sessionFolder !== null}
             onFill={fillComposer}
             onChange={async (update) => void (await changeRequests(update))}
             {onHideIdeas}

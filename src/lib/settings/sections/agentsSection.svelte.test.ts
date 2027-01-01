@@ -23,6 +23,7 @@ import type {
 } from '../../types';
 import ConfirmDialogHost from '../../components/ConfirmDialogHost.svelte';
 import { settleConfirmDialog } from '../../confirmDialog.svelte';
+import { settingsFocus } from '../settingsFocus.svelte';
 import type { SettingsSubpage } from '../types';
 import AgentsListSection from './AgentsListSection.svelte';
 import ModelsSection from './ModelsSection.svelte';
@@ -45,7 +46,9 @@ const workspaceIpc = vi.hoisted(() => ({
   createAgent: vi.fn(),
   updateAgent: vi.fn(),
   removeAgent: vi.fn(),
-  listHostProfiles: vi.fn(async () => ({ profiles: [], source: 'local' })),
+  listHostProfiles: vi.fn<(hostId: string) => Promise<{ profiles: string[]; source: string }>>(
+    async () => ({ profiles: [], source: 'local' }),
+  ),
 }));
 vi.mock('../workspaceIpc', () => workspaceIpc);
 
@@ -1875,5 +1878,36 @@ describe('host-batched loading and isolation', () => {
     ]);
     await settle();
     expect(document.querySelector('[data-agent-row]')).toBeNull();
+  });
+
+  it('preselects the requested gateway and populates profile suggestions when opened from Gateways', async () => {
+    workspaceIpc.listHostProfiles.mockImplementation(async (hostId: string) =>
+      hostId === 'host-remote'
+        ? { profiles: ['research', 'writing'], source: 'gateway' }
+        : { profiles: [], source: 'none' },
+    );
+    settingsFocus.openAddAgent('host-remote');
+    renderPages('agents');
+    await settle();
+
+    const hostSelect = document.getElementById('agent-new-host') as HTMLSelectElement | null;
+    expect(hostSelect).not.toBeNull();
+    expect(hostSelect!.value).toBe('host-remote');
+    expect(workspaceIpc.listHostProfiles).toHaveBeenCalledWith('host-remote');
+
+    const suggestions = document.querySelector('[data-agent-profile-suggestions]');
+    expect(suggestions?.textContent).toContain('research');
+    expect(suggestions?.textContent).toContain('writing');
+
+    // Clicking a suggestion fills the profile input, and typing a custom name still works.
+    const profileInput = document.getElementById('agent-new-profile') as HTMLInputElement;
+    buttonByText(suggestions!, 'research').click();
+    flushSync();
+    expect(profileInput.value).toBe('research');
+
+    profileInput.value = 'custom-worker';
+    profileInput.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(profileInput.value).toBe('custom-worker');
   });
 });

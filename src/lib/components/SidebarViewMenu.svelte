@@ -42,6 +42,8 @@
     onResetView: () => void;
     onFoldAll: (collapse: boolean) => void;
     onProjectOrderModeChange: (mode: ProjectOrderMode) => void;
+    onOpenNeedsAttention?: ((anchor: HTMLElement | null) => void) | null;
+    needsAttentionCount?: number;
     onRefresh: () => void;
   }
 
@@ -62,6 +64,8 @@
     onResetView,
     onFoldAll,
     onProjectOrderModeChange,
+    onOpenNeedsAttention = null,
+    needsAttentionCount = 0,
     onRefresh,
   }: Props = $props();
 
@@ -408,6 +412,25 @@
 
     <div class="iris-hairline-t my-1" role="separator"></div>
 
+    {#if onOpenNeedsAttention}
+      <button
+        type="button"
+        role="menuitem"
+        class="iris-menu-item"
+        data-menu-needs-attention
+        onclick={() => {
+          const anchor = triggerEl;
+          closeMenu(false);
+          onOpenNeedsAttention(anchor);
+        }}
+      >
+        <span class="size-3.5 shrink-0"></span>
+        <span>Needs attention</span>
+        {#if needsAttentionCount > 0}
+          <span class="ml-auto font-mono text-[10.5px] tabular-nums iris-warn-ink">{needsAttentionCount}</span>
+        {/if}
+      </button>
+    {/if}
     {#if canFold}
       <button
         type="button"

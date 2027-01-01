@@ -22,10 +22,12 @@ Get from download to your first conversation in five minutes. For the full refer
 
 ### Option B: Remote Hermes gateway
 
-1. Get the remote gateway's HTTPS base address (without `/p/<profile>`) and gateway key from the machine or its operator.
-2. Open **Settings → Gateways → Add gateway**, enter the **Name**, **Gateway address**, and **Gateway key**, and click **Test connection** followed by **Add gateway**.
-3. Open **Settings → Agents → Add agent**, pick the gateway, enter the **Hermes profile** name (leave blank for the root profile), and click **Add agent**.
-4. *(Optional, recommended for remote file browsing, diffs, account pools, and gateway-wide approvals)* Install the companion [`iris-gateway-bridge`](../plugins/iris-gateway-bridge/README.md) plugin on the remote gateway using `iris-gateway-bridge.tar.gz` from [Releases](https://github.com/SmelterLabs/iris/releases/latest), then run `hermes plugins enable iris-gateway-bridge && hermes gateway restart`.
+1. Open **Settings → Gateways → Add gateway** and enter a **Name** and the **Gateway address** (without `/p/<profile>`).
+2. Choose the **Connection mode**:
+   - **Native gateway connection (HTTPS) — recommended:** for a current Hermes with `webapp.enabled: true`, at an `https://` address. Enter the **Session token** from `~/.hermes/webapp/session-token` on that machine.
+   - **HTTP API — older mode (:8642):** for a gateway that runs only the older API. Enter its **Gateway key**.
+3. Click **Test connection**, then **Add gateway**. Iris offers **Use default profile** to add its agent in one click, or **Add named profile**.
+4. *(Optional, recommended for remote file browsing, diffs, account pools, and gateway-wide approvals)* Install the companion [`iris-gateway-bridge`](../plugins/iris-gateway-bridge/README.md) plugin on the remote gateway. The gateway's card under **Settings → Gateways** shows the command.
 
 ## 3. Start your first conversation
 

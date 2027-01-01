@@ -9,7 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FallbackMarker } from '../modelNotices';
 import type { FolderCheck } from '../projectFolder';
 import { createInitialRunState } from '../runs';
-import { AGENT_FIXED_NOTE, FOLDER_FIXED_NOTE, type FolderChoice } from '../sessionSetup';
+import {
+  AGENT_FIXED_NOTE,
+  FOLDER_FIXED_NOTE,
+  FOLDER_REQUESTED_LABEL,
+  FOLDER_REQUESTED_NOTE,
+  type FolderChoice,
+} from '../sessionSetup';
 import type {
   AgentConfig,
   HostConfig,
@@ -603,5 +609,63 @@ describe('a session that exists on a gateway', () => {
     expect(popover()).toBeNull();
     expect(folderControl().hasAttribute('data-fixed')).toBe(true);
     expect(agentControl().hasAttribute('data-fixed')).toBe(true);
+  });
+
+  it('shows Requested (not confirmed) without a lock icon on unconfirmed HTTP folders and re-evaluates on host switch', async () => {
+    // Existing session on an HTTP host whose folder was inferred without gateway confirmation.
+    renderChat({
+      session: {
+        ...EXISTING,
+        hostId: 'host-remote',
+        agentId: 'agent-beta',
+        agentName: 'Beta',
+        projectInferred: true,
+      },
+      hostName: 'Remote',
+      folderAuto: false,
+    });
+    await settle();
+
+    expect(folderControl().getAttribute('data-folder-certainty')).toBe('requested');
+    expect(folderControl().querySelector('[data-folder-requested-badge]')?.textContent?.trim()).toBe(
+      FOLDER_REQUESTED_LABEL,
+    );
+    expect(folderControl().title).toContain(FOLDER_REQUESTED_NOTE);
+    // Must not render the misleading verified lock icon (sr-only / svg lock absent).
+    expect(folderControl().querySelectorAll('svg')).toHaveLength(1); // folder icon only, no lock icon
+
+    // Draft on an HTTP host shows Requested (not confirmed), then clears it when switched to a native local agent.
+    document.body.innerHTML = '';
+    const props = renderChat({
+      session: {
+        ...EXISTING,
+        id: 'pending-http',
+        localOnly: true,
+        hostId: 'host-remote',
+        agentId: 'agent-beta',
+        agentName: 'Beta',
+        projectInferred: false,
+      },
+      hostName: 'Remote',
+      folderAuto: false,
+    });
+    await settle();
+    expect(folderControl().getAttribute('data-folder-certainty')).toBe('requested');
+    expect(folderControl().querySelector('[data-folder-requested-badge]')).not.toBeNull();
+    // Composer target near Send shows `host › agent` when multiple hosts exist.
+    expect(document.querySelector('[data-composer-target]')?.textContent?.trim()).toBe('Remote › Beta');
+
+    // Switch the draft to the native local host agent -> certainty re-evaluates cleanly to confirmed.
+    props.session = {
+      ...props.session,
+      hostId: 'host-local',
+      agentId: 'agent-alpha',
+      agentName: 'Alpha',
+    };
+    props.hostName = 'Local';
+    await settle();
+    expect(folderControl().getAttribute('data-folder-certainty')).toBe('confirmed');
+    expect(folderControl().querySelector('[data-folder-requested-badge]')).toBeNull();
+    expect(document.querySelector('[data-composer-target]')?.textContent?.trim()).toBe('Local › Alpha');
   });
 });

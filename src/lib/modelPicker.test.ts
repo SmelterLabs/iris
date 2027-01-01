@@ -6,6 +6,7 @@ import {
   hasColdUnavailableFavorite,
   initiallyExpanded,
   isFavorite,
+  isPeerDiscoveredModel,
   mergeSameHostModelOptions,
   parseFavorites,
   POPOVER_ANCHOR_GAP,
@@ -14,6 +15,8 @@ import {
   POPOVER_MAX_WIDTH,
   providerModelEfforts,
   providerModels,
+  verifiedProviderModels,
+  withSameHostPeerDiscovery,
   resolveActiveModel,
   resolveFavorites,
   resolvePickerEffort,
@@ -409,6 +412,10 @@ describe('model lists merged across profiles of one host', () => {
   it('adds the models a peer lists, with what the peer says about them', () => {
     const merged = mergeSameHostModelOptions(cold, [warm]);
     expect(merged.providers[0].models).toEqual(['alpha-large', 'alpha-small']);
+    expect(merged.providers[0].peerDiscoveredModels).toEqual(['alpha-small']);
+    expect(verifiedProviderModels(merged.providers[0])).toEqual(['alpha-large']);
+    expect(isPeerDiscoveredModel(merged, 'alpha', 'alpha-small')).toBe(true);
+    expect(isPeerDiscoveredModel(merged, 'alpha', 'alpha-large')).toBe(false);
     expect(merged.providers[0].capabilities).toEqual({
       // The profile's own word about a model it lists itself wins.
       'alpha-large': { reasoning_efforts: ['low'] },
@@ -416,6 +423,25 @@ describe('model lists merged across profiles of one host', () => {
     });
     // A provider this profile is not connected to stays as it is.
     expect(merged.providers[1]).toBe(cold.providers[1]);
+  });
+
+  it('keeps raw per-profile caches unpolluted when deriving same-host peer discovery views', () => {
+    const rawByAgent = {
+      'agent-cold': cold,
+      'agent-warm': warm,
+    };
+    const agents = [
+      { id: 'agent-cold', hostId: 'host-local' },
+      { id: 'agent-warm', hostId: 'host-local' },
+    ];
+    const displayCold = withSameHostPeerDiscovery(rawByAgent, agents, 'agent-cold')!;
+    const displayWarm = withSameHostPeerDiscovery(rawByAgent, agents, 'agent-warm')!;
+    expect(displayCold.providers[0].models).toEqual(['alpha-large', 'alpha-small']);
+    expect(displayCold.providers[0].peerDiscoveredModels).toEqual(['alpha-small']);
+    // Raw cache entries stay completely unmutated and unpolluted.
+    expect(rawByAgent['agent-cold'].providers[0].models).toEqual(['alpha-large']);
+    expect(rawByAgent['agent-cold'].providers[0].peerDiscoveredModels).toBeUndefined();
+    expect(displayWarm).toBe(warm);
   });
 
   it('returns the same answer when no peer adds anything', () => {

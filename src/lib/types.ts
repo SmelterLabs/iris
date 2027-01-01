@@ -44,10 +44,13 @@ export interface HostConfig {
 }
 
 /**
- * `auto`: over the gateway's own session connection when the gateway runs on this computer,
- * otherwise over the HTTP API. `api`: always over the HTTP API.
+ * `auto`: native session connection for local loopback gateways, HTTP API (`:8642`) for remote
+ * gateways (preserves backward compatibility for existing remote hosts).
+ * `native`: native gateway connection (loopback local tickets on local hosts, or HTTPS
+ * `/api/webapp/socket-ticket` + `wss:///api/ws` on remote hosts).
+ * `api`: always over the older HTTP API (`:8642`).
  */
-export type SessionConnectionMode = 'auto' | 'api';
+export type SessionConnectionMode = 'auto' | 'native' | 'api';
 
 /** How one agent's conversations are run right now (backed by its host's shared connection). */
 export interface SessionLinkStatus {
@@ -375,6 +378,29 @@ export interface AppBootstrap {
 
 export type BridgePluginState = 'current' | 'behind' | 'not_installed' | 'unknown';
 
+/** Fast read-only readiness snapshot for the active/default gateway and agent. */
+export interface ConnectionReadiness {
+  hostId: string | null;
+  hostName: string | null;
+  agentId: string | null;
+  isLocal: boolean;
+  transportMode: 'native' | 'http' | 'none';
+  /** Whether local `hermes` CLI / Hermes home was found; null when not applicable (remote-only). */
+  hermesInstalled: boolean | null;
+  gatewayRunning: boolean;
+  connected: boolean;
+  nativeUnsupported: boolean;
+  authFailed: boolean;
+  modelReady: boolean;
+  bridgeStatus: BridgePluginState;
+  bundledBridgeAvailable: boolean;
+  canStartLocalGateway: boolean;
+  canSwitchToHttp: boolean;
+  hermesDetail?: string | null;
+  gatewayDetail?: string | null;
+  modelDetail?: string | null;
+}
+
 export type BridgeUpdateJobStatus =
   | 'idle'
   | 'queued'
@@ -427,6 +453,8 @@ export interface HostBridgePluginStatus {
   selfUpdateReason?: string | null;
   /** Durable state of the most recent bridge self-update job on this host, if any. */
   updateState?: BridgeUpdateJobState | null;
+  /** True when this Iris build carries bundled bridge files for one-click local install. */
+  bundledAvailable?: boolean;
 }
 
 export interface CompanionGatewayUpdateEntry {
@@ -582,6 +610,8 @@ export interface PendingSessionRecord {
   agentId: string;
   request: CreateSessionRequest;
   createdAt: number;
+  /** Last modification timestamp in unix ms; used for conflict-safe key merges. */
+  updatedAt?: number;
   draft: string;
   pinned: boolean;
   /** Absent when no level was chosen, which reads as the default level (`reasoningEffort.ts`). */
@@ -595,10 +625,20 @@ export interface PendingSessionRecord {
   modelChosen?: boolean;
 }
 
+/** One persisted unsent draft for an existing gateway session (`<agentId>:<sessionId>`). */
+export interface SessionDraftRecord {
+  text: string;
+  updatedAt: number;
+}
+
 /** Contents of the local session state file next to the config file. */
 export interface LocalSessionState {
   version: number;
+  /** Monotonic revision counter bumped by Rust on atomic patch writes. */
+  revision?: number;
   pendingSessions: PendingSessionRecord[];
+  /** Existing-chat unsent drafts backed up in local state (keyed by `<agentId>:<sessionId>`). */
+  sessionDrafts?: Record<string, SessionDraftRecord>;
   /** Empty sessions Iris created but could not delete yet; retried on a later launch. */
   orphanedSessions: SessionRef[];
   /** Agents whose one-time cleanup of old empty sessions has finished. */
@@ -607,6 +647,21 @@ export interface LocalSessionState {
   titleRecords?: TitleRecords;
   /** The reasoning effort level the user last chose; new sessions start on it. */
   usualReasoningEffort?: string;
+}
+
+/** Key-level delta merged atomically into `session-state.json` by `patch_local_session_state`. */
+export interface LocalStatePatch {
+  upsertPendingSessions?: PendingSessionRecord[];
+  removePendingSessions?: string[];
+  upsertSessionDrafts?: Record<string, SessionDraftRecord>;
+  removeSessionDrafts?: string[];
+  addOrphanedSessions?: SessionRef[];
+  removeOrphanedSessions?: SessionRef[];
+  addLeftoverCleanupAgents?: string[];
+  upsertTitleRecords?: TitleRecords;
+  removeTitleRecords?: string[];
+  /** Present only when updated; `null` clears it, omitted leaves it untouched. */
+  usualReasoningEffort?: string | null;
 }
 
 /** The fallback chain a gateway profile uses now (optional `iris-gateway-bridge` route). */
@@ -830,6 +885,7 @@ export interface AllSessionsResponse {
   /** Of the one host that was asked for; absent when every host was. */
   health?: HostHealthStatus;
   approvals?: GatewayPendingApproval[];
+  approvalCoverage?: AgentApprovalCoverage[];
 }
 
 export interface CreateSessionRequest {
@@ -887,6 +943,8 @@ export interface ModelProviderOption {
   authenticated: boolean | null;
   models: string[];
   featuredModels: string[];
+  /** Model IDs present only as same-host peer-profile discovery hints (not yet verified on this profile). */
+  peerDiscoveredModels?: string[];
   capabilities?: Record<string, unknown> | null;
   /** How the provider signs in (`api_key`, `oauth_device_code`, ...), when the gateway says. */
   authType?: string | null;
@@ -1240,7 +1298,10 @@ export interface SessionMetrics {
 }
 
 export interface RunToolCall {
+  /** Unique within the run. The gateway's call id, unless an earlier call of the run has it. */
   id: string;
+  /** The gateway's call id, when `id` could not be it. */
+  callId?: string;
   tool: string;
   preview: string;
   resultPreview?: string;
@@ -1320,6 +1381,20 @@ export interface RunQuestion {
   timeoutSec: number | null;
   /** Local time in milliseconds the question arrived. */
   askedAt: number;
+}
+
+export type ApprovalCoverageStatus = 'current' | 'stale' | 'unsupported' | 'unavailable';
+
+export interface AgentApprovalCoverage {
+  agentId: string;
+  hostId: string;
+  status: ApprovalCoverageStatus;
+  detail?: string | null;
+}
+
+export interface PendingApprovalsResponse {
+  approvals: GatewayPendingApproval[];
+  coverage: AgentApprovalCoverage[];
 }
 
 export interface GatewayPendingApproval {
@@ -1498,6 +1573,8 @@ export interface DeployStatus {
   runningExeModifiedSecs: number | null;
   isDevMode: boolean;
   repoAvailable: boolean;
+  /** True when bundled `iris-gateway-bridge` files are available (checkout or packaged resources). */
+  bundledPluginAvailable?: boolean;
   appStale: boolean;
   uiOnlyStale: boolean;
   rustStale: boolean;

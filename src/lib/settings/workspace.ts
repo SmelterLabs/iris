@@ -72,7 +72,12 @@ export type ConnectionOutcome =
   | 'token_rejected'
   | 'token_required'
   | 'degraded'
-  | 'healthy';
+  | 'healthy'
+  | 'native_ready'
+  | 'hermes_not_found'
+  | 'gateway_not_running'
+  | 'native_unsupported_use_http'
+  | 'refused';
 
 export interface ConnectionTestResult {
   outcome: ConnectionOutcome;
@@ -81,11 +86,19 @@ export interface ConnectionTestResult {
   version: string | null;
   status: string | null;
   tokenChecked: boolean;
+  /** Transport mode that was actually tested (`native` or `http`). */
+  transportMode?: 'native' | 'http';
+  /** Served named profiles reported by the gateway, when available. */
+  profiles?: string[];
+  /** Whether the optional `iris-gateway-bridge` plugin answered on this gateway, when probed. */
+  bridgeInstalled?: boolean | null;
+  /** Installed `iris-gateway-bridge` plugin version reported by the gateway, when available. */
+  bridgeVersion?: string | null;
 }
 
 export interface ProfileSuggestions {
   profiles: string[];
-  source: 'local' | 'none';
+  source: 'local' | 'gateway' | 'none';
 }
 
 /** Messages keyed by form field name. An empty object means the form is valid. */
@@ -160,6 +173,31 @@ export function validateBaseUrl(raw: string): string | null {
   return null;
 }
 
+/** True when a non-loopback address is paired with Remote Native HTTPS mode. */
+export function isRemoteNativeMode(
+  baseUrl: string,
+  sessionConnection: SessionConnectionMode | undefined,
+): boolean {
+  return sessionConnection === 'native' && !isLocalBaseUrl(baseUrl);
+}
+
+/**
+ * Inline HTTPS error when Remote Native mode is chosen with a plain `http://` non-loopback address.
+ * Returns null when the URL is empty, invalid (handled by `validateBaseUrl`), local, or `https://`.
+ */
+export function remoteNativeHttpsError(
+  rawUrl: string,
+  sessionConnection: SessionConnectionMode | undefined,
+): string | null {
+  if (sessionConnection !== 'native') return null;
+  const url = parseHttpUrl(rawUrl);
+  if (!url || isLocalBaseUrl(rawUrl)) return null;
+  if (url.protocol !== 'https:') {
+    return 'Remote native gateway connections require an https:// address. Use HTTPS or switch to HTTP API — older mode (:8642).';
+  }
+  return null;
+}
+
 /**
  * Warning (not an error) for an address that would send the gateway key unencrypted over a
  * network. Loopback addresses are fine over plain http.
@@ -214,20 +252,27 @@ export function hostFormFrom(host: HostView): HostForm {
     gatewayRestartCommand: host.gatewayRestartCommand ?? '',
     gatewayRestartTimeoutSecs:
       host.gatewayRestartTimeoutSecs == null ? '' : String(host.gatewayRestartTimeoutSecs),
-    sessionConnection: host.sessionConnection === 'api' ? 'api' : 'auto',
+    sessionConnection:
+      host.sessionConnection === 'api'
+        ? 'api'
+        : host.sessionConnection === 'native'
+          ? 'native'
+          : 'auto',
   };
 }
 
 /**
- * How one host's conversations are run right now, for its card in Settings. Null for a host
- * with no agents or none on this computer (those always use the HTTP API and need no line).
+ * How one host's conversations are run right now, for its card in Settings. Shown for local
+ * hosts and remote hosts opted into Native gateway connection (HTTPS); null when a host has no
+ * agents or is a remote legacy HTTP API host.
  */
 export function describeHostSessionLink(
   host: Pick<HostView, 'id' | 'isLocal' | 'sessionConnection'>,
   agents: readonly Pick<AgentConfig, 'id' | 'hostId'>[],
   links: readonly SessionLinkStatus[],
 ): { text: string; detail: string | null; tone: Tone; contractWarning: string | null } | null {
-  if (!host.isLocal) return null;
+  const isRemoteNative = !host.isLocal && host.sessionConnection === 'native';
+  if (!host.isLocal && !isRemoteNative) return null;
   const ids = new Set(agents.filter((a) => a.hostId === host.id).map((a) => a.id));
   const own = links.filter((link) => ids.has(link.agentId));
   if (own.length === 0) return null;
@@ -246,7 +291,9 @@ export function describeHostSessionLink(
   }
   const unavailable = own.find((link) => link.state === 'unavailable');
   if (unavailable) {
-    const switchHint = 'Switch this gateway to HTTP API — older mode (:8642) in Edit → Advanced if the gateway does not support native ticket connections.';
+    const switchHint = isRemoteNative
+      ? 'Enable webapp.enabled: true on the remote Hermes gateway, or switch this gateway to HTTP API — older mode (:8642) in Edit.'
+      : 'Switch this gateway to HTTP API — older mode (:8642) in Edit → Advanced if the gateway does not support native ticket connections.';
     return {
       text: 'Native connection: unavailable',
       detail: unavailable.detail ? `${unavailable.detail} ${switchHint}` : switchHint,
@@ -334,7 +381,8 @@ export function validateHostForm(
     errors.name = 'Another gateway already uses this name.';
   }
 
-  const urlError = validateBaseUrl(form.baseUrl);
+  const urlError =
+    validateBaseUrl(form.baseUrl) ?? remoteNativeHttpsError(form.baseUrl, form.sessionConnection);
   if (urlError) errors.baseUrl = urlError;
   else if (others.some((h) => trimmedBaseUrl(h.baseUrl) === trimmedBaseUrl(form.baseUrl))) {
     errors.baseUrl = 'Another gateway already uses this address.';
@@ -357,7 +405,12 @@ export function toHostInput(form: HostForm): HostInput {
     hermesHome: orNull(form.hermesHome),
     gatewayRestartCommand: orNull(form.gatewayRestartCommand),
     gatewayRestartTimeoutSecs: parseTimeout(form.gatewayRestartTimeoutSecs).value,
-    sessionConnection: form.sessionConnection === 'api' ? 'api' : 'auto',
+    sessionConnection:
+      form.sessionConnection === 'api'
+        ? 'api'
+        : form.sessionConnection === 'native'
+          ? 'native'
+          : 'auto',
   };
 }
 
@@ -420,6 +473,7 @@ export interface HostBridgePluginView {
   selfUpdateSupported: boolean;
   selfUpdateReason: string | null;
   updateState: BridgeUpdateJobState | null;
+  bundledAvailable: boolean;
 }
 
 export interface HostBridgeUpdateView {
@@ -448,6 +502,25 @@ export const MANUAL_BRIDGE_UPDATE_STEPS: readonly string[] = [
   'Restart the gateway on that host (for example: hermes gateway restart).',
 ];
 
+/** Plain-English summary of what installing `iris-gateway-bridge` unlocks. */
+export const BRIDGE_PLUGIN_INSTALL_SUMMARY =
+  'Optional for chat; recommended for full operations. Unlocks local and remote folder metadata, account pools, gateway-wide approvals, and sub-agent continuation.';
+
+export const OFFICIAL_BRIDGE_RELEASE_URL_BASE =
+  'https://github.com/SmelterLabs/iris/releases/latest/download';
+
+/** Verified shell command to install `iris-gateway-bridge` on a remote gateway host. */
+export const REMOTE_BRIDGE_INSTALL_COMMAND = [
+  'tmp=$(mktemp -d) && \\',
+  `curl -fsSL ${OFFICIAL_BRIDGE_RELEASE_URL_BASE}/iris-gateway-bridge.tar.gz -o "$tmp/iris-gateway-bridge.tar.gz" && \\`,
+  `curl -fsSL ${OFFICIAL_BRIDGE_RELEASE_URL_BASE}/iris-gateway-bridge.tar.gz.sha256 -o "$tmp/iris-gateway-bridge.tar.gz.sha256" && \\`,
+  '(cd "$tmp" && (sha256sum -c iris-gateway-bridge.tar.gz.sha256 || shasum -a 256 -c iris-gateway-bridge.tar.gz.sha256)) && \\',
+  'mkdir -p ~/.hermes/plugins && \\',
+  'tar -xzf "$tmp/iris-gateway-bridge.tar.gz" -C ~/.hermes/plugins && \\',
+  'rm -rf "$tmp" && \\',
+  'hermes plugins enable iris-gateway-bridge && hermes gateway restart',
+].join('\n');
+
 export function isBridgeUpdateActive(state: BridgeUpdateJobState | null | undefined): boolean {
   return Boolean(state && ACTIVE_BRIDGE_UPDATE_STATUSES.has(state.status));
 }
@@ -455,6 +528,8 @@ export function isBridgeUpdateActive(state: BridgeUpdateJobState | null | undefi
 export function describeHostBridgeUpdateState(
   state: BridgeUpdateJobState | null | undefined,
   nowSecs: number = Date.now() / 1000,
+  /** The plugin version the gateway reports it is running, if known. */
+  runningVersion: string | null = null,
 ): HostBridgeUpdateView | null {
   if (!state || !state.status || state.status === 'idle') return null;
   // The gateway keeps its last result; one that needs nothing from the user is shown for a while.
@@ -546,6 +621,19 @@ export function describeHostBridgeUpdateState(
         canCancel: false,
       };
     case 'updated':
+      // Bridge plugins up to 0.16.0 call an update done when the files are in place, even if
+      // the gateway still runs the code from before.
+      if (toVer && runningVersion && formatVersionTag(runningVersion) !== toVer) {
+        return {
+          status: state.status,
+          tone: 'warn',
+          title: `Restart this gateway to finish updating to ${toVer}`,
+          detail: `The new plugin files are in place, but the gateway is still running ${formatVersionTag(runningVersion)}.`,
+          active: false,
+          canInterrupt: false,
+          canCancel: false,
+        };
+      }
       return {
         status: state.status,
         tone: 'ok',
@@ -628,9 +716,11 @@ export function describeHostBridgePlugin(
       selfUpdateSupported: false,
       selfUpdateReason: null,
       updateState: null,
+      bundledAvailable: false,
     };
   }
   const bridge = health.bridgePlugin;
+  const bundledAvailable = Boolean(bridge?.bundledAvailable);
   if (!bridge || bridge.state === 'unknown') {
     return {
       state: 'unknown',
@@ -640,6 +730,7 @@ export function describeHostBridgePlugin(
       selfUpdateSupported: false,
       selfUpdateReason: null,
       updateState: null,
+      bundledAvailable,
     };
   }
   const selfUpdateSupported = Boolean(bridge.selfUpdateSupported);
@@ -655,6 +746,7 @@ export function describeHostBridgePlugin(
       selfUpdateSupported: false,
       selfUpdateReason: null,
       updateState: null,
+      bundledAvailable,
     };
   }
   const ver = formatVersionTag(bridge.version);
@@ -670,6 +762,7 @@ export function describeHostBridgePlugin(
       selfUpdateSupported,
       selfUpdateReason,
       updateState,
+      bundledAvailable,
     };
   }
   // Behind
@@ -701,12 +794,23 @@ export function describeHostBridgePlugin(
     selfUpdateSupported,
     selfUpdateReason,
     updateState,
+    bundledAvailable,
   };
 }
 
 /** Heading and tone for a connection test result; the result's own message gives the detail. */
 export function describeConnectionTest(result: ConnectionTestResult): { tone: Tone; title: string } {
   switch (result.outcome) {
+    case 'native_ready':
+      return { tone: 'ok', title: 'Native connection ready' };
+    case 'hermes_not_found':
+      return { tone: 'err', title: 'Hermes not found' };
+    case 'gateway_not_running':
+      return { tone: 'warn', title: 'Local gateway not running' };
+    case 'native_unsupported_use_http':
+      return { tone: 'warn', title: 'Native mode unsupported' };
+    case 'refused':
+      return { tone: 'err', title: 'Native connection refused' };
     case 'healthy':
       return { tone: 'ok', title: result.tokenChecked ? 'Healthy' : 'Reachable' };
     case 'degraded':
@@ -723,6 +827,22 @@ export function describeConnectionTest(result: ConnectionTestResult): { tone: To
     default:
       return { tone: 'err', title: 'Unreachable' };
   }
+}
+
+/** Pick a clean default display name when one-click attaching a root-profile agent to a host. */
+export function suggestDefaultAgentName(
+  host: Pick<HostView, 'name' | 'isLocal'>,
+  agents: readonly Pick<AgentConfig, 'name'>[],
+): string {
+  const taken = new Set(agents.map((a) => a.name.trim().toLowerCase()));
+  const base =
+    host.isLocal && !taken.has('primary') ? 'Primary' : host.name.trim() || 'Primary';
+  if (!taken.has(base.toLowerCase())) return base;
+  for (let n = 2; n < 1000; n += 1) {
+    const candidate = `${base} ${n}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+  return base;
 }
 
 // --- Agents -------------------------------------------------------------------------------

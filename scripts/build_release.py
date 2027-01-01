@@ -20,6 +20,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import build_plugin_archive
@@ -28,6 +29,25 @@ import check_release_paths
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "src-tauri" / "target" / "installer"
 INSTALLERS = TARGET / "release" / "bundle" / "nsis"
+BUNDLED_PLUGIN_DIR_NAME = "bridge-plugin"
+
+
+def verify_installer_bundled_plugin(installer: Path, plugin_dir: Path) -> list[str]:
+    """Unpack `installer` and verify its bundled `bridge-plugin/` matches `plugin_dir`."""
+    with tempfile.TemporaryDirectory(prefix="iris-installer-plugin-") as temporary:
+        root = Path(temporary)
+        check_release_paths.unpack(installer, root)
+        candidates = [
+            path
+            for path in sorted(root.rglob(BUNDLED_PLUGIN_DIR_NAME))
+            if path.is_dir()
+        ]
+        if len(candidates) != 1:
+            raise ValueError(
+                f"expected one {BUNDLED_PLUGIN_DIR_NAME}/ folder in {installer.name}, "
+                f"found {len(candidates)}"
+            )
+        return build_plugin_archive.verify_bundled_plugin_dir(candidates[0], plugin_dir)
 
 
 def remap_flags(root: Path, home: Path, cargo_home: Path, rustup_home: Path) -> list[str]:
@@ -67,7 +87,10 @@ def main() -> int:
         return 2
     try:
         check_release_paths.seven_zip()  # Fail now rather than after the build.
-    except check_release_paths.CheckError as error:
+        build_plugin_archive.verify_plugin_source_for_resource_bundling(
+            build_plugin_archive.PLUGIN_SRC
+        )
+    except (check_release_paths.CheckError, FileNotFoundError, ValueError) as error:
         print(error, file=sys.stderr)
         return 2
     # Leave only the installer of this run, so an older one cannot be published by mistake.
@@ -87,6 +110,14 @@ def main() -> int:
     result = check_release_paths.main([str(installers[0]), str(ROOT / "dist")])
     if result != 0:
         return result
+    try:
+        bundled_files = verify_installer_bundled_plugin(
+            installers[0], build_plugin_archive.PLUGIN_SRC
+        )
+    except (check_release_paths.CheckError, FileNotFoundError, ValueError, OSError) as error:
+        print(f"bundled bridge plugin check failed: {error}", file=sys.stderr)
+        return 1
+    print(f"{installers[0].name}: verified {len(bundled_files)} bundled bridge-plugin files")
     archive, checksum, _ = build_plugin_archive.build_plugin_archive(
         build_plugin_archive.PLUGIN_SRC, INSTALLERS
     )

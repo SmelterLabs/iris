@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     describePickerSelection,
+    isPeerDiscoveredModel,
     resolvePickerEffort,
     type ModelPickerSelection,
     type PickerDefaultOption,
@@ -85,6 +86,8 @@
     focusOnClose?: (() => HTMLElement | null) | null;
     onClose?: (() => void) | null;
     onRefresh?: (() => void) | null;
+    /** Opens Settings → Providers & accounts when no models are configured yet. */
+    onOpenProviders?: (() => void) | null;
     localModelContext?: { agentId: string; sessionKey: string } | null;
     onToggleFavorite: (fav: FavoriteModel) => void;
     /** `null` means the no-selection row was chosen. May reject to keep the picker open. */
@@ -125,6 +128,7 @@
     focusOnClose = null,
     onClose = null,
     onRefresh = null,
+    onOpenProviders = null,
     localModelContext = null,
     onToggleFavorite,
     onSelect,
@@ -164,6 +168,9 @@
     }
     return null;
   });
+  const selectedPeerOnly = $derived(
+    !serving && Boolean(currentModel) && isPeerDiscoveredModel(options, currentProvider, currentModel),
+  );
   // The chevron points the way the popover goes, and turns over while it is open.
   const chevron = $derived((prefer === 'above') !== open ? '▴' : '▾');
 
@@ -235,6 +242,15 @@
       </span>
     {/if}
   {/if}
+  {#if selectedPeerOnly}
+    <span
+      class="shrink-0 text-[10px] italic iris-muted"
+      data-model-picker-peer-tag
+      title="Seen on another profile on this host; not yet verified on this profile"
+    >
+      · seen on another profile
+    </span>
+  {/if}
   {#if effortLabel && !serving}
     <span class="shrink-0 iris-dim" data-picker-trigger-effort title="Reasoning effort: {effortLabel.name}">
       <span aria-hidden="true">·</span>
@@ -268,6 +284,7 @@
   {error}
   onClose={close}
   {onRefresh}
+  {onOpenProviders}
   {localModelContext}
   {onToggleFavorite}
   {onSelect}

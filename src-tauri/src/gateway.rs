@@ -1,4 +1,4 @@
-use crate::config::{AgentConfig, HostConfig, IrisConfig};
+use crate::config::{AgentConfig, HostConfig, HostTransportMode, IrisConfig};
 use crate::gateway_answers::{
     parse_json, read_body, read_json_body, read_upload_answer, MAX_ANSWER_BYTES, MAX_HEALTH_BYTES,
     MAX_MESSAGES_BYTES, MAX_SESSION_ID_BYTES, UPLOAD_ANSWER_DEADLINE,
@@ -75,6 +75,32 @@ fn format_reqwest_error(err: &reqwest::Error) -> String {
         }
     }
     err.to_string()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalCoverageStatus {
+    Current,
+    Unsupported,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentApprovalCoverage {
+    pub agent_id: String,
+    pub host_id: String,
+    pub status: ApprovalCoverageStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingApprovalsResponse {
+    pub approvals: Vec<GatewayPendingApproval>,
+    #[serde(default)]
+    pub coverage: Vec<AgentApprovalCoverage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -243,6 +269,8 @@ pub struct AllSessionsResponse {
     pub health: Option<HostHealthStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approvals: Option<Vec<GatewayPendingApproval>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_coverage: Option<Vec<AgentApprovalCoverage>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -991,6 +1019,19 @@ impl GatewayClient {
         }
     }
 
+    #[cfg(test)]
+    pub fn with_test_http(secrets: Arc<dyn SecretStore>, http: Client) -> Self {
+        Self {
+            http: http.clone(),
+            stream_http: http,
+            secrets,
+            session_cwds: Mutex::new(BTreeMap::new()),
+            session_cwds_path: None,
+            session_models: SessionModelStore::load(None),
+            run_positions: Mutex::new(HashMap::new()),
+        }
+    }
+
     pub fn secret_store(&self) -> &Arc<dyn SecretStore> {
         &self.secrets
     }
@@ -1018,6 +1059,44 @@ impl GatewayClient {
         Ok((agent, host, base_url))
     }
 
+    /// Resolves `(host, url, query)` for raw bridge HTTP calls (`agent_call_raw`,
+    /// `agent_get_bytes`, `agent_upload`).
+    ///
+    /// - `LegacyHttpApi` / `LocalNative`: uses `<base>/p/<profile><path>`.
+    /// - `RemoteNative`: uses the validated `https://` root `<base><path>` with `?profile=<name>`
+    ///   (matching Hermes's unified HTTPS webapp listener contract).
+    fn resolve_agent_raw_target<'a>(
+        &self,
+        cfg: &'a IrisConfig,
+        agent_id: &str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<(&'a HostConfig, String, Vec<(String, String)>), GatewayError> {
+        let (agent, host, legacy_base_url) = self.resolve_agent(cfg, agent_id)?;
+        let mut owned_query: Vec<(String, String)> = query
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        if host.transport_mode() == HostTransportMode::RemoteNative {
+            let clean_base =
+                crate::session_link::ticket_client::validate_remote_native_base_url(&host.base_url)
+                    .map_err(GatewayError::Http)?;
+            if let Some(profile) = agent
+                .profile
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("default"))
+            {
+                if !owned_query.iter().any(|(k, _)| k == "profile") {
+                    owned_query.push(("profile".to_string(), profile.to_string()));
+                }
+            }
+            Ok((host, format!("{clean_base}{path}"), owned_query))
+        } else {
+            Ok((host, format!("{legacy_base_url}{path}"), owned_query))
+        }
+    }
+
     fn authed_request(
         &self,
         client: &Client,
@@ -1025,6 +1104,20 @@ impl GatewayClient {
         url: &str,
         host: &HostConfig,
     ) -> Result<RequestBuilder, GatewayError> {
+        if host.transport_mode() == HostTransportMode::RemoteNative {
+            crate::session_link::ticket_client::validate_remote_native_base_url(&host.base_url)
+                .map_err(GatewayError::Http)?;
+            if !url.to_ascii_lowercase().starts_with("https://") {
+                return Err(GatewayError::Http(
+                    "Remote native gateway connections require an https:// address.".to_string(),
+                ));
+            }
+            let token = self.resolve_token(host)?;
+            return Ok(client.request(method, url).header(
+                crate::session_link::ticket_client::SESSION_TOKEN_HEADER,
+                token,
+            ));
+        }
         let token = self.resolve_token(host)?;
         Ok(client
             .request(method, url)
@@ -1305,7 +1398,13 @@ impl GatewayClient {
                 Err(err) => errors.push(err),
             }
         }
-        AllSessionsResponse { sessions, errors, health: None, approvals: None }
+        AllSessionsResponse {
+            sessions,
+            errors,
+            health: None,
+            approvals: None,
+            approval_coverage: None,
+        }
     }
 
     pub async fn create_session(
@@ -1709,11 +1808,11 @@ impl GatewayClient {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<(u16, Value), GatewayError> {
-        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
-        let url = format!("{base_url}{path}");
+        let (host, url, owned_query) =
+            self.resolve_agent_raw_target(cfg, agent_id, path, query)?;
         let resp = crate::loopback::send(
             self.authed_request(&self.http, method, &url, host)?
-                .query(query),
+                .query(&owned_query),
         )
         .await?;
         let status = resp.status().as_u16();
@@ -1740,10 +1839,35 @@ impl GatewayClient {
                 .build()
                 .expect("media client builds")
         });
-        let url = format!("{base}{route}");
+        let (url, owned_query) = if host.transport_mode() == HostTransportMode::RemoteNative {
+            let clean_base =
+                crate::session_link::ticket_client::validate_remote_native_base_url(&host.base_url)
+                    .map_err(GatewayError::Http)?;
+            let mut owned: Vec<(String, String)> = query
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), v.clone()))
+                .collect();
+            let suffix = base.trim_end_matches('/').strip_prefix(&clean_base);
+            if let Some(profile) = suffix
+                .and_then(|s| s.strip_prefix("/p/"))
+                .map(str::trim)
+                .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("default"))
+            {
+                if !owned.iter().any(|(k, _)| k == "profile") {
+                    owned.push(("profile".to_string(), profile.to_string()));
+                }
+            }
+            (format!("{clean_base}{route}"), owned)
+        } else {
+            let owned: Vec<(String, String)> = query
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), v.clone()))
+                .collect();
+            (format!("{base}{route}"), owned)
+        };
         Ok(crate::loopback::send(
             self.authed_request(client, Method::GET, &url, host)?
-                .query(query)
+                .query(&owned_query)
                 .header("Range", range)
                 .header("Accept-Encoding", "identity"),
         )
@@ -1765,11 +1889,11 @@ impl GatewayClient {
     ) -> Result<(u16, Option<String>, Vec<u8>), GatewayError> {
         const IDLE: Duration = Duration::from_secs(20);
         let stalled = |_| GatewayError::Http("the gateway stopped answering".to_string());
-        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
-        let url = format!("{base_url}{path}");
+        let (host, url, owned_query) =
+            self.resolve_agent_raw_target(cfg, agent_id, path, query)?;
         let request = crate::loopback::send(
             self.authed_request(&self.stream_http, Method::GET, &url, host)?
-                .query(query),
+                .query(&owned_query),
         );
         let mut resp = tokio::time::timeout(IDLE, request).await.map_err(stalled)??;
         let status = resp.status().as_u16();
@@ -1810,11 +1934,11 @@ impl GatewayClient {
         query: &[(&str, &str)],
         body: reqwest::Body,
     ) -> Result<(u16, Value), GatewayError> {
-        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
-        let url = format!("{base_url}{path}");
+        let (host, url, owned_query) =
+            self.resolve_agent_raw_target(cfg, agent_id, path, query)?;
         let resp = crate::loopback::send(
             self.authed_request(&self.stream_http, Method::PUT, &url, host)?
-                .query(query)
+                .query(&owned_query)
                 .header(CONTENT_TYPE, "application/octet-stream")
                 .body(body),
         )
@@ -2518,7 +2642,10 @@ fn record_local_meta_stmt(stmt: &rusqlite::Statement<'_>, rows_read: usize) {
     });
 }
 
-fn local_state_db_path(host: &HostConfig, agent: &AgentConfig) -> Option<PathBuf> {
+pub(crate) fn local_state_db_path(host: &HostConfig, agent: &AgentConfig) -> Option<PathBuf> {
+    if !crate::deploy::is_local_base_url(&host.base_url) {
+        return None;
+    }
     let home = host
         .hermes_home
         .as_deref()

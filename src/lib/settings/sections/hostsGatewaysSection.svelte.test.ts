@@ -4,6 +4,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import type {
   BridgeUpdatePlan,
   BridgeUpdateResponse,
+  DeployActionResult,
   HostHealthStatus,
   SessionLinkStatus,
 } from '../../types';
@@ -14,18 +15,32 @@ const ipc = vi.hoisted(() => ({
   getHostsHealth: vi.fn<() => Promise<HostHealthStatus[]>>(async () => []),
   getSessionLinks: vi.fn<() => Promise<SessionLinkStatus[]>>(async () => []),
   inspectHostBridgeUpdate: vi.fn<(hostId: string) => Promise<BridgeUpdatePlan>>(),
+  installLocalBridgePlugin: vi.fn<(hostId?: string | null) => Promise<DeployActionResult>>(),
   startHostBridgeUpdate: vi.fn<
     (hostId: string, options?: { channel?: string | null; interrupt?: boolean }) => Promise<BridgeUpdateResponse>
   >(),
   interruptHostBridgeUpdate: vi.fn<(hostId: string) => Promise<BridgeUpdateResponse>>(),
   cancelHostBridgeUpdate: vi.fn<(hostId: string) => Promise<BridgeUpdateResponse>>(),
 }));
+const restartGuard = vi.hoisted(() => ({
+  confirmGatewayRestart: vi.fn<() => Promise<boolean>>(async () => true),
+}));
+const transportMock = vi.hoisted(() => ({
+  isWebBackendRuntime: vi.fn<() => boolean>(() => false),
+  onEventsMissed: vi.fn(() => () => {}),
+}));
+vi.mock('../../transport', () => transportMock);
 vi.mock('../../ipc', () => ipc);
+vi.mock('../../gatewayRestartGuard.svelte', () => restartGuard);
 vi.mock('../../components/FolderChooser.svelte', () => ({ default: () => {} }));
 const commands = vi.hoisted(() => ({
   clearHostToken: vi.fn(),
+  createAgent: vi.fn(),
   createHost: vi.fn(),
   getWorkspace: vi.fn(),
+  listHostProfiles: vi.fn<(hostId: string) => Promise<{ profiles: string[]; source: string }>>(
+    async () => ({ profiles: [], source: 'none' }),
+  ),
   listenConfigChanged: vi.fn(),
   removeHost: vi.fn(),
   setHostToken: vi.fn(),
@@ -34,6 +49,7 @@ const commands = vi.hoisted(() => ({
 }));
 vi.mock('../workspaceIpc', () => commands);
 
+import { settingsFocus } from '../settingsFocus.svelte';
 import HostsGatewaysSection from './HostsGatewaysSection.svelte';
 
 const HOST: HostView = {
@@ -86,12 +102,14 @@ async function openEdit(host: Partial<HostView> = {}) {
 
 beforeEach(() => {
   for (const command of Object.values(commands)) command.mockReset();
+  commands.listHostProfiles.mockResolvedValue({ profiles: [], source: 'none' });
   commands.listenConfigChanged.mockImplementation(async (handler: () => void) => {
     onConfigChanged = handler;
     return () => {};
   });
   commands.updateHost.mockResolvedValue(snapshot({ baseUrl: NEW_ADDRESS, tokenSet: false }));
   commands.setHostToken.mockResolvedValue(snapshot({ baseUrl: NEW_ADDRESS }));
+  settingsFocus.takeAddAgentHostId();
 });
 
 afterEach(() => {
@@ -834,5 +852,528 @@ describe('progressive per-host health polling', () => {
       'Bridge plugin update cancelled',
     );
     expect(document.querySelector('[data-bridge-update-btn="h-wait"]')).not.toBeNull();
+  });
+
+  it('shows one-click Install bridge on local hosts when bundled files are available and guards restart', async () => {
+    const hLocal: HostView = {
+      ...hostView('h-local', 'Local Gateway', 'http://127.0.0.1:8642'),
+      isLocal: true,
+    };
+    commands.getWorkspace.mockResolvedValue({ hosts: [hLocal], agents: [], projects: [] });
+    ipc.getSessionLinks.mockResolvedValue([]);
+    ipc.getHostHealth.mockResolvedValue(
+      healthStatus(hLocal, {
+        bridgePlugin: {
+          state: 'not_installed',
+          version: null,
+          expectedVersion: '0.16.0',
+          bundledAvailable: true,
+        },
+      }),
+    );
+    ipc.installLocalBridgePlugin.mockResolvedValue({
+      action: 'restarting_gateway',
+      message: 'Installed iris-gateway-bridge (v0.16.0). Restarting local gateway…',
+    });
+    restartGuard.confirmGatewayRestart.mockReset();
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+
+    const installBtn = document.querySelector<HTMLButtonElement>('[data-bridge-install-btn="h-local"]');
+    expect(installBtn?.textContent?.trim()).toBe('Install bridge');
+    const info = document.querySelector('[data-bridge-install-info="h-local"]')?.textContent ?? '';
+    expect(info).toContain('Optional for chat');
+    expect(info).toContain('folder metadata');
+    expect(info).toContain('account pools');
+    expect(info).toContain('gateway-wide approvals');
+    expect(info).toContain('sub-agent continuation');
+    expect(document.querySelector('[data-bridge-install-instructions="h-local"]')).toBeNull();
+
+    // Cancelling the restart safety guard aborts without installing.
+    restartGuard.confirmGatewayRestart.mockResolvedValueOnce(false);
+    installBtn!.click();
+    await settle();
+    expect(restartGuard.confirmGatewayRestart).toHaveBeenCalledTimes(1);
+    expect(ipc.installLocalBridgePlugin).not.toHaveBeenCalled();
+
+    // Confirming installs and shows the restart status notice.
+    restartGuard.confirmGatewayRestart.mockResolvedValueOnce(true);
+    installBtn!.click();
+    await settle();
+    expect(ipc.installLocalBridgePlugin).toHaveBeenCalledWith('h-local');
+    expect(document.querySelector('[data-bridge-install-notice="h-local"]')?.textContent).toContain(
+      'Installed iris-gateway-bridge (v0.16.0)',
+    );
+
+    // Failures surface an actionable error alert.
+    ipc.installLocalBridgePlugin.mockRejectedValueOnce(
+      'Could not find your Hermes home folder (~/.hermes).',
+    );
+    restartGuard.confirmGatewayRestart.mockResolvedValueOnce(true);
+    installBtn!.click();
+    await settle();
+    expect(document.querySelector('[data-bridge-install-error="h-local"]')?.textContent).toContain(
+      'Could not find your Hermes home folder',
+    );
+  });
+
+  it('shows verified copyable Install instructions and Re-check on remote hosts without bridge', async () => {
+    const hRemote = hostView('h-remote-none', 'Build Server', 'https://build.example.test:8642');
+    const hLocalNoBundle: HostView = {
+      ...hostView('h-local-nobundle', 'Local Server', 'http://127.0.0.1:8642'),
+      isLocal: true,
+    };
+    commands.getWorkspace.mockResolvedValue({
+      hosts: [hRemote, hLocalNoBundle],
+      agents: [],
+      projects: [],
+    });
+    ipc.getSessionLinks.mockResolvedValue([]);
+    ipc.getHostHealth.mockImplementation(async (id: string) =>
+      healthStatus(id === hRemote.id ? hRemote : hLocalNoBundle, {
+        bridgePlugin: {
+          state: 'not_installed',
+          version: null,
+          expectedVersion: '0.16.0',
+          bundledAvailable: id === hRemote.id,
+        },
+      }),
+    );
+
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+
+    // Remote host has NO one-click Install button even when bundled files exist locally.
+    expect(document.querySelector('[data-bridge-install-btn="h-remote-none"]')).toBeNull();
+    // Local host without bundled files also falls back to instructions + Re-check.
+    expect(document.querySelector('[data-bridge-install-btn="h-local-nobundle"]')).toBeNull();
+
+    const details = document.querySelector<HTMLDetailsElement>(
+      '[data-bridge-install-instructions="h-remote-none"]',
+    );
+    expect(details).not.toBeNull();
+    expect(details!.open).toBe(false);
+    const cmdText =
+      document.querySelector('[data-bridge-install-cmd="h-remote-none"]')?.textContent ?? '';
+    expect(cmdText).toContain('iris-gateway-bridge.tar.gz');
+    expect(cmdText).toContain('iris-gateway-bridge.tar.gz.sha256');
+    expect(cmdText).toContain('sha256sum -c');
+    expect(cmdText).toContain('hermes plugins enable iris-gateway-bridge && hermes gateway restart');
+
+    // Copying the command writes the verified snippet and updates the button label.
+    const copyBtn = document.querySelector<HTMLButtonElement>(
+      '[data-bridge-copy-cmd="h-remote-none"]',
+    )!;
+    copyBtn.click();
+    await settle();
+    expect(writeText).toHaveBeenCalledWith(cmdText);
+    expect(copyBtn.textContent?.trim()).toBe('Copied');
+
+    // Clicking Re-check forces a fresh host health probe.
+    const callsBefore = ipc.getHostHealth.mock.calls.filter(([id]) => id === hRemote.id).length;
+    document
+      .querySelector<HTMLButtonElement>('[data-bridge-recheck-btn="h-remote-none"]')!
+      .click();
+    await settle();
+    const callsAfter = ipc.getHostHealth.mock.calls.filter(([id]) => id === hRemote.id).length;
+    expect(callsAfter).toBe(callsBefore + 1);
+  });
+
+  it('hides misleading Key not set on Native local gateways and passes mode into Test connection', async () => {
+    const hNative: HostView = {
+      ...hostView('h-native', 'Local Native', 'http://127.0.0.1:8642'),
+      isLocal: true,
+      sessionConnection: 'auto',
+      tokenSet: false,
+    };
+    const hHttp: HostView = {
+      ...hostView('h-http', 'Local HTTP', 'http://127.0.0.1:8643'),
+      isLocal: true,
+      sessionConnection: 'api',
+      tokenSet: false,
+    };
+    commands.getWorkspace.mockResolvedValue({ hosts: [hNative, hHttp], agents: [], projects: [] });
+    ipc.getSessionLinks.mockResolvedValue([]);
+    ipc.getHostHealth.mockImplementation(async (id: string) =>
+      healthStatus(id === hNative.id ? hNative : hHttp),
+    );
+    commands.testHostConnection.mockResolvedValue({
+      outcome: 'native_ready',
+      message: 'Native gateway connection is ready. No gateway key is required for local native connections.',
+      latencyMs: 5,
+      version: '0.9.5',
+      status: 'ok',
+      tokenChecked: false,
+      transportMode: 'native',
+    });
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+
+    // Native local host without key does NOT display "Key not set".
+    expect(cardFor('Local Native').querySelector('[data-host-token-status="h-native"]')).toBeNull();
+    expect(cardFor('Local Native').textContent).not.toContain('Key not set');
+    // HTTP API local host without key DOES display "Key not set".
+    expect(cardFor('Local HTTP').querySelector('[data-host-token-status="h-http"]')?.textContent).toContain(
+      'Key not set',
+    );
+
+    // Clicking Test connection on Local Native passes sessionConnection: 'auto' and shows Native badge.
+    const editBtn = [...cardFor('Local Native').querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Edit',
+    )!;
+    editBtn.click();
+    await settle();
+    button('Test connection')!.click();
+    await settle();
+    expect(commands.testHostConnection).toHaveBeenCalledWith(
+      'http://127.0.0.1:8642',
+      null,
+      'h-native',
+      { sessionConnection: 'auto', hermesHome: null },
+    );
+    expect(document.querySelector('[data-connection-test-result="native_ready"]')?.textContent).toContain(
+      'Native connection ready',
+    );
+    expect(document.querySelector('[data-connection-test-mode="native"]')?.textContent).toContain(
+      'Native gateway',
+    );
+  });
+
+  it('offers one-click default profile attachment and Add named profile with preselected host after adding a gateway', async () => {
+    const existing = hostView('h-existing', 'Existing', 'http://127.0.0.1:8642');
+    const created: HostView = {
+      ...hostView('h-new', 'Lab Server', 'https://lab.example.test:8642'),
+      isLocal: false,
+      tokenSet: true,
+    };
+    const existingAgent = {
+      id: 'a-existing',
+      hostId: 'h-existing',
+      profile: null,
+      name: 'Primary',
+      color: '#6366f1',
+      defaultProject: null,
+    };
+    commands.getWorkspace.mockResolvedValue({
+      hosts: [existing],
+      agents: [existingAgent],
+      projects: [],
+    });
+    commands.createHost.mockResolvedValue({
+      hosts: [existing, created],
+      agents: [existingAgent],
+      projects: [],
+    });
+    commands.listHostProfiles.mockImplementation(async (hostId: string) =>
+      hostId === 'h-new'
+        ? { profiles: ['research', 'writing'], source: 'gateway' }
+        : { profiles: [], source: 'none' },
+    );
+    commands.createAgent.mockResolvedValue({
+      hosts: [existing, created],
+      agents: [
+        existingAgent,
+        {
+          id: 'a-lab',
+          hostId: 'h-new',
+          profile: null,
+          name: 'Lab Server',
+          color: '#9080f8',
+          defaultProject: null,
+        },
+      ],
+      projects: [],
+    });
+    ipc.getSessionLinks.mockResolvedValue([]);
+    ipc.getHostHealth.mockImplementation(async (id: string) =>
+      healthStatus(id === 'h-new' ? created : existing),
+    );
+    const onOpenSection = vi.fn();
+
+    mounted = mount(HostsGatewaysSection, {
+      target: document.body,
+      props: { onOpenSection } as never,
+    });
+    await settle();
+
+    // Open Add gateway and save a new host.
+    button('Add gateway')!.click();
+    await settle();
+    await type('host-new-name', 'Lab Server');
+    await type('host-new-url', 'https://lab.example.test:8642');
+    document.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click();
+    await settle();
+
+    const prompt = document.querySelector('[data-host-attach-prompt="h-new"]');
+    expect(prompt).not.toBeNull();
+    expect(prompt?.textContent).toContain('Gateway added');
+    expect(document.querySelector('[data-host-discovered-profiles="h-new"]')?.textContent).toContain(
+      'research, writing',
+    );
+
+    // Clicking Add named profile preselects the new host and opens Settings -> Agents.
+    document.querySelector<HTMLButtonElement>('[data-host-attach-named="h-new"]')!.click();
+    await settle();
+    expect(onOpenSection).toHaveBeenCalledWith('agents');
+    expect(settingsFocus.takeAddAgentHostId()).toBe('h-new');
+
+    // Clicking Use default profile creates a root-profile agent on that gateway in one click.
+    document.querySelector<HTMLButtonElement>('[data-host-attach-default="h-new"]')!.click();
+    await settle();
+    expect(commands.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Lab Server',
+        hostId: 'h-new',
+        profile: null,
+      }),
+    );
+    expect(document.querySelector('[data-host-attach-prompt="h-new"]')).toBeNull();
+    expect(document.querySelector('[data-host-attach-notice="h-new"]')?.textContent).toContain(
+      'Lab Server',
+    );
+  });
+
+  it('reflects secrets.json when running on iris-web and system credential store on desktop', async () => {
+    commands.getWorkspace.mockResolvedValue(snapshot());
+    ipc.getSessionLinks.mockResolvedValue([]);
+    ipc.getHostHealth.mockResolvedValue(healthStatus(HOST));
+
+    // Desktop default -> OS keyring wording.
+    transportMock.isWebBackendRuntime.mockReturnValue(false);
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+    expect(document.body.textContent).toContain('system credential store');
+    expect(document.body.textContent).not.toContain('secrets.json');
+    unmount(mounted);
+    mounted = null;
+    document.body.innerHTML = '';
+
+    // Web backend (iris-web) -> secrets.json wording.
+    transportMock.isWebBackendRuntime.mockReturnValue(true);
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+    expect(document.body.textContent).toContain('secrets.json');
+    button('Add gateway')!.click();
+    await settle();
+    expect(document.body.textContent).toContain('Stored in secrets.json');
+    transportMock.isWebBackendRuntime.mockReturnValue(false);
+  });
+});
+
+describe('remote native gateway mode (HTTPS)', () => {
+  let rectsSpy: ReturnType<typeof vi.spyOn> | null = null;
+
+  beforeEach(() => {
+    ipc.getHostHealth.mockReset();
+    ipc.getHostsHealth.mockReset();
+    ipc.getHostsHealth.mockResolvedValue([]);
+    ipc.getSessionLinks.mockReset();
+    ipc.getSessionLinks.mockResolvedValue([]);
+    rectsSpy = vi
+      .spyOn(HTMLElement.prototype, 'getClientRects')
+      .mockReturnValue([{ width: 320, height: 240 }] as unknown as DOMRectList);
+  });
+
+  afterEach(() => {
+    rectsSpy?.mockRestore();
+    rectsSpy = null;
+  });
+
+  async function selectMode(id: string, value: 'native' | 'api') {
+    const select = document.getElementById(id) as HTMLSelectElement;
+    expect(select).not.toBeNull();
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+  }
+
+  it('lets the user add a remote host in Native gateway connection (HTTPS) mode and validates HTTPS inline', async () => {
+    const created: HostView = {
+      ...HOST,
+      id: 'host-prod',
+      name: 'Prod Gateway',
+      baseUrl: 'https://prod.example.test:9120',
+      sessionConnection: 'native',
+      tokenSet: true,
+    };
+    commands.getWorkspace.mockResolvedValue({ hosts: [HOST], agents: [], projects: [] });
+    commands.createHost.mockResolvedValue({ hosts: [HOST, created], agents: [], projects: [] });
+    ipc.getHostHealth.mockResolvedValue(healthStatus(HOST));
+    ipc.getSessionLinks.mockResolvedValue([]);
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+
+    button('Add gateway')!.click();
+    await settle();
+    await type('host-new-name', 'Prod Gateway');
+    await type('host-new-url', 'http://prod.example.test:9120');
+
+    // Remote Connection mode selector is visible directly (not hidden in local-only Advanced).
+    expect(document.querySelector('[data-remote-connection-mode]')).not.toBeNull();
+    expect(document.querySelector('[data-gateway-advanced]')).toBeNull();
+
+    // Selecting Remote Native with a plain http:// URL triggers immediate inline HTTPS validation.
+    await selectMode('host-new-remote-connection', 'native');
+    expect(document.body.textContent).toContain('require an https:// address');
+    expect(document.body.textContent).toContain('~/.hermes/webapp/session-token');
+    expect(document.getElementById('host-new-url')?.getAttribute('aria-invalid')).toBe('true');
+
+    // Submitting while plain http:// is blocked without calling createHost.
+    document.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click();
+    await settle();
+    expect(commands.createHost).not.toHaveBeenCalled();
+
+    // Switching to https:// clears the inline error and submits sessionConnection: 'native'.
+    await type('host-new-url', 'https://prod.example.test:9120');
+    expect(document.getElementById('host-new-url')?.getAttribute('aria-invalid')).toBeNull();
+    await type('host-new-token', 'remote-session-tok-123');
+    document.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click();
+    await settle();
+
+    expect(commands.createHost).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Prod Gateway',
+        baseUrl: 'https://prod.example.test:9120',
+        sessionConnection: 'native',
+      }),
+      'remote-session-tok-123',
+    );
+  });
+
+  it('shows webapp troubleshooting hints on 404/405 and served profiles/bridge info on native_ready', async () => {
+    await openEdit({
+      baseUrl: 'https://prod.example.test:9120',
+      sessionConnection: 'native',
+      tokenSet: true,
+    });
+
+    // 404/405 -> native_unsupported_use_http troubleshooting guidance.
+    commands.testHostConnection.mockResolvedValueOnce({
+      outcome: 'native_unsupported_use_http',
+      message: 'Remote gateway returned HTTP 404.',
+      latencyMs: 22,
+      version: null,
+      status: null,
+      tokenChecked: true,
+      transportMode: 'native',
+    });
+    button('Test connection')!.click();
+    await settle();
+    expect(commands.testHostConnection).toHaveBeenCalledWith(
+      'https://prod.example.test:9120',
+      null,
+      'host-remote',
+      { sessionConnection: 'native', hermesHome: null },
+    );
+    const unsupportedBox = document.querySelector('[data-connection-test-result="native_unsupported_use_http"]');
+    expect(unsupportedBox).not.toBeNull();
+    expect(unsupportedBox?.textContent).toContain('Native gateway (HTTPS)');
+    expect(unsupportedBox?.textContent).toContain('webapp.enabled: true');
+    expect(unsupportedBox?.textContent).toContain('HTTP API — older mode (:8642)');
+
+    // Ready -> displays latency, gateway version, profiles, and bridge version.
+    commands.testHostConnection.mockResolvedValueOnce({
+      outcome: 'native_ready',
+      message: 'Remote native gateway connection is ready. Profiles: ops, work. Bridge v0.15.1.',
+      latencyMs: 19,
+      version: '0.14.0',
+      status: 'ok',
+      tokenChecked: true,
+      transportMode: 'native',
+      profiles: ['ops', 'work'],
+      bridgeInstalled: true,
+      bridgeVersion: '0.15.1',
+    });
+    button('Test connection')!.click();
+    await settle();
+    const readyBox = document.querySelector('[data-connection-test-result="native_ready"]');
+    expect(readyBox).not.toBeNull();
+    expect(readyBox?.textContent).toContain('Native connection ready');
+    expect(readyBox?.textContent).toContain('profiles: ops, work');
+    expect(readyBox?.textContent).toContain('bridge v0.15.1');
+  });
+
+  it('displays HTTPS native pill and shared native connection status badge on remote native host cards', async () => {
+    const remoteNativeHost: HostView = {
+      ...HOST,
+      id: 'host-prod',
+      name: 'Prod Remote',
+      baseUrl: 'https://prod.example.test:9120',
+      sessionConnection: 'native',
+      tokenSet: true,
+    };
+    const legacyRemoteHost: HostView = {
+      ...HOST,
+      id: 'host-legacy',
+      name: 'Legacy Remote',
+      baseUrl: 'https://legacy.example.test:8642',
+      sessionConnection: 'auto',
+      tokenSet: true,
+    };
+    commands.getWorkspace.mockResolvedValue({
+      hosts: [remoteNativeHost, legacyRemoteHost],
+      agents: [
+        {
+          id: 'agent-prod-1',
+          hostId: 'host-prod',
+          profile: null,
+          name: 'Prod Default',
+          color: '#6366f1',
+          defaultProject: null,
+        },
+        {
+          id: 'agent-prod-2',
+          hostId: 'host-prod',
+          profile: 'ops',
+          name: 'Prod Ops',
+          color: '#5fd39a',
+          defaultProject: null,
+        },
+        {
+          id: 'agent-legacy-1',
+          hostId: 'host-legacy',
+          profile: null,
+          name: 'Legacy Agent',
+          color: '#ebb565',
+          defaultProject: null,
+        },
+      ],
+      projects: [],
+    });
+    ipc.getHostHealth.mockImplementation(async (id: string) =>
+      healthStatus(id === 'host-prod' ? remoteNativeHost : legacyRemoteHost),
+    );
+    ipc.getSessionLinks.mockResolvedValue([
+      { agentId: 'agent-prod-1', hostId: 'host-prod', mode: 'session', state: 'connected', detail: null },
+      { agentId: 'agent-prod-2', hostId: 'host-prod', mode: 'session', state: 'connected', detail: null },
+      { agentId: 'agent-legacy-1', hostId: 'host-legacy', mode: 'api', state: 'off', detail: null },
+    ]);
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+
+    const prodCard = cardFor('Prod Remote');
+    expect(prodCard.querySelector('[data-host-remote-native-pill="host-prod"]')?.textContent?.trim()).toBe(
+      'HTTPS native',
+    );
+    expect(prodCard.querySelector('[data-session-link]')?.textContent).toContain(
+      'Native connection: connected (1 shared connection for 2 agents)',
+    );
+    expect(prodCard.querySelector('[data-host-token-status="host-prod"]')?.textContent).toContain(
+      'Session token set',
+    );
+
+    const legacyCard = cardFor('Legacy Remote');
+    expect(legacyCard.querySelector('[data-host-remote-native-pill="host-legacy"]')).toBeNull();
+    expect(legacyCard.querySelector('[data-session-link]')).toBeNull();
   });
 });

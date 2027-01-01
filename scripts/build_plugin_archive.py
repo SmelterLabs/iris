@@ -50,6 +50,56 @@ def plugin_archive_files(plugin_dir: Path) -> list[Path]:
     return selected
 
 
+def verify_plugin_source_for_resource_bundling(plugin_dir: Path) -> list[Path]:
+    """Verify top-level `.py` globs in `tauri.conf.json` match only clean runtime files.
+
+    Raises `ValueError` if `plugin_dir` contains any top-level `.py` symlink, hidden
+    `.py` file, or non-standard `.py` filename that a `*.py` resource glob would include.
+    """
+    expected = plugin_archive_files(plugin_dir)
+    expected_names = {p.name for p in expected}
+    for entry in sorted(plugin_dir.iterdir(), key=lambda p: p.name):
+        name = entry.name
+        if name.endswith(".py") or name in ("plugin.yaml", "README.md"):
+            if entry.is_symlink():
+                raise ValueError(f"Refusing to bundle symlink in {plugin_dir}: {name}")
+            if not entry.is_file():
+                raise ValueError(f"Refusing to bundle non-file entry in {plugin_dir}: {name}")
+            if name not in expected_names:
+                raise ValueError(f"Unexpected top-level file would be bundled from {plugin_dir}: {name}")
+    return expected
+
+
+def verify_bundled_plugin_dir(bundled_dir: Path, plugin_dir: Path) -> list[str]:
+    """Verify a bundled `bridge-plugin/` resource folder matches `plugin_archive_files` exactly.
+
+    Rejects missing files, extra files, subdirectories (such as `tests/` or `__pycache__/`),
+    hidden files, symlinks, or byte differences from `plugin_dir`.
+    """
+    if not bundled_dir.is_dir():
+        raise FileNotFoundError(f"Bundled bridge-plugin directory not found: {bundled_dir}")
+    expected = plugin_archive_files(plugin_dir)
+    expected_by_name = {p.name: p for p in expected}
+    actual_names: list[str] = []
+    for entry in sorted(bundled_dir.iterdir(), key=lambda p: p.name):
+        name = entry.name
+        if entry.is_symlink():
+            raise ValueError(f"Bundled bridge-plugin contains symlink: {name}")
+        if not entry.is_file():
+            raise ValueError(f"Bundled bridge-plugin contains non-file entry: {name}")
+        if name.startswith("."):
+            raise ValueError(f"Bundled bridge-plugin contains hidden file: {name}")
+        if name not in expected_by_name:
+            raise ValueError(f"Bundled bridge-plugin contains unexpected file: {name}")
+        if entry.read_bytes() != expected_by_name[name].read_bytes():
+            raise ValueError(f"Bundled bridge-plugin file differs from source: {name}")
+        actual_names.append(name)
+    missing = sorted(set(expected_by_name) - set(actual_names))
+    if missing:
+        raise ValueError(f"Bundled bridge-plugin is missing required files: {', '.join(missing)}")
+    return actual_names
+
+
 def build_plugin_archive(plugin_dir: Path, out_dir: Path) -> tuple[Path, Path, str]:
     """Create ``iris-gateway-bridge.tar.gz`` and ``.sha256`` in ``out_dir``.
 

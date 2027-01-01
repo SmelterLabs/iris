@@ -87,7 +87,7 @@ beforeEach(async () => {
   vi.mocked(ipc.getAppBootstrap).mockResolvedValue(baseBootstrap);
   vi.mocked(ipc.getHostsHealth).mockResolvedValue(sampleHealth);
   vi.mocked(ipc.listAllSessions).mockResolvedValue({ sessions: [sampleSession], errors: [] });
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({ approvals: [], coverage: [] });
   vi.mocked(ipc.getSessionSeen).mockResolvedValue({});
   vi.mocked(ipc.loadLocalSessionState).mockResolvedValue({});
   vi.mocked(ipc.getSessionLinks).mockResolvedValue([]);
@@ -164,7 +164,7 @@ describe('startup overlap and deduplication', () => {
       health: deferred<HostHealthStatus[]>(),
       seen: deferred<unknown>(),
       localState: deferred<unknown>(),
-      approvals: deferred<[]>(),
+      approvals: deferred<{ approvals: []; coverage: [] }>(),
       links: deferred<[]>(),
       sandboxes: deferred<[]>(),
     };
@@ -208,7 +208,7 @@ describe('startup overlap and deduplication', () => {
     reads.health.resolve(sampleHealth);
     reads.seen.resolve({});
     reads.localState.resolve({});
-    reads.approvals.resolve([]);
+    reads.approvals.resolve({ approvals: [], coverage: [] });
     reads.links.resolve([]);
     reads.sandboxes.resolve([]);
     await settle();

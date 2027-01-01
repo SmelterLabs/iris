@@ -941,7 +941,7 @@ pub async fn apply_update(
                 .await;
             }
             let res = deploy
-                .restart_local_gateway(cfg, gateway, links, Some(resume_ctx.clone()))
+                .restart_local_gateway(cfg, None, gateway, links, Some(resume_ctx.clone()))
                 .await?;
             return Ok(UpdateApplyResult {
                 action: "gateway_restarted".to_string(),
@@ -982,7 +982,7 @@ pub async fn apply_update(
             && deploy_status.local_gateway_host_id.is_some()
         {
             let _ = deploy
-                .restart_local_gateway(cfg, gateway, links, Some(resume_ctx.clone()))
+                .restart_local_gateway(cfg, None, gateway, links, Some(resume_ctx.clone()))
                 .await;
         }
 
@@ -1070,7 +1070,7 @@ pub async fn apply_web_update(
         let mut gateway_note = String::new();
         if check.gateway_restart_needed || plugin_changed {
             match deploy
-                .restart_local_gateway(cfg, gateway, links, Some(resume_ctx.clone()))
+                .restart_local_gateway(cfg, None, gateway, links, Some(resume_ctx.clone()))
                 .await
             {
                 Ok(gw) => {

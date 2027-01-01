@@ -46,6 +46,17 @@ describe('terminalStartFolder', () => {
     expect(terminalStartFolder(null, true)).toBeNull();
     expect(terminalStartFolder({ cwd: '/workspace/demo-app' }, false)).toBeNull();
   });
+
+  it('never adopts a remote native HTTPS session path for the local PTY shell', () => {
+    const remoteNativeUrl = 'https://remote-gw.example.test:9120';
+    expect(isLocalBaseUrl(remoteNativeUrl)).toBe(false);
+    expect(
+      terminalStartFolder(
+        { cwd: '/srv/remote-app', gitRepoRoot: '/srv/remote-app' },
+        isLocalBaseUrl(remoteNativeUrl),
+      ),
+    ).toBeNull();
+  });
 });
 
 describe('terminalTabTitle', () => {

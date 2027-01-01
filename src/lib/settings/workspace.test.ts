@@ -15,6 +15,7 @@ import {
   emptyHostForm,
   hostFormFrom,
   isLocalBaseUrl,
+  isRemoteNativeMode,
   isSameAddress,
   isPaletteColor,
   normalizeHexColor,
@@ -22,8 +23,10 @@ import {
   profileChoices,
   projectIdForPath,
   reassignConflict,
+  remoteNativeHttpsError,
   showsLocalHostFields,
   suggestAgentColor,
+  suggestDefaultAgentName,
   toAgentInput,
   toHostInput,
   toProjectInput,
@@ -147,6 +150,44 @@ describe('host form', () => {
       sessionConnection: 'auto',
     });
     expect(toHostInput(hostFormFrom({ ...view, sessionConnection: 'api' })).sessionConnection).toBe('api');
+    expect(
+      toHostInput(hostFormFrom({ ...hostRemote, baseUrl: 'https://gateway.example.test:9120', sessionConnection: 'native' }))
+        .sessionConnection,
+    ).toBe('native');
+  });
+
+  it('requires https:// when a remote host selects Remote Native mode', () => {
+    expect(isRemoteNativeMode('https://gateway.example.test:9120', 'native')).toBe(true);
+    expect(isRemoteNativeMode('https://gateway.example.test:8642', 'auto')).toBe(false);
+    expect(isRemoteNativeMode('http://127.0.0.1:8642', 'native')).toBe(false);
+
+    expect(remoteNativeHttpsError('http://gateway.example.test:9120', 'native')).toContain('https://');
+    expect(remoteNativeHttpsError('https://gateway.example.test:9120', 'native')).toBeNull();
+    expect(remoteNativeHttpsError('http://gateway.example.test:8642', 'api')).toBeNull();
+
+    const plainRemoteNativeErrors = validateHostForm(
+      {
+        ...emptyHostForm(),
+        name: 'Plain Remote',
+        baseUrl: 'http://gateway.example.test:9120',
+        sessionConnection: 'native',
+      },
+      hosts,
+      null,
+    );
+    expect(plainRemoteNativeErrors.baseUrl).toContain('https://');
+
+    const httpsRemoteNativeErrors = validateHostForm(
+      {
+        ...emptyHostForm(),
+        name: 'HTTPS Remote',
+        baseUrl: 'https://remote-native.example.test:9120',
+        sessionConnection: 'native',
+      },
+      hosts,
+      null,
+    );
+    expect(httpsRemoteNativeErrors).toEqual({});
   });
 
   it('shows the fields of a gateway on this computer when one of them is set', () => {
@@ -226,6 +267,40 @@ describe('host form', () => {
     expect(
       describeHostSessionLink({ ...hostLocal, sessionConnection: 'api' }, agents, [link('agent-alpha', 'off')]),
     ).toEqual({ text: 'Connection: HTTP API (older mode)', detail: null, tone: 'dim', contractWarning: null });
+
+    // Remote Native hosts surface the same shared native connection status as local native hosts.
+    const hostRemoteNative: HostView = {
+      ...hostRemote,
+      baseUrl: 'https://gateway.example.test:9120',
+      sessionConnection: 'native',
+    };
+    const remoteAgents = [
+      { id: 'agent-remote-1', hostId: 'host-remote' },
+      { id: 'agent-remote-2', hostId: 'host-remote' },
+    ];
+    expect(
+      describeHostSessionLink(hostRemoteNative, remoteAgents, [
+        link('agent-remote-1', 'connected'),
+        link('agent-remote-2', 'connected'),
+      ]),
+    ).toEqual({
+      text: 'Native connection: connected (1 shared connection for 2 agents)',
+      detail: null,
+      tone: 'ok',
+      contractWarning: null,
+    });
+    expect(
+      describeHostSessionLink(hostRemoteNative, remoteAgents, [
+        link('agent-remote-1', 'unavailable', 'HTTP 404'),
+        link('agent-remote-2', 'idle'),
+      ]),
+    ).toEqual({
+      text: 'Native connection: unavailable',
+      detail:
+        'HTTP 404 Enable webapp.enabled: true on the remote Hermes gateway, or switch this gateway to HTTP API — older mode (:8642) in Edit.',
+      tone: 'warn',
+      contractWarning: null,
+    });
   });
 
   it('sends empty optional fields as null', () => {
@@ -343,6 +418,18 @@ describe('host status wording', () => {
     expect(result('degraded').tone).toBe('warn');
     expect(result('not_a_gateway').tone).toBe('err');
     expect(result('invalid_url').tone).toBe('err');
+    expect(result('native_ready')).toEqual({ tone: 'ok', title: 'Native connection ready' });
+    expect(result('hermes_not_found')).toEqual({ tone: 'err', title: 'Hermes not found' });
+    expect(result('gateway_not_running')).toEqual({ tone: 'warn', title: 'Local gateway not running' });
+    expect(result('native_unsupported_use_http')).toEqual({ tone: 'warn', title: 'Native mode unsupported' });
+    expect(result('refused')).toEqual({ tone: 'err', title: 'Native connection refused' });
+  });
+
+  it('suggests clean default agent names for one-click attachment', () => {
+    expect(suggestDefaultAgentName(hostLocal, [])).toBe('Primary');
+    expect(suggestDefaultAgentName(hostLocal, [agent({ name: 'Primary' })])).toBe('Host Local');
+    expect(suggestDefaultAgentName(hostRemote, [])).toBe('Host Remote');
+    expect(suggestDefaultAgentName(hostRemote, [agent({ name: 'Host Remote' })])).toBe('Host Remote 2');
   });
 });
 
@@ -696,6 +783,15 @@ describe('describeHostBridgePlugin', () => {
       canInterrupt: false,
       title: 'Updated bridge plugin to v0.15.0',
     });
+
+    // Files in place, but the gateway still runs the code from before: not finished.
+    const inPlace = { status: 'updated', toVersion: '0.16.0', message: 'Bridge plugin is already up to date (v0.16.0).' };
+    expect(describeHostBridgeUpdateState(inPlace, 0, '0.15.1')).toMatchObject({
+      tone: 'warn',
+      title: 'Restart this gateway to finish updating to v0.16.0',
+      detail: 'The new plugin files are in place, but the gateway is still running v0.15.1.',
+    });
+    expect(describeHostBridgeUpdateState(inPlace, 0, '0.16.0')).toMatchObject({ tone: 'ok' });
 
     // A result that needs nothing from the user clears after ten minutes; a failure stays.
     const at = (status: string, now: number) =>

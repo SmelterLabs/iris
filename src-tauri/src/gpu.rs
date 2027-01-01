@@ -392,7 +392,7 @@ pub async fn get_host_gpus(
     if crate::deploy::is_local_base_url(&host.base_url) {
         return Ok(tokio::task::spawn_blocking(read_local).await.unwrap_or_default());
     }
-    if !host.uses_legacy_http_api() {
+    if host.transport_mode() == crate::config::HostTransportMode::LocalNative {
         return Ok(Vec::new());
     }
     let response = tokio::time::timeout(

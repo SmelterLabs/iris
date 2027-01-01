@@ -18,10 +18,10 @@ use crate::bridge_plugin::{
 };
 use crate::config::{ComputerUseRouteConfig, FavoriteModel, IrisConfig, SubagentModelConfig};
 use crate::gateway::{
-    platform_issues, AgentFetchError, AllJobsResponse, AllSessionsResponse,
-    GatewayPendingApproval, HostHealthStatus, JobRecord, ModelOptionsResponse, NormalizedSession,
-    PatchSessionRequest, RespondPendingApprovalRequest, SessionListPage, SessionListQuery,
-    SkillInfo,
+    platform_issues, AgentApprovalCoverage, AgentFetchError, AllJobsResponse, AllSessionsResponse,
+    ApprovalCoverageStatus, GatewayPendingApproval, HostHealthStatus, JobRecord,
+    ModelOptionsResponse, NormalizedSession, PatchSessionRequest, PendingApprovalsResponse,
+    RespondPendingApprovalRequest, SessionListPage, SessionListQuery, SkillInfo,
 };
 use crate::provider_auth::{DeviceLoginStart, DeviceLoginStatus, ProviderAuthSnapshot};
 use crate::session_link::{parse_native_http_json, HostLink, LinkError};
@@ -374,21 +374,32 @@ async fn probe_native_host_health_inner(
                 },
             }
         }
-        Err(err) => HostHealthStatus {
-            host_id: host.id.clone(),
-            name: host.name.clone(),
-            base_url: host.base_url.clone(),
-            online: false,
-            status: "offline".to_string(),
-            version: None,
-            gateway_state: None,
-            active_runs: 0,
-            latency_ms: started.elapsed().as_millis() as u64,
-            has_secret,
-            error: Some(map_native_err(err)),
-            issues: Vec::new(),
-            bridge_plugin: None,
-        },
+        Err(err) => {
+            let status_code = match &err {
+                LinkError::Refused { data, .. } => data.get("status").and_then(Value::as_u64),
+                _ => None,
+            };
+            let status = if matches!(status_code, Some(401 | 403)) {
+                "auth_error".to_string()
+            } else {
+                "offline".to_string()
+            };
+            HostHealthStatus {
+                host_id: host.id.clone(),
+                name: host.name.clone(),
+                base_url: host.base_url.clone(),
+                online: false,
+                status,
+                version: None,
+                gateway_state: None,
+                active_runs: 0,
+                latency_ms: started.elapsed().as_millis() as u64,
+                has_secret,
+                error: Some(map_native_err(err)),
+                issues: Vec::new(),
+                bridge_plugin: None,
+            }
+        }
     }
 }
 
@@ -503,7 +514,7 @@ pub(crate) async fn enrich_host_health_with_bridge_using(
         ));
         return;
     }
-    let (_, probes) = collect_approvals_and_bridge_probes_with(
+    let (_, probes) = collect_approvals_with_coverage_and_bridge_probes_with(
         links,
         gateway,
         session_cache,
@@ -525,6 +536,7 @@ pub async fn enrich_host_health_with_bridge(
     health: &mut HostHealthStatus,
 ) {
     let bundled = BundledBridgePlugin::compiled();
+    let bundled_available = state.deploy.bundled_plugin_dir().is_some();
     enrich_host_health_with_bridge_using(
         &state.links,
         &state.gateway,
@@ -534,6 +546,9 @@ pub async fn enrich_host_health_with_bridge(
         &bundled,
     )
     .await;
+    if let Some(ref mut status) = health.bridge_plugin {
+        status.bundled_available = bundled_available;
+    }
 }
 
 pub async fn enrich_hosts_health_with_bridge(
@@ -542,15 +557,26 @@ pub async fn enrich_hosts_health_with_bridge(
     hosts: &mut [HostHealthStatus],
 ) {
     let bundled = BundledBridgePlugin::compiled();
+    let bundled_available = state.deploy.bundled_plugin_dir().is_some();
     let futs = hosts.iter_mut().map(|h| {
-        enrich_host_health_with_bridge_using(
-            &state.links,
-            &state.gateway,
-            Some(&state.session_cache),
-            cfg,
-            h,
-            &bundled,
-        )
+        let links = &state.links;
+        let gateway = &state.gateway;
+        let session_cache = Some(state.session_cache.as_ref());
+        let bundled = &bundled;
+        async move {
+            enrich_host_health_with_bridge_using(
+                links,
+                gateway,
+                session_cache,
+                cfg,
+                h,
+                bundled,
+            )
+            .await;
+            if let Some(ref mut status) = h.bridge_plugin {
+                status.bundled_available = bundled_available;
+            }
+        }
     });
     join_all(futs).await;
 }
@@ -852,7 +878,13 @@ pub async fn list_all_sessions_hybrid(
             }
         }
     }
-    AllSessionsResponse { sessions, errors, health: None, approvals: None }
+    AllSessionsResponse {
+        sessions,
+        errors,
+        health: None,
+        approvals: None,
+        approval_coverage: None,
+    }
 }
 
 /// The sessions, state and open approvals of one host, in one answer: a host that does not answer
@@ -879,10 +911,10 @@ pub(crate) async fn list_host_sessions_with_bundled(
     if cfg.hosts.is_empty() && cfg.agents.is_empty() {
         return Err(format!("unknown host id '{host_id}'"));
     }
-    let (list, mut health_list, (approvals_res, agent_probes)) = tokio::join!(
+    let (list, mut health_list, (approvals_response, agent_probes)) = tokio::join!(
         list_all_sessions_hybrid(state, &cfg, query),
         all_hosts_health_hybrid(state, &cfg),
-        collect_approvals_and_bridge_probes_with(
+        collect_approvals_with_coverage_and_bridge_probes_with(
             &state.links,
             &state.gateway,
             Some(&state.session_cache),
@@ -890,7 +922,6 @@ pub(crate) async fn list_host_sessions_with_bundled(
             None,
         ),
     );
-    let approvals = approvals_res.unwrap_or_default();
     let health = match health_list.pop() {
         Some(mut h) => {
             if !is_host_ready_for_bridge_status(&h) {
@@ -921,7 +952,12 @@ pub(crate) async fn list_host_sessions_with_bundled(
         }
         None => None,
     };
-    Ok(AllSessionsResponse { health, approvals: Some(approvals), ..list })
+    Ok(AllSessionsResponse {
+        health,
+        approvals: Some(approvals_response.approvals),
+        approval_coverage: Some(approvals_response.coverage),
+        ..list
+    })
 }
 
 pub async fn get_session_native(
@@ -2304,12 +2340,12 @@ pub async fn set_provider_api_key_native(
 // Gap #1: Gateway-wide pending approvals (`plugin-rpc-v1` + WS `approval.pending`)
 // ---------------------------------------------------------------------------------------
 
-pub async fn list_pending_approvals_hybrid_checked(
+pub async fn list_pending_approvals_with_coverage(
     state: &AppState,
     cfg: &IrisConfig,
     agent_ids: Option<&[String]>,
-) -> Result<Vec<GatewayPendingApproval>, String> {
-    list_pending_approvals_hybrid_checked_with(
+) -> PendingApprovalsResponse {
+    list_pending_approvals_with_coverage_with(
         &state.links,
         &state.gateway,
         Some(&state.session_cache),
@@ -2319,6 +2355,24 @@ pub async fn list_pending_approvals_hybrid_checked(
     .await
 }
 
+pub(crate) async fn list_pending_approvals_with_coverage_with(
+    links: &crate::session_link::SessionLinks,
+    gateway: &crate::gateway::GatewayClient,
+    session_cache: Option<&SessionCacheStore>,
+    cfg: &IrisConfig,
+    agent_ids: Option<&[String]>,
+) -> PendingApprovalsResponse {
+    let (response, _) = collect_approvals_with_coverage_and_bridge_probes_with(
+        links,
+        gateway,
+        session_cache,
+        cfg,
+        agent_ids,
+    )
+    .await;
+    response
+}
+
 pub(crate) async fn list_pending_approvals_hybrid_with(
     links: &crate::session_link::SessionLinks,
     gateway: &crate::gateway::GatewayClient,
@@ -2326,11 +2380,12 @@ pub(crate) async fn list_pending_approvals_hybrid_with(
     cfg: &IrisConfig,
     agent_ids: Option<&[String]>,
 ) -> Vec<GatewayPendingApproval> {
-    list_pending_approvals_hybrid_checked_with(links, gateway, session_cache, cfg, agent_ids)
+    list_pending_approvals_with_coverage_with(links, gateway, session_cache, cfg, agent_ids)
         .await
-        .unwrap_or_default()
+        .approvals
 }
 
+#[cfg(test)]
 pub(crate) async fn list_pending_approvals_hybrid_checked_with(
     links: &crate::session_link::SessionLinks,
     gateway: &crate::gateway::GatewayClient,
@@ -2338,28 +2393,43 @@ pub(crate) async fn list_pending_approvals_hybrid_checked_with(
     cfg: &IrisConfig,
     agent_ids: Option<&[String]>,
 ) -> Result<Vec<GatewayPendingApproval>, String> {
-    let (res, _) =
-        collect_approvals_and_bridge_probes_with(links, gateway, session_cache, cfg, agent_ids)
+    let strict = agent_ids.is_some();
+    let response =
+        list_pending_approvals_with_coverage_with(links, gateway, session_cache, cfg, agent_ids)
             .await;
-    res
+    if strict {
+        if let Some(failed) = response
+            .coverage
+            .iter()
+            .find(|c| c.status == ApprovalCoverageStatus::Unavailable)
+        {
+            return Err(failed
+                .detail
+                .clone()
+                .unwrap_or_else(|| format!("approval check failed for {}", failed.agent_id)));
+        }
+    }
+    Ok(response.approvals)
 }
 
-async fn collect_approvals_and_bridge_probes_with(
+enum AgentApprovalOutcome {
+    Current(Vec<GatewayPendingApproval>),
+    Unsupported,
+    Unavailable(String),
+}
+
+async fn collect_approvals_with_coverage_and_bridge_probes_with(
     links: &crate::session_link::SessionLinks,
     gateway: &crate::gateway::GatewayClient,
     session_cache: Option<&SessionCacheStore>,
     cfg: &IrisConfig,
     agent_ids: Option<&[String]>,
-) -> (
-    Result<Vec<GatewayPendingApproval>, String>,
-    Vec<(String, ProfileBridgeProbe)>,
-) {
+) -> (PendingApprovalsResponse, Vec<(String, ProfileBridgeProbe)>) {
     let scope: Option<HashSet<&str>> =
         agent_ids.map(|ids| ids.iter().map(String::as_str).collect());
     if scope.as_ref().is_some_and(HashSet::is_empty) {
-        return (Ok(Vec::new()), Vec::new());
+        return (PendingApprovalsResponse::default(), Vec::new());
     }
-    let strict = scope.is_some();
     let futs = cfg
         .agents
         .iter()
@@ -2376,7 +2446,10 @@ async fn collect_approvals_and_bridge_probes_with(
                     {
                         return (
                             agent_id,
-                            Err(format!("host {host_id} session link is not connected")),
+                            host_id.clone(),
+                            AgentApprovalOutcome::Unavailable(format!(
+                                "host {host_id} session link is not connected"
+                            )),
                             ProfileBridgeProbe::Unknown,
                         );
                     }
@@ -2393,21 +2466,30 @@ async fn collect_approvals_and_bridge_probes_with(
                         Ok(val) => {
                             let probe = extract_bridge_probe(&val);
                             let items = parse_pending_approvals(&agent_id, &host_id, &val);
-                            (agent_id, Ok(items), probe)
+                            (agent_id, host_id, AgentApprovalOutcome::Current(items), probe)
                         }
                         Err(err) if is_method_not_found(&err) => {
                             // Native WS fallback: inspect live sessions via `session.list(scope="live")`
                             // -> `approval.pending` for each running session.
-                            let items = collect_ws_pending_approvals_checked(
+                            let outcome = match collect_ws_pending_approvals_checked(
                                 &host_link,
                                 profile.as_deref(),
                                 &agent_id,
                                 &host_id,
                             )
-                            .await;
-                            (agent_id, items, ProfileBridgeProbe::NotInstalled)
+                            .await
+                            {
+                                Ok(items) => AgentApprovalOutcome::Current(items),
+                                Err(err) => AgentApprovalOutcome::Unavailable(err),
+                            };
+                            (agent_id, host_id, outcome, ProfileBridgeProbe::NotInstalled)
                         }
-                        Err(err) => (agent_id, Err(map_native_err(err)), ProfileBridgeProbe::Unknown),
+                        Err(err) => (
+                            agent_id,
+                            host_id,
+                            AgentApprovalOutcome::Unavailable(map_native_err(err)),
+                            ProfileBridgeProbe::Unknown,
+                        ),
                     };
                 }
                 // Explicit LegacyHttpApi host (remote or switched to older mode): use `:8642` bridge route.
@@ -2415,28 +2497,59 @@ async fn collect_approvals_and_bridge_probes_with(
                     .list_agent_pending_approvals_with_bridge(cfg, &agent_id)
                     .await
                 {
-                    Ok((items, probe)) => (agent_id, Ok(items), probe),
-                    Err(err) => (agent_id, Err(err), ProfileBridgeProbe::Unknown),
+                    Ok((_, ProfileBridgeProbe::NotInstalled)) => (
+                        agent_id,
+                        host_id,
+                        AgentApprovalOutcome::Unsupported,
+                        ProfileBridgeProbe::NotInstalled,
+                    ),
+                    Ok((items, probe)) => {
+                        (agent_id, host_id, AgentApprovalOutcome::Current(items), probe)
+                    }
+                    Err(err) => (
+                        agent_id,
+                        host_id,
+                        AgentApprovalOutcome::Unavailable(err),
+                        ProfileBridgeProbe::Unknown,
+                    ),
                 }
             }
         });
 
-    let mut out = Vec::new();
+    let mut approvals = Vec::new();
+    let mut coverage = Vec::new();
     let mut probes = Vec::new();
-    let mut first_err: Option<String> = None;
-    for (agent_id, result, probe) in join_all(futs).await {
-        probes.push((agent_id, probe));
-        match result {
-            Ok(mut list) => out.append(&mut list),
-            Err(err) if strict && first_err.is_none() => first_err = Some(err),
-            Err(_) => {}
+    for (agent_id, host_id, outcome, probe) in join_all(futs).await {
+        probes.push((agent_id.clone(), probe));
+        match outcome {
+            AgentApprovalOutcome::Current(mut list) => {
+                approvals.append(&mut list);
+                coverage.push(AgentApprovalCoverage {
+                    agent_id,
+                    host_id,
+                    status: ApprovalCoverageStatus::Current,
+                    detail: None,
+                });
+            }
+            AgentApprovalOutcome::Unsupported => {
+                coverage.push(AgentApprovalCoverage {
+                    agent_id,
+                    host_id,
+                    status: ApprovalCoverageStatus::Unsupported,
+                    detail: None,
+                });
+            }
+            AgentApprovalOutcome::Unavailable(err) => {
+                coverage.push(AgentApprovalCoverage {
+                    agent_id,
+                    host_id,
+                    status: ApprovalCoverageStatus::Unavailable,
+                    detail: Some(err),
+                });
+            }
         }
     }
-    let approvals_res = match first_err {
-        Some(err) => Err(err),
-        None => Ok(out),
-    };
-    (approvals_res, probes)
+    (PendingApprovalsResponse { approvals, coverage }, probes)
 }
 
 async fn collect_ws_pending_approvals_checked(
@@ -3886,7 +3999,7 @@ mod tests {
                 self.tickets.fetch_add(1, Ordering::SeqCst);
                 let api_origin = self.origin.clone();
                 Box::pin(async move {
-                    Ok(HttpTicketGrant { api_origin, ticket: "t-1".into(), expires_in: 30 })
+                    Ok(HttpTicketGrant::gateway_ticket(api_origin, "t-1".into(), 30))
                 })
             }
             fn probe_succeeded(&self) -> bool {
@@ -4069,7 +4182,7 @@ mod tests {
             fn mint_http(&self, _profile: Option<String>) -> MintHttpFuture {
                 let api_origin = self.0.clone();
                 Box::pin(async move {
-                    Ok(HttpTicketGrant { api_origin, ticket: "t-1".into(), expires_in: 30 })
+                    Ok(HttpTicketGrant::gateway_ticket(api_origin, "t-1".into(), 30))
                 })
             }
             fn probe_succeeded(&self) -> bool {
@@ -5233,6 +5346,7 @@ mod tests {
                     Ok(DialGrant {
                         url,
                         protocols: vec!["hermes-gateway-v1".into()],
+                        transport: crate::session_link::ticket_client::NativeTransportKind::LocalLoopback,
                         api_origin,
                         instance_id: Some("inst-1".into()),
                         code_sha: None,
@@ -5244,11 +5358,11 @@ mod tests {
             fn mint_http(&self, _profile: Option<String>) -> MintHttpFuture {
                 let api_origin = self.http_origin.clone();
                 Box::pin(async move {
-                    Ok(HttpTicketGrant {
+                    Ok(HttpTicketGrant::gateway_ticket(
                         api_origin,
-                        ticket: "http-ticket-1".into(),
-                        expires_in: 30,
-                    })
+                        "http-ticket-1".into(),
+                        30,
+                    ))
                 })
             }
             fn probe_succeeded(&self) -> bool {

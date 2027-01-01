@@ -408,7 +408,7 @@ async fn handle_command(
     body: Option<Json<Value>>,
 ) -> Response {
     let args = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
-    let mut resp = match dispatch_command(&ctx, &name, args, paired.is_some()).await {
+    let mut resp = match Box::pin(dispatch_command(&ctx, &name, args, paired.is_some())).await {
         Ok(val) => {
             let mut resp = Json(val).into_response();
             resp.headers_mut().insert(
@@ -669,6 +669,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         "load_local_session_state" => ok_json(super::load_local_session_state(state)),
         "save_local_session_state" => {
             map_cmd(super::save_local_session_state(state, req_arg(&args, "state")?))
+        }
+        "patch_local_session_state" => {
+            map_cmd(super::patch_local_session_state(state, req_arg(&args, "patch")?))
         }
         "get_session_seen" => ok_json(session_seen::get_session_seen(state)),
         "save_session_seen" => {
@@ -1258,11 +1261,23 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
                 req_arg(&args, "baseUrl")?,
                 opt_arg(&args, "token")?,
                 opt_arg(&args, "hostId")?,
+                opt_arg(&args, "sessionConnection")?,
+                // Browsers cannot pass arbitrary local filesystem paths; use saved host or default.
+                None,
             )
             .await,
         ),
         "settings_list_host_profiles" => map_settings(
-            workspace_settings::settings_list_host_profiles(state, req_arg(&args, "hostId")?),
+            workspace_settings::settings_list_host_profiles(state, req_arg(&args, "hostId")?)
+                .await,
+        ),
+        "get_connection_readiness" => map_cmd(
+            crate::diagnostics::get_connection_readiness(
+                state,
+                opt_arg(&args, "hostId")?,
+                opt_arg(&args, "agentId")?,
+            )
+            .await,
         ),
         "settings_create_agent" => map_settings(workspace_settings::settings_create_agent(
             state,
@@ -1532,6 +1547,7 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         // These restart a gateway or update Iris / a gateway's bridge plugin, so they take a paired
         // device even on a server that lets everyone in.
         "restart_local_gateway"
+        | "install_local_bridge_plugin"
         | "interrupt_gateway_restart"
         | "apply_app_update"
         | "start_host_bridge_update"
@@ -1584,7 +1600,12 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
             crate::bridge_update::cancel_host_bridge_update(state, req_arg(&args, "hostId")?)
                 .await,
         ),
-        "restart_local_gateway" => map_cmd(super::restart_local_gateway(state).await),
+        "restart_local_gateway" => map_cmd(
+            super::restart_local_gateway(state, opt_arg(&args, "hostId")?).await,
+        ),
+        "install_local_bridge_plugin" => map_cmd(
+            super::install_local_bridge_plugin(state, opt_arg(&args, "hostId")?).await,
+        ),
         "interrupt_gateway_restart" => map_cmd(super::interrupt_gateway_restart(state)),
         "dismiss_deploy_error" => map_cmd(super::dismiss_deploy_error(state)),
         "check_app_updates" => {
@@ -1631,14 +1652,25 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         "get_diagnostics_summary" => map_cmd(crate::get_diagnostics_summary(state)),
 
         // Desktop-only commands return a clear message when invoked from a browser. The
-        // clipboard, the list of open windows and the screen are those of the computer Iris
-        // runs on, so a browser gets none of them.
+        // clipboard, native dialogs, local PTY shells, open windows, and the screen belong
+        // to the computer Iris runs on, so a browser gets none of them.
         "open_config_folder"
         | "create_html_preview_url"
         | "open_local_media"
         | "open_workspace_folder"
         | "open_page_in_browser"
         | "open_external_url"
+        | "open_web_link"
+        | "reveal_download"
+        | "save_text_file"
+        | "sandboxes_open_window"
+        | "sandboxes_open_external"
+        | "browser_leftovers"
+        | "browser_leftovers_delete"
+        | "terminal_spawn"
+        | "terminal_write"
+        | "terminal_resize"
+        | "terminal_kill"
         | "attachments_read_clipboard"
         | "attachments_capture_targets"
         | "attachments_capture"

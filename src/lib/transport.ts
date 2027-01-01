@@ -111,6 +111,16 @@ async function probeBrowserBackend(): Promise<BrowserBackend | 'unknown'> {
 }
 
 /**
+ * True when this bundle was built specifically as a static public Preview demo
+ * (`VITE_IRIS_FORCE_PREVIEW=1`). Always false in normal desktop/web builds so the
+ * strict `/api/health` probe rules stay untouched.
+ */
+export function isForcedPreviewBuild(): boolean {
+  const raw = import.meta.env.VITE_IRIS_FORCE_PREVIEW;
+  return raw === '1' || raw === 'true';
+}
+
+/**
  * Decide once per page load what answers commands. An inconclusive probe is remembered as
  * `web`: a dev server or static host without an API answers at once with a 404 or its page,
  * so an error, a redirect or silence means something is there, and asking again before every
@@ -119,6 +129,10 @@ async function probeBrowserBackend(): Promise<BrowserBackend | 'unknown'> {
  */
 function resolveBrowserBackend(): Promise<BrowserBackend> {
   if (browserBackend) return Promise.resolve(browserBackend);
+  if (isForcedPreviewBuild()) {
+    browserBackend = 'preview';
+    return Promise.resolve('preview');
+  }
   browserBackendProbe ??= probeBrowserBackend().then(async (outcome) => {
     // Before the first command, so none is refused first. When this fails, the first command
     // tries again and shows why.
@@ -132,11 +146,11 @@ function resolveBrowserBackend(): Promise<BrowserBackend> {
 
 /** True once the page has switched to standalone sample data. Never true in the desktop app. */
 export function isPreviewRuntime(): boolean {
-  return browserBackend === 'preview' && isBrowserPage();
+  return isBrowserPage() && (browserBackend === 'preview' || isForcedPreviewBuild());
 }
 
 export function isWebBackendRuntime(): boolean {
-  return isBrowserPage() && browserBackend !== 'preview';
+  return isBrowserPage() && browserBackend !== 'preview' && !isForcedPreviewBuild();
 }
 
 export function hasBackendRuntime(): boolean {
@@ -198,7 +212,9 @@ const LOCAL_ONLY_COMMANDS = new Set([
 /** Commands that target the local/default gateway when `agentId` is omitted or null. */
 const LOCAL_HOST_DEFAULT_COMMANDS = new Set([
   'get_deploy_status',
+  'get_connection_readiness',
   'restart_local_gateway',
+  'install_local_bridge_plugin',
   'interrupt_gateway_restart',
   'check_app_updates',
   'apply_app_update',
@@ -255,6 +271,7 @@ const BACKGROUND_READ_COMMANDS = new Set([
   'get_host_gpus',
   'get_title_capabilities',
   'get_deploy_status',
+  'get_connection_readiness',
   'check_app_updates',
   'get_session_metrics',
   'get_session_model_events',

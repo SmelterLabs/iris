@@ -230,6 +230,28 @@ it('keeps the message and says why when the gateway refuses it', async () => {
   expect(q('[data-held-text]')!.textContent).toBe('Next step.');
 });
 
+it('does not copy a failed Send when done release into the chat draft when another chat is open', async () => {
+  vi.mocked(attachments.sendTurn).mockRejectedValueOnce(new Error('Gateway offline'));
+  await begin();
+  await hold('Queued only once.');
+  // Switch to another chat before chat One's running turn completes and triggers release.
+  await select('Two');
+  await emit({ event: 'run.completed', output: 'Done.' });
+  await settle(5000);
+
+  // Return to chat One: the held card asks what to do, and the composer draft stays empty.
+  await select('One');
+  expect(status()).toBe('It was not sent: Gateway offline. Send it anyway?');
+  expect(q('[data-held-text]')!.textContent).toBe('Queued only once.');
+  expect(box().value).toBe('');
+  expect(localStorage.getItem('iris.sessionDraft:local-root:one')).toBeNull();
+
+  // Editing the held card moves the text into the composer once without duplicating it.
+  await click('[data-held-edit]');
+  expect(held()).toBeNull();
+  expect(box().value).toBe('Queued only once.');
+});
+
 it('asks about the message after a restart, and never sends it by itself', async () => {
   await begin();
   await hold('Next step.');

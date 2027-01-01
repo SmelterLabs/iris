@@ -1183,8 +1183,10 @@ export function unwrapSteer(text: string): string {
 
 interface OpenTurn {
   turn: Turn;
-  /** Tool items of this turn that have no result yet, by call id. */
-  pending: Map<string, { item: ToolActivity; calledAt: number | null }>;
+  /** Tool items of this turn that have no result yet, by item id. */
+  pending: Map<string, { item: ToolActivity; calledAt: number | null; callId: string | null }>;
+  /** Call ids already used as an item id in this turn. */
+  callIds: Set<string>;
   /** Start of the turn, in seconds. */
   startAt: number | null;
   /** Start of the block being filled, in seconds. */
@@ -1201,6 +1203,7 @@ function newTurn(id: string): OpenTurn {
   return {
     turn: { id, blocks: [], outcome: 'completed', live: false, startedAtMs: null, needsInput: null },
     pending: new Map(),
+    callIds: new Set(),
     startAt: null,
     boundary: null,
     activityStart: null,
@@ -1224,6 +1227,17 @@ function openActivity(open: OpenTurn): ActivityBlock {
   open.activityStart = open.boundary;
   open.turn.blocks.push(block);
   return block;
+}
+
+/**
+ * The item id of a tool call: its call id, so a line keeps its state when the live turn becomes
+ * the stored one. Some models hand out the same call id again within a turn, and a list with two
+ * equal ids cannot be drawn; the repeat gets `fallback`, which is unique to its message.
+ */
+function toolItemId(open: OpenTurn, callId: string | null | undefined, fallback: string): string {
+  if (!callId || open.callIds.has(callId)) return fallback;
+  open.callIds.add(callId);
+  return callId;
 }
 
 /** Ends the open activity block (if any) at `at`, which becomes the next boundary. */
@@ -1410,10 +1424,12 @@ export function buildHistoryTurns(messages: PersistedMessage[], options: History
       const current = ensure(key);
       const callId = msg.tool_call_id ?? null;
       const raw = parts.text;
-      let entry = callId ? current.pending.get(callId) : undefined;
+      const unanswered = [...current.pending.values()];
+      // The oldest one, for a call id that was handed out more than once.
+      let entry = callId ? unanswered.find((candidate) => candidate.callId === callId) : undefined;
       if (!entry) {
         // No id to pair on: the oldest unanswered call of the same tool, if there is one.
-        for (const candidate of current.pending.values()) {
+        for (const candidate of unanswered) {
           if (!msg.tool_name || candidate.item.name === msg.tool_name) {
             entry = candidate;
             break;
@@ -1429,7 +1445,7 @@ export function buildHistoryTurns(messages: PersistedMessage[], options: History
         // A result whose call is outside the loaded window: still one line.
         openActivity(current).items.push({
           kind: 'tool',
-          id: callId ?? `${key}/t`,
+          id: toolItemId(current, callId, `${key}/t`),
           name: msg.tool_name ?? 'tool',
           summary: '',
           state: isToolResultError(raw) ? 'error' : 'done',
@@ -1490,7 +1506,7 @@ export function buildHistoryTurns(messages: PersistedMessage[], options: History
           : null);
       const item: ToolActivity = {
         kind: 'tool',
-        id: call.id ?? `${key}/c${callIndex}`,
+        id: toolItemId(current, call.id, `${key}/c${callIndex}`),
         name: call.function?.name ?? call.name ?? 'tool',
         summary: summarizeToolArgs(rawArgs),
         state: 'running',
@@ -1499,7 +1515,7 @@ export function buildHistoryTurns(messages: PersistedMessage[], options: History
         result: null,
       };
       openActivity(current).items.push(item);
-      current.pending.set(item.id, { item, calledAt: at });
+      current.pending.set(item.id, { item, calledAt: at, callId: call.id ?? null });
       current.lastCalls.add(item.id);
     });
     current.lastAt = at ?? current.lastAt;

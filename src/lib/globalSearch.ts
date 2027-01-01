@@ -17,9 +17,14 @@ export const MIN_MESSAGE_QUERY = 2;
 export const MAX_CHATS = 5;
 export const MAX_MESSAGES = 50;
 
-export interface SearchAction {
-  id: ShortcutId;
-  run: () => void;
+export type SearchAction =
+  | { id: ShortcutId; run: () => void }
+  | { id: string; label: string; keywords?: string; run: () => void };
+
+export function isShortcutAction(
+  action: SearchAction,
+): action is { id: ShortcutId; run: () => void } {
+  return !('label' in action);
 }
 
 /** A found chat, by name or by one of its messages. */
@@ -120,16 +125,30 @@ export function hitAuthor(row: ChatResult): string {
   return row.agentName;
 }
 
-/** Actions whose description or keys hold every word; all of them without a query. */
+/** Actions whose description, keywords or keys hold every word; all of them without a query. */
 export function actionResults(query: string, actions: readonly SearchAction[]) {
   return actions
-    .map((action) => ({
-      ...action,
-      key: `action:${action.id}`,
-      label: getShortcut(action.id).description,
-      keys: shortcutLabel(action.id),
-    }))
-    .filter((action) => matchesWords(`${action.label} ${action.keys}`, query));
+    .map((action) => {
+      if (isShortcutAction(action)) {
+        const label = getShortcut(action.id).description;
+        const keys = shortcutLabel(action.id);
+        return {
+          ...action,
+          key: `action:${action.id}`,
+          label,
+          keys,
+          haystack: `${label} ${keys}`,
+        };
+      }
+      return {
+        ...action,
+        key: `action:${action.id}`,
+        label: action.label,
+        keys: '',
+        haystack: `${action.label} ${action.keywords ?? ''}`,
+      };
+    })
+    .filter((action) => matchesWords(action.haystack, query));
 }
 
 /**

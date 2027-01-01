@@ -41,6 +41,7 @@ function render(
     split: boolean;
     secondaryTab: RightRailTabId;
     maximized: boolean;
+    showTerminalTab: boolean;
     reservedWidth: number;
     bodies: RightRailTabBodies;
     unloadedTabs: RightRailTabId[];
@@ -56,6 +57,7 @@ function render(
     split: false,
     secondaryTab: 'files' as RightRailTabId,
     maximized: false,
+    showTerminalTab: true,
     reservedWidth: 0,
     bodies: {} as RightRailTabBodies,
     unloadedTabs: [] as RightRailTabId[],
@@ -851,5 +853,40 @@ describe('split panes and maximize', () => {
     expect(rail()?.dataset.maximized).toBeUndefined();
     expect(rail()?.style.width).toBe('520px');
     expect(document.querySelector('[role="separator"]')).not.toBeNull();
+  });
+
+  it('omits the Terminal tab from the strip when showTerminalTab is false and shows a desktop-only note if requested', async () => {
+    const terminalLoader = vi.fn(() => import('../../dev/RightRailBodyFixture.svelte'));
+    const { props, calls } = render({
+      tab: 'files',
+      showTerminalTab: false,
+      bodies: { terminal: terminalLoader },
+    });
+    expect(tabs().map((el) => el.getAttribute('aria-label'))).toEqual([
+      'Environment',
+      'Artifacts',
+      'Files',
+      'Sandbox',
+      'Changes',
+      'Agents',
+    ]);
+    expect(document.getElementById('right-rail-tab-terminal')).toBeNull();
+
+    // Keyboard navigation skips the hidden terminal slot cleanly.
+    press(tab('files'), 'ArrowRight');
+    expect(calls.tabs).toEqual(['browser']);
+    press(tab('browser'), 'ArrowLeft');
+    expect(calls.tabs).toEqual(['browser', 'files']);
+
+    // Explicitly requesting 'terminal' shows a clear desktop-only note without importing the terminal body.
+    props.tab = 'terminal';
+    flushSync();
+    await settle();
+    expect(terminalLoader).not.toHaveBeenCalled();
+    const note = document.querySelector('[data-terminal-desktop-only]');
+    expect(note?.textContent).toContain('only available in the native Iris desktop app');
+    note?.querySelector<HTMLButtonElement>('button')?.click();
+    flushSync();
+    expect(props.tab).toBe('files');
   });
 });

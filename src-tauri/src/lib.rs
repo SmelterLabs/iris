@@ -20,6 +20,7 @@ pub mod browser_leftovers;
 pub mod config;
 pub mod deep_link;
 pub mod deploy;
+pub mod app_log;
 pub mod diagnostics;
 #[cfg(feature = "desktop")]
 pub mod downloads;
@@ -83,9 +84,9 @@ use config::{
 };
 use deploy::{BuildStamps, DeployActionResult, DeployManager, DeployStatus};
 use gateway::{
-    AllJobsResponse, AllSessionsResponse, CreateSessionRequest, GatewayClient,
-    GatewayPendingApproval, HostHealthStatus, JobRecord, ModelOptionsResponse, NormalizedSession,
-    PatchSessionRequest, RespondPendingApprovalRequest, SessionListPage, SessionListQuery,
+    AllJobsResponse, AllSessionsResponse, CreateSessionRequest, GatewayClient, HostHealthStatus,
+    JobRecord, ModelOptionsResponse, NormalizedSession, PatchSessionRequest,
+    PendingApprovalsResponse, RespondPendingApprovalRequest, SessionListPage, SessionListQuery,
     SkillInfo, SseFrame,
 };
 use reqwest::Method;
@@ -385,11 +386,14 @@ impl AppState {
         let (web_events, _) = broadcast::channel(WEB_EVENT_SLOTS);
         let web_event_replay = Arc::new(WebEventReplay::new());
         let app_handle = Arc::new(RwLock::new(None));
-        let links = Arc::new(session_link::SessionLinks::new(EventEmitter {
-            web_tx: web_events.clone(),
-            web_replay: Some(Arc::clone(&web_event_replay)),
-            app_handle: Arc::clone(&app_handle),
-        }));
+        let links = Arc::new(session_link::SessionLinks::with_secrets(
+            EventEmitter {
+                web_tx: web_events.clone(),
+                web_replay: Some(Arc::clone(&web_event_replay)),
+                app_handle: Arc::clone(&app_handle),
+            },
+            Arc::clone(gateway.secret_store()),
+        ));
         Ok(Self {
             config_path,
             config: Arc::new(RwLock::new(cfg)),
@@ -432,12 +436,15 @@ impl AppState {
         let web_event_replay = Arc::new(WebEventReplay::new());
         #[cfg(feature = "desktop")]
         let app_handle = Arc::new(RwLock::new(None));
-        let links = Arc::new(session_link::SessionLinks::new(EventEmitter {
-            web_tx: web_events.clone(),
-            web_replay: Some(Arc::clone(&web_event_replay)),
-            #[cfg(feature = "desktop")]
-            app_handle: Arc::clone(&app_handle),
-        }));
+        let links = Arc::new(session_link::SessionLinks::with_secrets(
+            EventEmitter {
+                web_tx: web_events.clone(),
+                web_replay: Some(Arc::clone(&web_event_replay)),
+                #[cfg(feature = "desktop")]
+                app_handle: Arc::clone(&app_handle),
+            },
+            Arc::clone(gateway.secret_store()),
+        ));
         Ok(Self {
             config_path,
             config: Arc::new(RwLock::new(cfg)),
@@ -587,7 +594,7 @@ fn reveal_in_file_manager_command(config_path: &Path) -> (&'static str, Vec<OsSt
 #[cfg_attr(feature = "desktop", tauri::command)]
 fn get_diagnostics_summary(state: State<'_, AppState>) -> Result<String, String> {
     let cfg = state.snapshot_config()?;
-    Ok(diagnostics::build_diagnostics_summary(
+    Ok(app_log::build_diagnostics_summary(
         env!("CARGO_PKG_VERSION"),
         state.deploy.running_build_sha(),
         option_env!("IRIS_BUILD_DATE").unwrap_or("unknown"),
@@ -653,6 +660,20 @@ fn save_local_session_state(app_state: State<'_, AppState>, state: Value) -> Res
     local_state::save_local_state(
         &local_state::local_state_path(&app_state.config_path),
         &state,
+    )
+    .map_err(|e| format!("Could not save session state: {e}"))
+}
+
+/// Apply a key-level patch to `session-state.json` atomically so concurrent desktop and web
+/// clients never clobber each other's unrelated drafts or metadata. Returns the new revision.
+#[cfg_attr(feature = "desktop", tauri::command)]
+fn patch_local_session_state(
+    app_state: State<'_, AppState>,
+    patch: local_state::LocalStatePatch,
+) -> Result<u64, String> {
+    local_state::patch_local_state(
+        &local_state::local_state_path(&app_state.config_path),
+        &patch,
     )
     .map_err(|e| format!("Could not save session state: {e}"))
 }
@@ -1731,9 +1752,14 @@ fn unsubscribe_run_events(
 async fn list_pending_approvals(
     state: State<'_, AppState>,
     agent_ids: Option<Vec<String>>,
-) -> Result<Vec<GatewayPendingApproval>, String> {
+) -> Result<PendingApprovalsResponse, String> {
     let cfg = state.snapshot_config()?;
-    native_gateway::list_pending_approvals_hybrid_checked(&state, &cfg, agent_ids.as_deref()).await
+    Ok(native_gateway::list_pending_approvals_with_coverage(
+        &state,
+        &cfg,
+        agent_ids.as_deref(),
+    )
+    .await)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1790,12 +1816,38 @@ async fn reload_or_restart_app(
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn restart_local_gateway(
     state: State<'_, AppState>,
+    host_id: Option<String>,
 ) -> Result<DeployActionResult, String> {
     let cfg = state.snapshot_config()?;
     let resume_ctx = restart_resume::RestartResumeContext::from_app_state(&state);
     state
         .deploy
-        .restart_local_gateway(&cfg, &state.gateway, &state.links, Some(resume_ctx))
+        .restart_local_gateway(
+            &cfg,
+            host_id.as_deref(),
+            &state.gateway,
+            &state.links,
+            Some(resume_ctx),
+        )
+        .await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn install_local_bridge_plugin(
+    state: State<'_, AppState>,
+    host_id: Option<String>,
+) -> Result<DeployActionResult, String> {
+    let cfg = state.snapshot_config()?;
+    let resume_ctx = restart_resume::RestartResumeContext::from_app_state(&state);
+    state
+        .deploy
+        .install_local_bridge_plugin(
+            &cfg,
+            host_id.as_deref(),
+            &state.gateway,
+            &state.links,
+            Some(resume_ctx),
+        )
         .await
 }
 
@@ -2048,14 +2100,14 @@ pub fn run() {
         Err(err) => {
             let cfg_path = default_config_path().ok();
             if let Some(ref p) = cfg_path {
-                diagnostics::append_log(p, "ERROR", &diagnostics::format_startup_log_entry(&err));
+                app_log::append_log(p, "ERROR", &app_log::format_startup_log_entry(&err));
             }
-            let message = diagnostics::format_startup_config_error(cfg_path.as_deref(), &err);
-            diagnostics::show_startup_error_dialog("Iris could not start", &message);
+            let message = app_log::format_startup_config_error(cfg_path.as_deref(), &err);
+            app_log::show_startup_error_dialog("Iris could not start", &message);
             std::process::exit(1);
         }
     };
-    diagnostics::append_log(
+    app_log::append_log(
         &state.config_path,
         "INFO",
         &format!("Iris v{} started", env!("CARGO_PKG_VERSION")),
@@ -2092,6 +2144,7 @@ pub fn run() {
     }
 
     let app_handle_slot = Arc::clone(&state.app_handle);
+    let startup_deploy = Arc::clone(&state.deploy);
     let startup_links = Arc::clone(&state.links);
     let startup_cfg = state.snapshot_config().ok();
     let startup_resume_ctx = restart_resume::RestartResumeContext::from_app_state(&state);
@@ -2102,6 +2155,12 @@ pub fn run() {
         .setup(move |app| {
             if let Ok(mut guard) = app_handle_slot.write() {
                 *guard = Some(app.handle().clone());
+            }
+            {
+                use tauri::Manager;
+                if let Ok(resource_dir) = app.path().resource_dir() {
+                    startup_deploy.set_resource_dir(resource_dir);
+                }
             }
             toasts::register(app.handle());
             // The main window is built here rather than from the config alone so that its
@@ -2214,6 +2273,7 @@ pub fn run() {
             save_agent_settings,
             load_local_session_state,
             save_local_session_state,
+            patch_local_session_state,
             remove_project,
             set_host_secret,
             delete_host_secret,
@@ -2256,8 +2316,10 @@ pub fn run() {
             subscribe_run_events,
             unsubscribe_run_events,
             get_deploy_status,
+            diagnostics::get_connection_readiness,
             reload_or_restart_app,
             restart_local_gateway,
+            install_local_bridge_plugin,
             interrupt_gateway_restart,
             dismiss_deploy_error,
             check_app_updates,

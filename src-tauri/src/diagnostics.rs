@@ -1,499 +1,903 @@
-//! Lightweight rotating log file, startup error reporting, and secret-free diagnostics export.
+//! Fast, read-only connection readiness diagnostics for the active/default gateway.
+//!
+//! Used by the conditional first-run readiness checklist on empty new chats: when every required
+//! check passes (`hermes_installed` when local, `connected`, and `model_ready`), the UI renders
+//! nothing. Bridge plugin status is reported strictly as informational/optional and never blocks
+//! readiness.
 
-use crate::config::{ConfigError, HostTransportMode, IrisConfig};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use crate::bridge_plugin::BridgePluginState;
+use crate::config::{HostConfig, HostTransportMode, IrisConfig};
+use crate::gateway::{HostHealthStatus, ModelOptionsResponse};
+use crate::workspace_settings::{
+    probe_client, probe_native_connection_with, test_host_connection_with,
+    CliNativeConnectionProber, ConnectionOutcome, ConnectionTestResult, NativeConnectionProber,
+};
+use crate::{native_gateway, AppState, IrisState as State};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
-const LOG_FILE_NAME: &str = "iris.log";
-const ROTATED_LOG_FILE_NAME: &str = "iris.log.1";
-const MAX_LOG_BYTES: u64 = 512 * 1024;
-const MAX_DIAGNOSTIC_LOG_LINES: usize = 40;
-
-/// Path to the rotating log file stored alongside `config.json`.
-pub fn log_path_beside(config_path: &Path) -> PathBuf {
-    match config_path.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir.join(LOG_FILE_NAME),
-        _ => PathBuf::from(LOG_FILE_NAME),
-    }
+/// Read-only readiness snapshot for the active or default gateway and agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionReadiness {
+    pub host_id: Option<String>,
+    pub host_name: Option<String>,
+    pub agent_id: Option<String>,
+    pub is_local: bool,
+    /// `"native"`, `"http"`, or `"none"`.
+    pub transport_mode: String,
+    /// Whether local `hermes` CLI / Hermes home was found. `None` when not applicable
+    /// (for example when targeting a remote host or when only remote hosts are configured).
+    pub hermes_installed: Option<bool>,
+    /// Whether the gateway is running and reachable in its configured transport mode.
+    pub gateway_running: bool,
+    /// Whether Iris can talk to the gateway right now (reachable and authenticated).
+    pub connected: bool,
+    /// True when Native mode probing found an older Hermes lacking native ticket support.
+    pub native_unsupported: bool,
+    /// True when an HTTP API gateway answered but rejected or required credentials.
+    pub auth_failed: bool,
+    /// Whether at least one usable model/provider is available on the connected agent.
+    pub model_ready: bool,
+    /// Optional bridge plugin status (`current` | `behind` | `not_installed` | `unknown`).
+    /// Never blocks readiness.
+    pub bridge_status: BridgePluginState,
+    /// Whether bundled `iris-gateway-bridge` files are available for 1-click local install.
+    pub bundled_bridge_available: bool,
+    /// True when a local host has Hermes installed and its gateway appears stopped.
+    pub can_start_local_gateway: bool,
+    /// True when a local Native host can be switched to HTTP API (:8642).
+    pub can_switch_to_http: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hermes_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_detail: Option<String>,
 }
 
-fn rotated_log_path_beside(config_path: &Path) -> PathBuf {
-    match config_path.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir.join(ROTATED_LOG_FILE_NAME),
-        _ => PathBuf::from(ROTATED_LOG_FILE_NAME),
-    }
-}
-
-fn now_epoch_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-fn sanitize_line(message: &str) -> String {
-    message
-        .replace(['\r', '\n'], " ")
-        .trim()
-        .chars()
-        .take(1000)
-        .collect()
-}
-
-/// Append one timestamped line to `iris.log` beside `config_path`, rotating once past 512 KiB.
-/// Best-effort: never panics or interrupts callers.
-pub fn append_log(config_path: &Path, level: &str, message: &str) {
-    let path = log_path_beside(config_path);
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = fs::create_dir_all(parent);
-        }
-    }
-    if let Ok(meta) = fs::metadata(&path) {
-        if meta.len() >= MAX_LOG_BYTES {
-            let backup = rotated_log_path_beside(config_path);
-            let _ = fs::remove_file(&backup);
-            let _ = fs::rename(&path, &backup);
-        }
-    }
-    let clean = sanitize_line(message);
-    if clean.is_empty() {
-        return;
-    }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = writeln!(file, "[{}] [{}] {}", now_epoch_secs(), level, clean);
-    }
-}
-
-/// Return up to `max_lines` most recent non-empty lines from `iris.log`.
-pub fn read_recent_log(config_path: &Path, max_lines: usize) -> Vec<String> {
-    if max_lines == 0 {
-        return Vec::new();
-    }
-    let path = log_path_beside(config_path);
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    let lines: Vec<String> = raw
-        .lines()
+/// Returns true when a gateway's `/api/model/options` snapshot exposes at least one usable model
+/// on a connected/authenticated (or user-defined local/custom) provider.
+pub fn is_model_options_ready(options: &ModelOptionsResponse) -> bool {
+    let has_default_model = options
+        .model
+        .as_deref()
         .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect();
-    let start = lines.len().saturating_sub(max_lines);
-    lines[start..].to_vec()
-}
+        .is_some_and(|m| !m.is_empty());
 
-/// Secret- and path-free startup failure line written to `iris.log`.
-/// Deliberately omits the full filesystem path and any config values serde might quote.
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-pub fn format_startup_log_entry(err: &ConfigError) -> String {
-    match err {
-        ConfigError::NoConfigDir => {
-            "Startup failed: unable to determine platform config directory".to_string()
-        }
-        ConfigError::Read { source, .. } => {
-            format!("Startup failed: config.json read error ({:?})", source.kind())
-        }
-        ConfigError::Parse { source, .. } => format!(
-            "Startup failed: config.json JSON parse error at line {} column {} ({:?})",
-            source.line(),
-            source.column(),
-            source.classify()
-        ),
-        ConfigError::Write { source, .. } => {
-            format!("Startup failed: config.json write error ({:?})", source.kind())
-        }
+    if options.providers.is_empty() {
+        return has_default_model;
     }
-}
 
-/// Human-readable message shown locally when Iris cannot load its configuration file at startup.
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-pub fn format_startup_config_error(config_path: Option<&Path>, err: &ConfigError) -> String {
-    let path_note = config_path
-        .map(|p| format!("Configuration file: {}\n", p.display()))
-        .unwrap_or_default();
-    let recovery = match err {
-        ConfigError::Parse { .. } => "Fix the JSON syntax in config.json (or rename it to let Iris create a fresh configuration), then reopen Iris.",
-        ConfigError::Read { .. } => "Check that config.json is readable by your account (or rename it to let Iris create a fresh configuration), then reopen Iris.",
-        ConfigError::Write { .. } => "Check folder permissions and available disk space for the configuration folder, then reopen Iris.",
-        ConfigError::NoConfigDir => "Iris could not locate your system configuration folder. Check your OS profile environment variables, then reopen Iris.",
-    };
-    format!(
-        "Iris could not load its configuration file and cannot start.\n\n{path_note}Error: {err}\n\n{recovery}"
-    )
-}
-
-/// Surface a fatal startup error visibly on desktop platforms (instead of exiting silently
-/// in a windowless Windows release build) and write it to stderr.
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-pub fn show_startup_error_dialog(title: &str, message: &str) {
-    eprintln!("{title}: {message}");
-    #[cfg(all(feature = "desktop", windows))]
-    {
-        use std::ffi::OsStr;
-        use std::os::windows::ffi::OsStrExt;
-        use windows::core::PCWSTR;
-        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
-
-        let wide_title: Vec<u16> = OsStr::new(title)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let wide_msg: Vec<u16> = OsStr::new(message)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        // SAFETY: Both pointers refer to null-terminated UTF-16 buffers that outlive the call.
-        unsafe {
-            let _ = MessageBoxW(
-                None,
-                PCWSTR(wide_msg.as_ptr()),
-                PCWSTR(wide_title.as_ptr()),
-                MB_OK | MB_ICONERROR,
-            );
-        }
+    let any_auth_reported = options.providers.iter().any(|p| p.authenticated.is_some());
+    if !any_auth_reported {
+        return has_default_model
+            || options.providers.iter().any(|p| {
+                !p.models.is_empty()
+                    || !p.featured_models.is_empty()
+                    || p.total_models.unwrap_or(0) > 0
+            });
     }
-}
 
-fn replace_path_variants(text: &mut String, path: &Path) {
-    let raw = path.display().to_string();
-    if !raw.is_empty() {
-        *text = text.replace(&raw, "<redacted-path>");
-        let slash = raw.replace('\\', "/");
-        if slash != raw {
-            *text = text.replace(&slash, "<redacted-path>");
+    options.providers.iter().any(|p| {
+        let connected = p.authenticated == Some(true) || p.is_user_defined;
+        if !connected {
+            return false;
         }
-    }
+        let has_listed_models = !p.models.is_empty()
+            || !p.featured_models.is_empty()
+            || p.total_models.unwrap_or(0) > 0;
+        let matches_default_model = has_default_model
+            && options
+                .provider
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|prov| prov.eq_ignore_ascii_case(&p.slug));
+        has_listed_models || matches_default_model
+    })
 }
 
-fn looks_like_url(token: &str) -> bool {
-    let lower = token.to_ascii_lowercase();
-    lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("ws://")
-        || lower.starts_with("wss://")
-}
-
-fn looks_like_windows_path(token: &str) -> bool {
-    let bytes = token.as_bytes();
-    (bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes[2] == b'\\' || bytes[2] == b'/'))
-        || token.starts_with("\\\\")
-}
-
-fn looks_like_unix_path(token: &str) -> bool {
-    if !token.starts_with('/') || token.len() < 4 {
-        return false;
-    }
-    let rest = &token[1..];
-    let Some((first, tail)) = rest.split_once('/') else {
-        return false;
-    };
-    !first.is_empty()
-        && first.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
-        && !tail.is_empty()
-}
-
-fn looks_like_secret_assignment(token: &str) -> bool {
-    let lower = token.to_ascii_lowercase();
-    for prefix in ["token=", "password=", "secret=", "api_key=", "apikey=", "key="] {
-        if lower.starts_with(prefix) && token.len() > prefix.len() {
-            return true;
-        }
-    }
-    false
-}
-
-fn strip_token_wrappers(token: &str) -> (&str, &str, &str) {
-    let lead_len = token
-        .bytes()
-        .take_while(|b| matches!(b, b'(' | b'[' | b'{' | b'"' | b'\'' | b'`'))
-        .count();
-    let tail_len = token[lead_len..]
-        .bytes()
-        .rev()
-        .take_while(|b| {
-            matches!(b, b')' | b']' | b'}' | b'"' | b'\'' | b'`' | b',' | b';' | b':')
-        })
-        .count();
-    let end = token.len().saturating_sub(tail_len);
-    (&token[..lead_len], &token[lead_len..end], &token[end..])
-}
-
-/// Scrub URLs, filesystem paths, secrets, configured host names, and quoted config values from
-/// a log line before copying it into a bug-report diagnostics block.
-fn redact_diagnostic_line(line: &str, config_path: &Path, cfg: &IrisConfig) -> String {
-    let mut scrubbed = line.to_string();
-    replace_path_variants(&mut scrubbed, config_path);
-    if let Some(parent) = config_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            replace_path_variants(&mut scrubbed, parent);
-        }
-    }
-    for host in &cfg.hosts {
-        if !host.base_url.is_empty() {
-            scrubbed = scrubbed.replace(&host.base_url, "<redacted-url>");
-        }
-        if !host.secret_ref.is_empty() {
-            scrubbed = scrubbed.replace(&host.secret_ref, "<redacted-secret>");
-        }
-        if let Some(ref home) = host.hermes_home {
-            if !home.is_empty() {
-                replace_path_variants(&mut scrubbed, Path::new(home));
+/// Resolve the host and agent to probe for readiness: explicit agent -> explicit host ->
+/// configured new-session defaults -> first agent/host.
+pub fn resolve_readiness_target<'a>(
+    cfg: &'a IrisConfig,
+    host_id: Option<&str>,
+    agent_id: Option<&str>,
+) -> Option<(&'a HostConfig, Option<&'a crate::config::AgentConfig>)> {
+    if let Some(aid) = agent_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(agent) = cfg.agents.iter().find(|a| a.id == aid) {
+            if let Some(host) = cfg.hosts.iter().find(|h| h.id == agent.host_id) {
+                return Some((host, Some(agent)));
             }
         }
-        if host.name.trim().len() >= 3 {
-            scrubbed = scrubbed.replace(host.name.trim(), "<redacted-host>");
+    }
+
+    let default_agent_for_host = |hid: &str| {
+        cfg.agents
+            .iter()
+            .find(|a| a.host_id == hid && a.profile.as_deref().map(str::trim).unwrap_or("").is_empty())
+            .or_else(|| cfg.agents.iter().find(|a| a.host_id == hid))
+    };
+
+    if let Some(hid) = host_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(host) = cfg.hosts.iter().find(|h| h.id == hid) {
+            return Some((host, default_agent_for_host(&host.id)));
         }
     }
 
-    // Scrub any double-quoted literal values on lines that contain serde/config errors.
-    if scrubbed.contains("invalid type:")
-        || scrubbed.contains("invalid value:")
-        || scrubbed.contains("unknown variant")
-        || scrubbed.contains("failed parsing config file")
+    if let Some(default_agent_id) = cfg
+        .ui
+        .new_session_defaults
+        .as_ref()
+        .and_then(|d| d.agent_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
-        let mut masked = String::with_capacity(scrubbed.len());
-        let mut in_quotes = false;
-        let mut escaped = false;
-        for ch in scrubbed.chars() {
-            if in_quotes {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '"' {
-                    in_quotes = false;
-                    masked.push_str("<redacted-value>\"");
+        if let Some(agent) = cfg.agents.iter().find(|a| a.id == default_agent_id) {
+            if let Some(host) = cfg.hosts.iter().find(|h| h.id == agent.host_id) {
+                return Some((host, Some(agent)));
+            }
+        }
+    }
+
+    if let Some(default_host_id) = cfg
+        .ui
+        .new_session_defaults
+        .as_ref()
+        .and_then(|d| d.host_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(host) = cfg.hosts.iter().find(|h| h.id == default_host_id) {
+            return Some((host, default_agent_for_host(&host.id)));
+        }
+    }
+
+    if let Some(first_agent) = cfg.agents.first() {
+        if let Some(host) = cfg.hosts.iter().find(|h| h.id == first_agent.host_id) {
+            return Some((host, Some(first_agent)));
+        }
+    }
+
+    cfg.hosts
+        .first()
+        .map(|host| (host, default_agent_for_host(&host.id)))
+}
+
+/// Pure evaluation helper that turns raw probe results for a host/agent into a
+/// `ConnectionReadiness` payload. Shared between the live command and unit tests.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_connection_readiness(
+    host: &HostConfig,
+    agent_id: Option<String>,
+    is_local: bool,
+    transport_mode: HostTransportMode,
+    connection_result: &ConnectionTestResult,
+    local_http_hermes_present: Option<bool>,
+    model_options: Option<Result<&ModelOptionsResponse, &str>>,
+    bridge_status: BridgePluginState,
+    bundled_bridge_available: bool,
+) -> ConnectionReadiness {
+    let mode_label = match transport_mode {
+        HostTransportMode::LocalNative | HostTransportMode::RemoteNative => "native",
+        HostTransportMode::LegacyHttpApi => "http",
+    }
+    .to_string();
+
+    let hermes_installed: Option<bool>;
+    let mut gateway_running = false;
+    let mut connected = false;
+    let mut native_unsupported = false;
+    let mut auth_failed = false;
+    let mut can_start_local_gateway = false;
+    let mut can_switch_to_http = false;
+    let mut hermes_detail: Option<String> = None;
+    let mut gateway_detail: Option<String> = None;
+
+    match transport_mode {
+        HostTransportMode::LocalNative => match connection_result.outcome {
+            ConnectionOutcome::NativeReady | ConnectionOutcome::Healthy => {
+                hermes_installed = Some(true);
+                gateway_running = true;
+                connected = true;
+            }
+            ConnectionOutcome::HermesNotFound => {
+                hermes_installed = Some(false);
+                hermes_detail = Some(connection_result.message.clone());
+            }
+            ConnectionOutcome::GatewayNotRunning => {
+                hermes_installed = Some(true);
+                can_start_local_gateway = true;
+                gateway_detail = Some(connection_result.message.clone());
+            }
+            ConnectionOutcome::NativeUnsupportedUseHttp => {
+                hermes_installed = Some(true);
+                native_unsupported = true;
+                can_switch_to_http = true;
+                gateway_detail = Some(connection_result.message.clone());
+            }
+            ConnectionOutcome::Refused | _ => {
+                hermes_installed = Some(true);
+                can_switch_to_http = true;
+                gateway_detail = Some(connection_result.message.clone());
+            }
+        },
+        HostTransportMode::RemoteNative => {
+            hermes_installed = None;
+            match connection_result.outcome {
+                ConnectionOutcome::NativeReady | ConnectionOutcome::Healthy => {
+                    gateway_running = true;
+                    connected = true;
                 }
-            } else if ch == '"' {
-                in_quotes = true;
-                masked.push('"');
-            } else {
-                masked.push(ch);
+                ConnectionOutcome::TokenRequired | ConnectionOutcome::TokenRejected => {
+                    gateway_running = true;
+                    auth_failed = true;
+                    gateway_detail = Some(connection_result.message.clone());
+                }
+                ConnectionOutcome::NativeUnsupportedUseHttp => {
+                    native_unsupported = true;
+                    can_switch_to_http = true;
+                    gateway_detail = Some(connection_result.message.clone());
+                }
+                ConnectionOutcome::Refused | _ => {
+                    can_switch_to_http = true;
+                    gateway_detail = Some(connection_result.message.clone());
+                }
             }
         }
-        if in_quotes {
-            masked.push_str("<redacted-value>\"");
-        }
-        scrubbed = masked;
+        HostTransportMode::LegacyHttpApi => match connection_result.outcome {
+            ConnectionOutcome::Healthy
+            | ConnectionOutcome::Degraded
+            | ConnectionOutcome::NativeReady => {
+                hermes_installed = is_local.then_some(true);
+                gateway_running = true;
+                connected = true;
+            }
+            ConnectionOutcome::TokenRequired | ConnectionOutcome::TokenRejected => {
+                hermes_installed = is_local.then_some(true);
+                gateway_running = true;
+                connected = false;
+                auth_failed = true;
+                gateway_detail = Some(connection_result.message.clone());
+            }
+            _ => {
+                if is_local {
+                    let installed = local_http_hermes_present.unwrap_or(true);
+                    hermes_installed = Some(installed);
+                    if !installed {
+                        hermes_detail = Some(
+                            "Hermes CLI was not found on this computer. Install Hermes or add a remote gateway instead."
+                                .to_string(),
+                        );
+                    } else {
+                        can_start_local_gateway = true;
+                        gateway_detail = Some(connection_result.message.clone());
+                    }
+                } else {
+                    hermes_installed = None;
+                    gateway_detail = Some(connection_result.message.clone());
+                }
+            }
+        },
     }
 
-    let mut out = Vec::new();
-    let mut expect_bearer_token = false;
-    for raw_token in scrubbed.split_whitespace() {
-        if expect_bearer_token {
-            out.push("<redacted-secret>".to_string());
-            expect_bearer_token = false;
-            continue;
-        }
-        let (lead, core, tail) = strip_token_wrappers(raw_token);
-        if core.eq_ignore_ascii_case("bearer") {
-            out.push(raw_token.to_string());
-            expect_bearer_token = true;
-            continue;
-        }
-        let replaced = if looks_like_url(core) {
-            Some("<redacted-url>")
-        } else if looks_like_windows_path(core) || looks_like_unix_path(core) {
-            Some("<redacted-path>")
-        } else if looks_like_secret_assignment(core) {
-            Some("<redacted-secret>")
-        } else {
-            None
-        };
-        match replaced {
-            Some(tag) => out.push(format!("{lead}{tag}{tail}")),
-            None => out.push(raw_token.to_string()),
-        }
-    }
-    out.join(" ")
-}
-
-/// Build a plain-text, secret-free diagnostics block safe to paste into a bug report.
-/// Deliberately omits gateway URLs, tokens, hostnames, usernames, and local filesystem paths.
-pub fn build_diagnostics_summary(
-    app_version: &str,
-    build_sha: &str,
-    build_date: &str,
-    cfg: &IrisConfig,
-    config_path: &Path,
-) -> String {
-    let local_native = cfg
-        .hosts
-        .iter()
-        .filter(|h| {
-            crate::deploy::is_local_base_url(&h.base_url)
-                && h.transport_mode() == HostTransportMode::Native
-        })
-        .count();
-    let local_http = cfg
-        .hosts
-        .iter()
-        .filter(|h| {
-            crate::deploy::is_local_base_url(&h.base_url)
-                && h.transport_mode() == HostTransportMode::LegacyHttpApi
-        })
-        .count();
-    let remote_hosts = cfg
-        .hosts
-        .iter()
-        .filter(|h| !crate::deploy::is_local_base_url(&h.base_url))
-        .count();
-    let channel = if cfg.ui.update_channel.trim().is_empty() {
-        "stable"
+    let (model_ready, model_detail) = if !connected {
+        (false, None)
+    } else if agent_id.is_none() {
+        (
+            false,
+            Some("Add an agent for this gateway in Settings → Gateways to pick a model.".to_string()),
+        )
     } else {
-        cfg.ui.update_channel.trim()
+        match model_options {
+            Some(Ok(opts)) => {
+                if is_model_options_ready(opts) {
+                    (true, None)
+                } else {
+                    (
+                        false,
+                        Some(
+                            "No model provider is signed in or configured on this gateway yet."
+                                .to_string(),
+                        ),
+                    )
+                }
+            }
+            Some(Err(err)) => (
+                false,
+                Some(format!(
+                    "Could not read available models from this gateway ({err})."
+                )),
+            ),
+            None => (false, None),
+        }
     };
 
-    let mut out = String::new();
-    out.push_str(&format!("Iris: v{app_version} ({build_sha}, {build_date})\n"));
-    out.push_str(&format!("Platform: {} / {}\n", std::env::consts::OS, std::env::consts::ARCH));
-    out.push_str(&format!("Update channel: {channel}\n"));
-    out.push_str(&format!(
-        "Hosts: {} total ({local_native} local native, {local_http} local HTTP, {remote_hosts} remote)\n",
-        cfg.hosts.len()
-    ));
-    out.push_str(&format!("Agents: {}\n", cfg.agents.len()));
-    out.push_str(&format!("Projects: {}\n", cfg.projects.len()));
-    out.push_str(&format!("Sandboxes: {}\n", cfg.sandboxes.len()));
-    out.push_str(&format!("Web & mobile access enabled: {}\n", cfg.web_access.enabled));
-
-    let recent = read_recent_log(config_path, MAX_DIAGNOSTIC_LOG_LINES);
-    if recent.is_empty() {
-        out.push_str("Recent log entries: none\n");
-    } else {
-        out.push_str("Recent log entries:\n");
-        for line in recent {
-            out.push_str("  ");
-            out.push_str(&redact_diagnostic_line(&line, config_path, cfg));
-            out.push('\n');
-        }
+    ConnectionReadiness {
+        host_id: Some(host.id.clone()),
+        host_name: Some(host.name.clone()),
+        agent_id,
+        is_local,
+        transport_mode: mode_label,
+        hermes_installed,
+        gateway_running,
+        connected,
+        native_unsupported,
+        auth_failed,
+        model_ready,
+        bridge_status: if connected {
+            bridge_status
+        } else {
+            BridgePluginState::Unknown
+        },
+        bundled_bridge_available,
+        can_start_local_gateway,
+        can_switch_to_http,
+        hermes_detail,
+        gateway_detail,
+        model_detail,
     }
-    out
+}
+
+/// Fast read-only readiness probe for the active/default host and agent.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn get_connection_readiness(
+    state: State<'_, AppState>,
+    host_id: Option<String>,
+    agent_id: Option<String>,
+) -> Result<ConnectionReadiness, String> {
+    let cfg = state.snapshot_config()?;
+    let bundled_bridge_available = state.deploy.bundled_plugin_dir().is_some();
+
+    let Some((host, agent)) =
+        resolve_readiness_target(&cfg, host_id.as_deref(), agent_id.as_deref())
+    else {
+        return Ok(ConnectionReadiness {
+            host_id: None,
+            host_name: None,
+            agent_id: None,
+            is_local: false,
+            transport_mode: "none".to_string(),
+            hermes_installed: None,
+            gateway_running: false,
+            connected: false,
+            native_unsupported: false,
+            auth_failed: false,
+            model_ready: false,
+            bridge_status: BridgePluginState::Unknown,
+            bundled_bridge_available,
+            can_start_local_gateway: false,
+            can_switch_to_http: false,
+            hermes_detail: None,
+            gateway_detail: Some(
+                "No gateway is configured yet. Add a local or remote gateway in Settings → Gateways."
+                    .to_string(),
+            ),
+            model_detail: None,
+        });
+    };
+
+    let host = host.clone();
+    let target_agent_id = agent.map(|a| a.id.clone());
+    let is_local = crate::deploy::is_local_base_url(&host.base_url);
+    let transport_mode = host.transport_mode();
+    let prober: Arc<dyn NativeConnectionProber> = Arc::new(CliNativeConnectionProber);
+    let secrets = state.gateway.secret_store().clone();
+
+    // Fast path: if a Native host already has a live online native health state, avoid spawning
+    // extra CLI probes.
+    let mut cached_health: Option<HostHealthStatus> = None;
+    let connection_result = match transport_mode {
+        HostTransportMode::LocalNative => {
+            if let Some(health) = native_gateway::host_health_native(&state, &cfg, &host.id).await {
+                if health.online {
+                    cached_health = Some(health);
+                    ConnectionTestResult::with_mode(
+                        ConnectionOutcome::NativeReady,
+                        "Native gateway connection is ready.",
+                        "native",
+                    )
+                } else {
+                    let client = probe_client();
+                    probe_native_connection_with(
+                        &client,
+                        host.hermes_home.as_deref(),
+                        Arc::clone(&prober),
+                    )
+                    .await
+                }
+            } else {
+                let client = probe_client();
+                probe_native_connection_with(
+                    &client,
+                    host.hermes_home.as_deref(),
+                    Arc::clone(&prober),
+                )
+                .await
+            }
+        }
+        HostTransportMode::RemoteNative => {
+            if let Some(health) = native_gateway::host_health_native(&state, &cfg, &host.id).await {
+                if health.online {
+                    cached_health = Some(health);
+                    ConnectionTestResult::with_mode(
+                        ConnectionOutcome::NativeReady,
+                        "Remote native gateway connection is ready.",
+                        "native",
+                    )
+                } else {
+                    let client = probe_client();
+                    test_host_connection_with(
+                        &client,
+                        secrets.as_ref(),
+                        &cfg,
+                        &host.base_url,
+                        None,
+                        Some(&host.id),
+                        Some("native"),
+                        host.hermes_home.as_deref(),
+                        Arc::clone(&prober),
+                    )
+                    .await
+                }
+            } else {
+                let client = probe_client();
+                test_host_connection_with(
+                    &client,
+                    secrets.as_ref(),
+                    &cfg,
+                    &host.base_url,
+                    None,
+                    Some(&host.id),
+                    Some("native"),
+                    host.hermes_home.as_deref(),
+                    Arc::clone(&prober),
+                )
+                .await
+            }
+        }
+        HostTransportMode::LegacyHttpApi => {
+            let client = probe_client();
+            test_host_connection_with(
+                &client,
+                secrets.as_ref(),
+                &cfg,
+                &host.base_url,
+                None,
+                Some(&host.id),
+                Some("api"),
+                host.hermes_home.as_deref(),
+                Arc::clone(&prober),
+            )
+            .await
+        }
+    };
+
+    // For a local HTTP API host that is currently unreachable, check quickly whether Hermes CLI
+    // exists on this computer so we distinguish "Hermes not installed" from "gateway stopped".
+    let local_http_hermes_present = if is_local
+        && transport_mode == HostTransportMode::LegacyHttpApi
+        && !matches!(
+            connection_result.outcome,
+            ConnectionOutcome::Healthy
+                | ConnectionOutcome::Degraded
+                | ConnectionOutcome::NativeReady
+                | ConnectionOutcome::TokenRequired
+                | ConnectionOutcome::TokenRejected
+        ) {
+        let hermes_home = host.hermes_home.clone();
+        let prober_clone = Arc::clone(&prober);
+        tokio::time::timeout(
+            crate::workspace_settings::NATIVE_PROBE_CLI_TIMEOUT + std::time::Duration::from_secs(2),
+            tokio::task::spawn_blocking(move || {
+                prober_clone
+                    .probe_tickets(hermes_home.as_deref())
+                    .map(|found| found.is_some())
+                    .unwrap_or(true)
+            }),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+    } else {
+        None
+    };
+
+    let is_connected = matches!(
+        connection_result.outcome,
+        ConnectionOutcome::Healthy
+            | ConnectionOutcome::Degraded
+            | ConnectionOutcome::NativeReady
+    );
+
+    let (model_res, bridge_status) = if is_connected {
+        let model_fut = async {
+            let Some(ref aid) = target_agent_id else {
+                return None;
+            };
+            match native_gateway::get_model_options_native(&state, &cfg, aid, false).await {
+                Ok(Some(opts)) => Some(Ok(opts)),
+                Ok(None) => Some(
+                    state
+                        .gateway
+                        .get_model_options(&cfg, aid)
+                        .await
+                        .map_err(|e| e.to_string()),
+                ),
+                Err(err) => Some(Err(err)),
+            }
+        };
+
+        let bridge_fut = async {
+            let mut health = if let Some(h) = cached_health {
+                h
+            } else {
+                HostHealthStatus {
+                    host_id: host.id.clone(),
+                    name: host.name.clone(),
+                    base_url: host.base_url.clone(),
+                    online: true,
+                    status: "ok".to_string(),
+                    version: connection_result.version.clone(),
+                    gateway_state: connection_result.status.clone(),
+                    active_runs: 0,
+                    latency_ms: connection_result.latency_ms.unwrap_or(0),
+                    has_secret: secrets.has_secret(&host.secret_ref).unwrap_or(false),
+                    error: None,
+                    issues: Vec::new(),
+                    bridge_plugin: None,
+                }
+            };
+            native_gateway::enrich_host_health_with_bridge(&state, &cfg, &mut health).await;
+            health
+                .bridge_plugin
+                .map(|b| b.state)
+                .unwrap_or(BridgePluginState::Unknown)
+        };
+
+        tokio::join!(model_fut, bridge_fut)
+    } else {
+        (None, BridgePluginState::Unknown)
+    };
+
+    let model_ref = model_res
+        .as_ref()
+        .map(|res| res.as_ref().map_err(String::as_str));
+
+    Ok(build_connection_readiness(
+        &host,
+        target_agent_id,
+        is_local,
+        transport_mode,
+        &connection_result,
+        local_http_hermes_present,
+        model_ref,
+        bridge_status,
+        bundled_bridge_available,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{HostConfig, SessionConnection};
+    use crate::config::{AgentConfig, SessionConnection};
+    use crate::gateway::ModelProviderOption;
 
-    #[test]
-    fn appends_reads_and_rotates_log_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg_path = dir.path().join("config.json");
-        append_log(&cfg_path, "INFO", "startup ok\nnext line");
-        let lines = read_recent_log(&cfg_path, 10);
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].contains("[INFO] startup ok next line"));
-
-        // Exceed rotation cap and verify old content rolls to iris.log.1.
-        fs::write(log_path_beside(&cfg_path), vec![b'x'; MAX_LOG_BYTES as usize]).unwrap();
-        append_log(&cfg_path, "WARN", "after rotation");
-        assert!(rotated_log_path_beside(&cfg_path).exists());
-        let fresh = read_recent_log(&cfg_path, 10);
-        assert_eq!(fresh.len(), 1);
-        assert!(fresh[0].contains("[WARN] after rotation"));
-    }
-
-    #[test]
-    fn startup_log_entry_omits_paths_and_serde_values() {
-        let bad: Result<IrisConfig, _> =
-            serde_json::from_str(r#"{"webAccess":{"port":"https://secret.example.invalid:9999"}}"#);
-        let err = ConfigError::Parse {
-            path: PathBuf::from(r"C:\Users\alex\AppData\Roaming\Iris\config.json"),
-            source: bad.unwrap_err(),
-        };
-        let line = format_startup_log_entry(&err);
-        assert!(line.contains("config.json JSON parse error at line 1"));
-        assert!(!line.contains("alex"));
-        assert!(!line.contains("AppData"));
-        assert!(!line.contains("secret.example.invalid"));
-    }
-
-    #[test]
-    fn diagnostics_summary_omits_urls_paths_secrets_and_host_names_even_from_log_lines() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg_path = dir.path().join("secret-user-dir").join("config.json");
-        let mut cfg = IrisConfig::default();
-        cfg.hosts.push(HostConfig {
-            id: "host-remote".to_string(),
-            name: "Private Lab Box".to_string(),
-            base_url: "https://private.example.invalid:8642".to_string(),
-            secret_ref: "iris:host:remote".to_string(),
-            hermes_home: Some("/home/alex/.hermes".to_string()),
-            gateway_restart_command: Some("systemctl restart hermes".to_string()),
+    fn sample_host(id: &str, base_url: &str, conn: SessionConnection) -> HostConfig {
+        HostConfig {
+            id: id.to_string(),
+            name: format!("Host {id}"),
+            base_url: base_url.to_string(),
+            secret_ref: format!("iris:host:{id}"),
+            hermes_home: None,
+            gateway_restart_command: None,
             gateway_restart_timeout_secs: None,
-            session_connection: SessionConnection::Auto,
-        });
+            session_connection: conn,
+        }
+    }
 
-        // Write both a structured startup error and legacy/dirty lines containing sensitive details.
-        let parse_err: Result<IrisConfig, _> =
-            serde_json::from_str(r#"{"webAccess":{"port":"https://leaked-val.invalid"}}"#);
-        let cfg_err = ConfigError::Parse {
-            path: cfg_path.clone(),
-            source: parse_err.unwrap_err(),
+    fn sample_agent(id: &str, host_id: &str, profile: Option<&str>) -> AgentConfig {
+        AgentConfig {
+            id: id.to_string(),
+            host_id: host_id.to_string(),
+            profile: profile.map(ToString::to_string),
+            name: format!("Agent {id}"),
+            color: "#6366f1".to_string(),
+            default_project: None,
+        }
+    }
+
+    fn sample_provider(slug: &str, authenticated: Option<bool>, models: &[&str]) -> ModelProviderOption {
+        ModelProviderOption {
+            slug: slug.to_string(),
+            name: slug.to_string(),
+            api_url: None,
+            aliases: Vec::new(),
+            is_current: false,
+            is_user_defined: false,
+            authenticated,
+            models: models.iter().map(|m| m.to_string()).collect(),
+            featured_models: Vec::new(),
+            capabilities: None,
+            auth_type: None,
+            key_env: None,
+            warning: None,
+            total_models: None,
+        }
+    }
+
+    #[test]
+    fn healthy_local_native_gateway_is_ready_even_without_bridge_plugin() {
+        let host = sample_host("host-local", "http://127.0.0.1:8642", SessionConnection::Auto);
+        let conn = ConnectionTestResult::with_mode(
+            ConnectionOutcome::NativeReady,
+            "Native gateway connection is ready.",
+            "native",
+        );
+        let models = ModelOptionsResponse {
+            model: Some("demo-model".to_string()),
+            provider: Some("provider-alpha".to_string()),
+            providers: vec![sample_provider(
+                "provider-alpha",
+                Some(true),
+                &["demo-model"],
+            )],
         };
-        append_log(&cfg_path, "ERROR", &format_startup_log_entry(&cfg_err));
-        append_log(
-            &cfg_path,
-            "ERROR",
-            &format!(
-                "Startup failed: failed parsing config file {}: invalid type: string \"https://typed-wrong.invalid\", expected u16 (host Private Lab Box, token Bearer sk-top-secret-99, home /home/alex/.hermes, win C:\\Users\\alex\\config.json)",
-                cfg_path.display()
-            ),
+
+        let readiness = build_connection_readiness(
+            &host,
+            Some("agent-alpha".to_string()),
+            true,
+            HostTransportMode::LocalNative,
+            &conn,
+            None,
+            Some(Ok(&models)),
+            BridgePluginState::NotInstalled,
+            true,
         );
 
-        let text = build_diagnostics_summary("0.7.0", "abc1234", "2026-12-31", &cfg, &cfg_path);
-        assert!(text.contains("Iris: v0.7.0 (abc1234, 2026-12-31)"));
-        assert!(text.contains("2 total (1 local native, 0 local HTTP, 1 remote)"));
-        assert!(text.contains("Recent log entries:"));
-        assert!(text.contains("config.json JSON parse error"));
-        assert!(!text.contains("private.example.invalid"));
-        assert!(!text.contains("leaked-val.invalid"));
-        assert!(!text.contains("typed-wrong.invalid"));
-        assert!(!text.contains("Private Lab Box"));
-        assert!(!text.contains("secret-user-dir"));
-        assert!(!text.contains("/home/alex"));
-        assert!(!text.contains("Users\\alex"));
-        assert!(!text.contains("sk-top-secret-99"));
-        assert!(!text.contains("iris:host:remote"));
+        assert_eq!(readiness.hermes_installed, Some(true));
+        assert!(readiness.gateway_running);
+        assert!(readiness.connected);
+        assert!(readiness.model_ready);
+        assert!(!readiness.native_unsupported);
+        assert_eq!(readiness.bridge_status, BridgePluginState::NotInstalled);
+        assert!(readiness.bundled_bridge_available);
     }
 
     #[test]
-    fn formats_startup_config_error_per_error_kind() {
-        let bad_json: Result<IrisConfig, _> = serde_json::from_str("{");
-        let parse = ConfigError::Parse {
-            path: PathBuf::from("/workspace/iris/config.json"),
-            source: bad_json.unwrap_err(),
-        };
-        let parse_msg = format_startup_config_error(Some(Path::new("/workspace/iris/config.json")), &parse);
-        assert!(parse_msg.contains("Fix the JSON syntax"));
-        assert!(parse_msg.contains("/workspace/iris/config.json"));
+    fn missing_hermes_reports_hermes_not_installed() {
+        let host = sample_host("host-local", "http://127.0.0.1:8642", SessionConnection::Auto);
+        let conn = ConnectionTestResult::with_mode(
+            ConnectionOutcome::HermesNotFound,
+            "Hermes CLI was not found on this computer.",
+            "native",
+        );
 
-        let read = ConfigError::Read {
-            path: PathBuf::from("/workspace/iris/config.json"),
-            source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
-        };
-        let read_msg = format_startup_config_error(Some(Path::new("/workspace/iris/config.json")), &read);
-        assert!(read_msg.contains("readable by your account"));
-        assert!(!read_msg.contains("Fix the JSON syntax"));
+        let readiness = build_connection_readiness(
+            &host,
+            Some("agent-alpha".to_string()),
+            true,
+            HostTransportMode::LocalNative,
+            &conn,
+            None,
+            None,
+            BridgePluginState::Unknown,
+            true,
+        );
 
-        let write = ConfigError::Write {
-            path: PathBuf::from("/workspace/iris/config.json"),
-            source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
-        };
-        let write_msg = format_startup_config_error(Some(Path::new("/workspace/iris/config.json")), &write);
-        assert!(write_msg.contains("folder permissions"));
+        assert_eq!(readiness.hermes_installed, Some(false));
+        assert!(!readiness.gateway_running);
+        assert!(!readiness.connected);
+        assert!(!readiness.model_ready);
+        assert!(!readiness.can_start_local_gateway);
+        assert!(readiness.hermes_detail.is_some());
+    }
 
-        let no_dir = ConfigError::NoConfigDir;
-        let no_dir_msg = format_startup_config_error(None, &no_dir);
-        assert!(no_dir_msg.contains("system configuration folder"));
-        assert!(!no_dir_msg.contains("Fix the JSON syntax"));
+    #[test]
+    fn stopped_local_gateway_offers_start_gateway() {
+        let host = sample_host("host-local", "http://127.0.0.1:8642", SessionConnection::Auto);
+        let conn = ConnectionTestResult::with_mode(
+            ConnectionOutcome::GatewayNotRunning,
+            "Hermes is installed, but the local gateway is not running.",
+            "native",
+        );
+
+        let readiness = build_connection_readiness(
+            &host,
+            Some("agent-alpha".to_string()),
+            true,
+            HostTransportMode::LocalNative,
+            &conn,
+            None,
+            None,
+            BridgePluginState::Unknown,
+            true,
+        );
+
+        assert_eq!(readiness.hermes_installed, Some(true));
+        assert!(!readiness.gateway_running);
+        assert!(!readiness.connected);
+        assert!(readiness.can_start_local_gateway);
+        assert!(!readiness.native_unsupported);
+    }
+
+    #[test]
+    fn older_hermes_without_native_support_flags_http_switch() {
+        let host = sample_host("host-local", "http://127.0.0.1:8642", SessionConnection::Auto);
+        let conn = ConnectionTestResult::with_mode(
+            ConnectionOutcome::NativeUnsupportedUseHttp,
+            "This Hermes installation does not support native gateway connections.",
+            "native",
+        );
+
+        let readiness = build_connection_readiness(
+            &host,
+            Some("agent-alpha".to_string()),
+            true,
+            HostTransportMode::LocalNative,
+            &conn,
+            None,
+            None,
+            BridgePluginState::Unknown,
+            true,
+        );
+
+        assert_eq!(readiness.hermes_installed, Some(true));
+        assert!(!readiness.connected);
+        assert!(readiness.native_unsupported);
+        assert!(readiness.can_switch_to_http);
+    }
+
+    #[test]
+    fn connected_gateway_with_zero_authenticated_providers_fails_model_ready() {
+        let host = sample_host("host-local", "http://127.0.0.1:8642", SessionConnection::Auto);
+        let conn = ConnectionTestResult::with_mode(
+            ConnectionOutcome::NativeReady,
+            "Native gateway connection is ready.",
+            "native",
+        );
+        let models = ModelOptionsResponse {
+            model: None,
+            provider: None,
+            providers: vec![sample_provider(
+                "provider-alpha",
+                Some(false),
+                &["demo-model"],
+            )],
+        };
+
+        let readiness = build_connection_readiness(
+            &host,
+            Some("agent-alpha".to_string()),
+            true,
+            HostTransportMode::LocalNative,
+            &conn,
+            None,
+            Some(Ok(&models)),
+            BridgePluginState::Current,
+            true,
+        );
+
+        assert!(readiness.connected);
+        assert!(!readiness.model_ready);
+        assert!(readiness.model_detail.is_some());
+    }
+
+    #[test]
+    fn remote_host_skips_local_hermes_check() {
+        let host = sample_host(
+            "host-remote",
+            "https://gateway.example.test",
+            SessionConnection::Auto,
+        );
+        let conn = ConnectionTestResult::with_mode(
+            ConnectionOutcome::Unreachable,
+            "Could not reach the remote gateway.",
+            "http",
+        );
+
+        let readiness = build_connection_readiness(
+            &host,
+            Some("agent-remote".to_string()),
+            false,
+            HostTransportMode::LegacyHttpApi,
+            &conn,
+            None,
+            None,
+            BridgePluginState::Unknown,
+            false,
+        );
+
+        assert!(!readiness.is_local);
+        assert_eq!(readiness.hermes_installed, None);
+        assert!(!readiness.connected);
+        assert!(!readiness.can_start_local_gateway);
+        assert_eq!(readiness.transport_mode, "http");
+    }
+
+    #[test]
+    fn remote_native_readiness_reports_auth_and_webapp_disabled_without_local_cli_actions() {
+        let host = sample_host(
+            "host-remote-native",
+            "https://gateway.example.test:9120",
+            SessionConnection::Native,
+        );
+        let auth_err = ConnectionTestResult::with_mode(
+            ConnectionOutcome::TokenRejected,
+            "Remote gateway rejected the session token (HTTP 401).",
+            "native",
+        );
+        let auth_readiness = build_connection_readiness(
+            &host,
+            Some("agent-remote".to_string()),
+            false,
+            HostTransportMode::RemoteNative,
+            &auth_err,
+            None,
+            None,
+            BridgePluginState::Unknown,
+            false,
+        );
+        assert_eq!(auth_readiness.transport_mode, "native");
+        assert_eq!(auth_readiness.hermes_installed, None);
+        assert!(auth_readiness.auth_failed);
+        assert!(!auth_readiness.can_start_local_gateway);
+
+        let no_webapp = ConnectionTestResult::with_mode(
+            ConnectionOutcome::NativeUnsupportedUseHttp,
+            "Remote gateway does not have the native webapp listener enabled (HTTP 404).",
+            "native",
+        );
+        let webapp_readiness = build_connection_readiness(
+            &host,
+            Some("agent-remote".to_string()),
+            false,
+            HostTransportMode::RemoteNative,
+            &no_webapp,
+            None,
+            None,
+            BridgePluginState::Unknown,
+            false,
+        );
+        assert_eq!(webapp_readiness.transport_mode, "native");
+        assert_eq!(webapp_readiness.hermes_installed, None);
+        assert!(webapp_readiness.native_unsupported);
+        assert!(webapp_readiness.can_switch_to_http);
+        assert!(!webapp_readiness.can_start_local_gateway);
+    }
+
+    #[test]
+    fn user_defined_local_endpoint_counts_as_model_ready() {
+        let mut custom = sample_provider("local-llm", Some(false), &["local-model"]);
+        custom.is_user_defined = true;
+        let models = ModelOptionsResponse {
+            model: None,
+            provider: None,
+            providers: vec![custom],
+        };
+        assert!(is_model_options_ready(&models));
+    }
+
+    #[test]
+    fn resolve_target_prefers_explicit_agent_then_host_then_defaults() {
+        let mut cfg = IrisConfig::default();
+        cfg.hosts = vec![
+            sample_host("host-local", "http://127.0.0.1:8642", SessionConnection::Auto),
+            sample_host("host-remote", "https://gateway.example.test", SessionConnection::Auto),
+        ];
+        cfg.agents = vec![
+            sample_agent("agent-local", "host-local", None),
+            sample_agent("agent-remote-named", "host-remote", Some("ops")),
+            sample_agent("agent-remote-root", "host-remote", None),
+        ];
+
+        let (h, a) = resolve_readiness_target(&cfg, None, Some("agent-remote-named")).unwrap();
+        assert_eq!(h.id, "host-remote");
+        assert_eq!(a.unwrap().id, "agent-remote-named");
+
+        let (h, a) = resolve_readiness_target(&cfg, Some("host-remote"), None).unwrap();
+        assert_eq!(h.id, "host-remote");
+        assert_eq!(a.unwrap().id, "agent-remote-root");
     }
 }

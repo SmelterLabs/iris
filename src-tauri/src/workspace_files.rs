@@ -497,6 +497,9 @@ pub async fn preview_file(
     if !is_plain_text_path(&cleaned) || is_network_path(&cleaned) {
         return Ok(fail("invalid", "This is not a valid file path."));
     }
+    if names_secret(Path::new(&cleaned)) {
+        return Ok(fail("denied", OPEN_DENIED_REASON));
+    }
     let class = classify_preview(Path::new(&cleaned));
     if class == PreviewClass::Unsupported {
         return Ok(fail("unsupported", "Iris has no viewer for this kind of file."));
@@ -606,6 +609,11 @@ pub(crate) async fn download_file(
         let path = strip_file_scheme(raw_path);
         if !is_plain_text_path(&path) || is_network_path(&path) {
             return Err("This is not a valid file path.".into());
+        }
+        if host.transport_mode() == crate::config::HostTransportMode::RemoteNative
+            && names_secret(Path::new(&path))
+        {
+            return Err(OPEN_DENIED_REASON.into());
         }
         let name = filename_of(&path);
         let mut query = vec![("path", path), ("download", "1".to_string())];
@@ -973,6 +981,9 @@ pub async fn list_dir(
     let fail = |status: &str, reason: &str| DirListing::failed(status, &cleaned, false, reason);
     if !is_plain_text_path(&cleaned) || is_network_path(&cleaned) {
         return Ok(fail("invalid", "This is not a valid folder path."));
+    }
+    if names_secret(Path::new(&cleaned)) {
+        return Ok(fail("denied", OPEN_DENIED_REASON));
     }
     let (status, body) = match gateway
         .agent_call_raw(cfg, agent_id, Method::GET, TREE_ROUTE, &[("path", cleaned.as_str())])
@@ -1938,6 +1949,9 @@ pub async fn session_change_diff(
     let old_path = old_path.map(str::trim).filter(|p| !p.is_empty());
     if !is_safe_repo_path(path) || old_path.is_some_and(|p| !is_safe_repo_path(p)) {
         return Ok(ChangeDiff::failed("invalid", path, "This is not a path inside the repository."));
+    }
+    if names_secret(Path::new(path)) || old_path.is_some_and(|p| names_secret(Path::new(p))) {
+        return Ok(ChangeDiff::failed("denied", path, DIFF_DENIED_REASON));
     }
     let mut query = vec![("root", root), ("path", path), ("untracked", if untracked { "1" } else { "0" })];
     if let Some(old_path) = old_path {

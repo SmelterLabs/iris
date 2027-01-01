@@ -66,9 +66,16 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
   // One answer brings a host's sessions with its state and its approvals.
-  vi.mocked(ipc.listAllSessions).mockImplementation(async () => ({
-    sessions: [session], errors: [], health: (await ipc.getHostsHealth())[0], approvals: await ipc.listPendingApprovals(),
-  }));
+  vi.mocked(ipc.listAllSessions).mockImplementation(async () => {
+    const pending = await ipc.listPendingApprovals();
+    return {
+      sessions: [session],
+      errors: [],
+      health: (await ipc.getHostsHealth())[0],
+      approvals: pending.approvals,
+      approvalCoverage: pending.coverage,
+    };
+  });
   vi.mocked(ipc.getSession).mockResolvedValue(session);
   vi.mocked(ipc.getSessionMessages).mockResolvedValue([{ id: 1, role: 'user', content: 'Continue' }]);
   vi.mocked(ipc.getModelOptions).mockResolvedValue({ model: 'demo', provider: 'test', providers: [] });
@@ -232,10 +239,16 @@ it('answers listed approvals one by one, in the order they were first seen', asy
     agentId: 'local-root', hostId: 'local', sessionId: 'first', requestId, runId: null,
     executionGeneration: 3, tool: 'terminal', command, description: null, reason: null, choices: ['once', 'deny'],
   });
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('req-1', 'ls build')]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({
+    approvals: [listed('req-1', 'ls build')],
+    coverage: [{ agentId: 'local-root', hostId: 'local', status: 'current' }],
+  });
   await open();
   await settle(1000);
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('req-2', 'rm -rf build'), listed('req-1', 'ls build')]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({
+    approvals: [listed('req-2', 'rm -rf build'), listed('req-1', 'ls build')],
+    coverage: [{ agentId: 'local-root', hostId: 'local', status: 'current' }],
+  });
   refresh();
   await settle();
   expect(card()!.textContent).toContain('ls build');

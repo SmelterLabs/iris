@@ -12,7 +12,7 @@
  * - Fallback chain: the agent's own chain when it has one (even an empty one), otherwise
  *   the global chain. The two are never merged.
  */
-import { providerModels } from './modelPicker';
+import { isPeerDiscoveredModel, verifiedProviderModels } from './modelPicker';
 import { parseReasoningEffort } from './reasoningEffort';
 import type {
   AgentConfig,
@@ -407,7 +407,29 @@ export function modelAvailability(
 ): ModelAvailability {
   if (!options) return 'unknown';
   const provider = options.providers.find((p) => p.slug === model.provider);
-  return provider && providerModels(provider).includes(model.model) ? 'offered' : 'missing';
+  return provider && verifiedProviderModels(provider).includes(model.model) ? 'offered' : 'missing';
+}
+
+/**
+ * Returns the highest-priority saved default candidate (agent override, then global) that is
+ * missing from the target profile's verified catalog but present as a same-host peer discovery
+ * hint — signalling that the target profile should be refreshed before treating it as verified.
+ */
+export function peerDiscoveredDefaultCandidate(
+  settings: AgentSettings,
+  agent: AgentRef,
+  rawOptions: ModelOptionsResponse | null,
+  displayOptions: ModelOptionsResponse | null,
+): FavoriteModel | null {
+  if (!rawOptions || !displayOptions) return null;
+  const resolved = resolveDefaultModel(settings, agent, rawOptions);
+  for (const candidate of resolved.candidates) {
+    if (candidate.availability === 'offered') return null;
+    if (isPeerDiscoveredModel(displayOptions, candidate.model.provider, candidate.model.model)) {
+      return candidate.model;
+    }
+  }
+  return null;
 }
 
 /** The model a host reports as its own default, when it names both parts. */

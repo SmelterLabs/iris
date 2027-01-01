@@ -13,10 +13,12 @@ import {
 } from './agentModels';
 import { EMPTY_NEW_SESSION_DEFAULTS, resolveNewSessionPrefill } from './sessionDefaults';
 import {
+  FOLDER_REQUESTED_LABEL,
   NO_FOLDER_LABEL,
   agentProfileLabel,
   describeSessionFolder,
   groupAgentsByHost,
+  isHttpHost,
   recentSessionFolders,
   sameFolder,
   startPendingSession,
@@ -348,7 +350,13 @@ describe('describeSessionFolder', () => {
   it('names the project, else the folder', () => {
     expect(
       describeSessionFolder({ cwd: '/workspace/demo-app', projectName: 'Demo App', projectInferred: false }),
-    ).toEqual({ label: 'Demo App', hasFolder: true, path: '/workspace/demo-app', fromAgentDefault: false });
+    ).toEqual({
+      label: 'Demo App',
+      hasFolder: true,
+      path: '/workspace/demo-app',
+      fromAgentDefault: false,
+      certainty: 'confirmed',
+    });
     expect(describeSessionFolder({ cwd: 'C:\\work\\notes\\', projectName: '', projectInferred: false }).label).toBe('notes');
   });
 
@@ -359,6 +367,7 @@ describe('describeSessionFolder', () => {
         hasFolder: false,
         path: null,
         fromAgentDefault: false,
+        certainty: 'none',
       });
     }
   });
@@ -426,5 +435,41 @@ describe('helpers', () => {
   it('labels the profile an agent is served under', () => {
     expect(agentProfileLabel(agents[0])).toBe('root');
     expect(agentProfileLabel(agents[1])).toBe('/p/beta');
+  });
+
+  it('classifies HTTP hosts and marks unconfirmed HTTP folders as requested rather than confirmed', () => {
+    expect(isHttpHost(hosts[0])).toBe(false);
+    expect(isHttpHost({ ...hosts[0], sessionConnection: 'api' })).toBe(true);
+    expect(isHttpHost(hosts[1])).toBe(true);
+    expect(isHttpHost({ ...hosts[1], sessionConnection: 'native' })).toBe(false);
+
+    // HTTP host draft or inferred folder -> requested (not confirmed).
+    expect(
+      describeSessionFolder(
+        { cwd: '/workspace/demo-app', projectName: 'Demo App', projectInferred: true, localOnly: false },
+        { httpHost: true },
+      ).certainty,
+    ).toBe('requested');
+    expect(
+      describeSessionFolder(
+        { cwd: '/workspace/demo-app', projectName: 'Demo App', projectInferred: false, localOnly: true },
+        { httpHost: true },
+      ).certainty,
+    ).toBe('requested');
+
+    // Gateway-confirmed folder on HTTP host or local native draft -> confirmed.
+    expect(
+      describeSessionFolder(
+        { cwd: '/workspace/demo-app', projectName: 'Demo App', projectInferred: false, localOnly: false },
+        { httpHost: true },
+      ).certainty,
+    ).toBe('confirmed');
+    expect(
+      describeSessionFolder(
+        { cwd: '/workspace/demo-app', projectName: 'Demo App', projectInferred: false, localOnly: true },
+        { httpHost: false },
+      ).certainty,
+    ).toBe('confirmed');
+    expect(FOLDER_REQUESTED_LABEL).toBe('Requested (not confirmed)');
   });
 });
