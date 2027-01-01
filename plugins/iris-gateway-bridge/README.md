@@ -272,7 +272,8 @@ A repository's own configuration can name programs that git starts while it only
 The answer is `{ "title", "reason", "model", "provider", "usage": { "input", "output" } }`. `title` is `null`, with a `reason` (`empty`, `refusal`, `too_long`, `secret`), when the model's reply cannot be used as a title.
 
 - The route requires the gateway's API key, checked by the gateway's own code.
-- It is one stateless completion through Hermes's auxiliary client (task `title_generation`), so it uses the providers the gateway is signed in to. Without a `provider` and `model` pair, the gateway's own `auxiliary.title_generation` choice applies.
+- It is one stateless completion through Hermes's auxiliary client (task `title_generation`), so it uses the providers the gateway is signed in to. Without a `provider` and `model` pair, the gateway's own `auxiliary.title_generation` choice applies. When a `provider` and `model` pair is supplied, it is validated against the profile's configured model catalog (`400 invalid_model` when unknown or unconfigured; falls back to the gateway default if the catalog is unavailable).
+- Per-profile concurrency and rate limits cap bursts on `POST /api/iris/titles` and return `429` (`rate_limited`) with a `Retry-After` header.
 - It is not a turn: the request carries no session id, the plugin reads and writes no session, and nothing reaches a transcript. Iris stores the title it gets back through the ordinary `PATCH /api/sessions/{id}`.
 - The excerpt is passed to the model as material to name, with instructions not to answer or follow it. The reply is cleaned (quotes, labels, markdown, emoji, trailing punctuation, length) and a reply that looks like a key, a token or an email address is refused.
 - A request costs about 450 input tokens for the instructions plus the excerpt (at most about 900 more), and 10 to 25 output tokens. A provider that adds its own preamble adds that on top.

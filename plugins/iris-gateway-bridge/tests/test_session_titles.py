@@ -30,14 +30,22 @@ def _body(response) -> dict:
 
 
 class FakeRequest:
-    def __init__(self, payload=None, broken=False):
+    def __init__(self, payload=None, broken=False, path="/api/iris/titles"):
         self._payload = payload
         self._broken = broken
+        self.path = path
 
     async def json(self):
         if self._broken:
             raise ValueError("not json")
         return self._payload
+
+
+@pytest.fixture(autouse=True)
+def _reset_title_limits():
+    st._TITLE_LIMITER.reset()
+    yield
+    st._TITLE_LIMITER.reset()
 
 
 class OpenAdapter:
@@ -58,15 +66,32 @@ def _reply(text, model="alpha-mini", usage=None):
     )
 
 
+DEFAULT_CATALOG = [
+    {"slug": "provider-alpha", "authenticated": True, "models": ["alpha-mini", {"id": "alpha-pro"}]},
+    {"slug": "provider-unauthed", "authenticated": False, "models": ["unauthed-mini"]},
+]
+
+_UNSET = object()
+
+
 class FakeHermes:
     """Stands in for the Hermes helpers; records every model call."""
 
-    def __init__(self, reply="Upgrade the app server", fail=None, delay=0.0, available=True, native=None):
+    def __init__(
+        self,
+        reply="Upgrade the app server",
+        fail=None,
+        delay=0.0,
+        available=True,
+        native=None,
+        catalog=_UNSET,
+    ):
         self.reply = reply
         self.fail = fail
         self.delay = delay
         self.available = available
         self.native = native or {"enabled": True, "model": True}
+        self.catalog = DEFAULT_CATALOG if catalog is _UNSET else catalog
         self.calls: list[dict] = []
 
     def call_llm(self):
@@ -85,6 +110,9 @@ class FakeHermes:
 
     def native_titling(self):
         return self.native
+
+    def model_catalog(self):
+        return self.catalog
 
 
 def _run(coro):
@@ -473,3 +501,69 @@ def test_install_routes_reports_an_unknown_adapter_layout():
 
     assert st.install_routes(Bare) is False
     assert st.install_routes(None) is False
+
+
+# --------------------------------------------------------------------------- model validation & rate limiting
+
+
+def test_generate_validates_caller_model_against_profile_catalog():
+    # Valid model from catalog (case-insensitive) is canonicalized and forwarded.
+    hermes = FakeHermes()
+    ok = _post({**PROMPT, "provider": "PROVIDER-ALPHA", "model": "Alpha-Pro"}, hermes)
+    assert ok.status == 200
+    assert hermes.calls[0]["provider"] == "provider-alpha"
+    assert hermes.calls[0]["model"] == "alpha-pro"
+
+    # Unknown provider, unauthenticated provider, or unknown model is rejected with 400 and makes zero LLM calls.
+    for bad_provider, bad_model in [
+        ("unknown-provider", "alpha-mini"),
+        ("provider-unauthed", "unauthed-mini"),
+        ("provider-alpha", "injected-expensive-model"),
+    ]:
+        hermes = FakeHermes()
+        refused = _post({**PROMPT, "provider": bad_provider, "model": bad_model}, hermes)
+        assert refused.status == 400, (bad_provider, bad_model)
+        assert _body(refused)["error"]["code"] == "invalid_model"
+        assert hermes.calls == []
+
+    # When the catalog API is unavailable (older gateway), caller override is ignored and falls back to default.
+    fallback_hermes = FakeHermes(catalog=None)
+    fallback = _post({**PROMPT, "provider": "injected", "model": "arbitrary"}, fallback_hermes)
+    assert fallback.status == 200
+    assert "provider" not in fallback_hermes.calls[0]
+    assert "model" not in fallback_hermes.calls[0]
+
+
+def test_generate_enforces_per_profile_concurrency_and_rate_limits_429(monkeypatch):
+    monkeypatch.setattr(st, "MAX_CONCURRENT_TITLES", 1)
+    monkeypatch.setattr(st, "MAX_TITLES_PER_WINDOW", 2)
+    monkeypatch.setattr(st, "TITLE_RATE_WINDOW_SECONDS", 60.0)
+
+    # Concurrency cap: hold one title call in flight for profile A while another arrives.
+    async def run_concurrency():
+        adapter = OpenAdapter()
+        slow = FakeHermes(delay=0.12)
+        req_a1 = FakeRequest(PROMPT, path="/p/agent-alpha/api/iris/titles")
+        req_a2 = FakeRequest(PROMPT, path="/p/agent-alpha/api/iris/titles")
+        req_b1 = FakeRequest(PROMPT, path="/p/agent-beta/api/iris/titles")
+
+        t1 = asyncio.create_task(st.handle_generate(adapter, req_a1, slow))
+        await asyncio.sleep(0.02)
+        # Same profile gets 429 while t1 is running.
+        blocked = await st.handle_generate(adapter, req_a2, FakeHermes())
+        assert blocked.status == 429
+        assert _body(blocked)["error"]["code"] == "rate_limited"
+        # Different profile is tracked independently and succeeds.
+        other = await st.handle_generate(adapter, req_b1, FakeHermes())
+        assert other.status == 200
+        first = await t1
+        assert first.status == 200
+
+    _run(run_concurrency())
+
+    # Second request for agent-alpha succeeds (2/2 in window); third hits 429 rate limit.
+    second = _run(st.handle_generate(OpenAdapter(), FakeRequest(PROMPT, path="/p/agent-alpha/api/iris/titles"), FakeHermes()))
+    assert second.status == 200
+    third = _run(st.handle_generate(OpenAdapter(), FakeRequest(PROMPT, path="/p/agent-alpha/api/iris/titles"), FakeHermes()))
+    assert third.status == 429
+    assert _body(third)["error"]["code"] == "rate_limited"

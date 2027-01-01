@@ -27,8 +27,13 @@ import asyncio
 import functools
 import json
 import logging
+import os
 import re
+import threading
+import time
 import unicodedata
+from collections import deque
+from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
@@ -55,6 +60,11 @@ MAX_TITLE_WORDS = 12
 TITLE_MAX_TOKENS = 256
 MODEL_TIMEOUT_SECONDS = 18.0
 ROUTE_TIMEOUT_SECONDS = 22.0
+
+# Per-profile burst protection on POST /api/iris/titles.
+MAX_CONCURRENT_TITLES = 4
+MAX_TITLES_PER_WINDOW = 20
+TITLE_RATE_WINDOW_SECONDS = 60.0
 
 TITLE_INSTRUCTIONS = (
     "You name chat sessions for the session list of a desktop app. You are given an excerpt "
@@ -124,11 +134,101 @@ _PATH_RE = re.compile(r"(?:[A-Za-z]:)?(?:[\\/][^\s\\/]+){2,}[\\/]?|(?:[^\s\\/]+[
 class TitleError(Exception):
     """A request the route refuses, with the HTTP status and a stable error code."""
 
-    def __init__(self, message: str, status: int, code: str) -> None:
+    def __init__(
+        self,
+        message: str,
+        status: int,
+        code: str,
+        headers: Optional[dict[str, str]] = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.status = status
         self.code = code
+        self.headers = headers
+
+
+class _TitleLimiter:
+    """Per-profile concurrency and sliding-window rate limiter for title generation."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._profiles: dict[str, tuple[int, deque[float]]] = {}
+
+    def reset(self) -> None:
+        with self._lock:
+            self._profiles.clear()
+
+    def acquire(self, profile_key: str) -> None:
+        now = time.monotonic()
+        window = TITLE_RATE_WINDOW_SECONDS
+        with self._lock:
+            if len(self._profiles) > 64:
+                stale = []
+                for key, (active, recent) in self._profiles.items():
+                    while recent and now - recent[0] >= window:
+                        recent.popleft()
+                    if active == 0 and not recent:
+                        stale.append(key)
+                for key in stale:
+                    del self._profiles[key]
+            active, recent = self._profiles.get(profile_key, (0, deque()))
+            while recent and now - recent[0] >= window:
+                recent.popleft()
+            if active >= MAX_CONCURRENT_TITLES:
+                raise TitleError(
+                    "Too many title requests are already in progress. Wait a moment and try again.",
+                    429,
+                    "rate_limited",
+                    headers={"Retry-After": "5"},
+                )
+            if len(recent) >= MAX_TITLES_PER_WINDOW:
+                retry_after = max(1, int(window - (now - recent[0])))
+                raise TitleError(
+                    "Too many title requests in a short time. Wait a moment and try again.",
+                    429,
+                    "rate_limited",
+                    headers={"Retry-After": str(retry_after)},
+                )
+            recent.append(now)
+            self._profiles[profile_key] = (active + 1, recent)
+
+    def release(self, profile_key: str) -> None:
+        with self._lock:
+            entry = self._profiles.get(profile_key)
+            if entry is None:
+                return
+            active, recent = entry
+            active = max(0, active - 1)
+            if active == 0 and not recent:
+                del self._profiles[profile_key]
+            else:
+                self._profiles[profile_key] = (active, recent)
+
+
+_TITLE_LIMITER = _TitleLimiter()
+_PROFILE_ROUTE_RE = re.compile(r"^/p/([^/]+)/")
+
+
+def _profile_key(request: Any) -> str:
+    """Identify the active Hermes profile for per-profile rate/concurrency limiting."""
+    try:
+        from hermes_constants import get_hermes_home
+
+        home = get_hermes_home()
+        if home:
+            return f"home:{os.path.normcase(os.path.abspath(str(home)))}"
+    except Exception:
+        pass
+    path = getattr(request, "path", None)
+    if isinstance(path, str):
+        match = _PROFILE_ROUTE_RE.match(path)
+        if match:
+            return f"profile:{match.group(1)}"
+    env_home = os.environ.get("HERMES_HOME", "").strip()
+    if env_home:
+        return f"home:{os.path.normcase(os.path.abspath(env_home))}"
+    return "default"
 
 
 # --------------------------------------------------------------------------- pure helpers
@@ -379,6 +479,74 @@ class HermesAccess:
         except Exception:
             return {"enabled": None, "model": None}
 
+    def model_catalog(self) -> Optional[list[Mapping[str, Any]]]:
+        """Load the active profile's non-blocking configured model catalog, or None if unavailable."""
+        try:
+            from hermes_cli import inventory
+
+            build = getattr(inventory, "build_model_options_payload", None)
+            if not callable(build):
+                return None
+            loader = getattr(inventory, "load_picker_context", None)
+            if callable(loader):
+                ctx = loader()
+            else:
+                from hermes_cli.config import load_config_readonly
+                from hermes_cli.model_switch_providers import ConfigContext
+
+                ctx = ConfigContext.from_config(load_config_readonly() or {})
+            payload = build(ctx, explicit_only=False, include_unconfigured=False, refresh=False)
+            providers = payload.get("providers") if isinstance(payload, Mapping) else None
+            if not isinstance(providers, list):
+                return None
+            return [row for row in providers if isinstance(row, Mapping)]
+        except Exception:
+            return None
+
+
+def _match_catalog_model(
+    provider: str,
+    model: str,
+    catalog: list[Mapping[str, Any]],
+) -> Optional[tuple[str, str]]:
+    """Verify ``(provider, model)`` against authenticated providers in ``catalog``.
+
+    Returns the canonical ``(provider, model)`` from the catalog or ``None`` when unknown or
+    unconfigured.
+    """
+    want_provider = provider.strip().lower()
+    want_model = model.strip().lower()
+    for row in catalog:
+        prov = ""
+        for key in ("slug", "id", "provider"):
+            val = row.get(key)
+            if isinstance(val, str) and val.strip():
+                prov = val.strip()
+                break
+        if not prov or prov.lower() != want_provider:
+            continue
+        authenticated = True
+        for key in ("authenticated", "configured", "available"):
+            if key in row:
+                authenticated = bool(row[key])
+                break
+        if not authenticated:
+            continue
+        raw_models = row.get("models")
+        if not isinstance(raw_models, list):
+            continue
+        for item in raw_models:
+            mid = ""
+            if isinstance(item, str) and item.strip():
+                mid = item.strip()
+            elif isinstance(item, Mapping):
+                raw_id = item.get("id") or item.get("model")
+                if isinstance(raw_id, str) and raw_id.strip():
+                    mid = raw_id.strip()
+            if mid and mid.lower() == want_model:
+                return prov, mid
+    return None
+
 
 def run_title_call(call_llm: Callable[..., Any], request: dict[str, Any]) -> Any:
     """One blocking model request. Call from a worker thread."""
@@ -414,6 +582,22 @@ def describe_capabilities(hermes: HermesAccess) -> dict[str, Any]:
 async def generate_title(hermes: HermesAccess, payload: Any) -> dict[str, Any]:
     """The ``POST /api/iris/titles`` answer. ``title`` is null when the model gave nothing usable."""
     request = parse_request(payload)
+    if request.get("provider") and request.get("model"):
+        catalog = await asyncio.to_thread(hermes.model_catalog)
+        if catalog is None:
+            # Older gateway without the catalog API: ignore caller override rather than accept
+            # unvalidated identifiers, falling back to the gateway's default title model.
+            request["provider"] = None
+            request["model"] = None
+        else:
+            matched = _match_catalog_model(request["provider"], request["model"], catalog)
+            if matched is None:
+                raise TitleError(
+                    "That naming model is not configured on this profile.",
+                    400,
+                    "invalid_model",
+                )
+            request["provider"], request["model"] = matched
     call_llm = await asyncio.to_thread(hermes.call_llm)
     if call_llm is None:
         raise TitleError("This gateway cannot run a title request.", 503, "titling_unavailable")
@@ -441,17 +625,35 @@ async def generate_title(hermes: HermesAccess, payload: Any) -> dict[str, Any]:
 # --------------------------------------------------------------------------- HTTP handlers
 
 
-def _json(payload: dict[str, Any], status: int = 200) -> Any:
+def _json(
+    payload: dict[str, Any],
+    status: int = 200,
+    headers: Optional[dict[str, str]] = None,
+) -> Any:
     try:
         from aiohttp import web
 
-        return web.json_response(payload, status=status)
+        return web.json_response(payload, status=status, headers=headers)
     except ImportError:  # unit tests without aiohttp
-        return SimpleNamespace(status=status, text=json.dumps(payload), body=json.dumps(payload).encode())
+        return SimpleNamespace(
+            status=status,
+            text=json.dumps(payload),
+            body=json.dumps(payload).encode(),
+            headers=dict(headers or {}),
+        )
 
 
-def _error(message: str, status: int, code: str) -> Any:
-    return _json({"error": {"message": message, "type": "iris_bridge_error", "code": code}}, status)
+def _error(
+    message: str,
+    status: int,
+    code: str,
+    headers: Optional[dict[str, str]] = None,
+) -> Any:
+    return _json(
+        {"error": {"message": message, "type": "iris_bridge_error", "code": code}},
+        status,
+        headers=headers,
+    )
 
 
 def _denied(adapter: Any, request: Any) -> Any:
@@ -471,17 +673,25 @@ async def handle_capabilities(adapter: Any, request: Any, hermes: Optional[Herme
 async def handle_generate(adapter: Any, request: Any, hermes: Optional[HermesAccess] = None) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
+    profile = _profile_key(request)
     try:
-        payload = await request.json()
-    except Exception:
-        return _error("The request body must be JSON.", 400, "invalid_request")
-    try:
-        return _json(await generate_title(hermes or HermesAccess(), payload))
+        _TITLE_LIMITER.acquire(profile)
     except TitleError as exc:
-        return _error(exc.message, exc.status, exc.code)
-    except Exception as exc:
-        logger.warning("iris-gateway-bridge: title route failed: %s", type(exc).__name__)
-        return _error("The title request failed.", 500, "title_failed")
+        return _error(exc.message, exc.status, exc.code, headers=exc.headers)
+    try:
+        try:
+            payload = await request.json()
+        except Exception:
+            return _error("The request body must be JSON.", 400, "invalid_request")
+        try:
+            return _json(await generate_title(hermes or HermesAccess(), payload))
+        except TitleError as exc:
+            return _error(exc.message, exc.status, exc.code, headers=exc.headers)
+        except Exception as exc:
+            logger.warning("iris-gateway-bridge: title route failed: %s", type(exc).__name__)
+            return _error("The title request failed.", 500, "title_failed")
+    finally:
+        _TITLE_LIMITER.release(profile)
 
 
 ROUTES: tuple[tuple[str, str, Callable[..., Any]], ...] = (

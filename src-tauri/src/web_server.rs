@@ -120,31 +120,32 @@ pub fn build_router(
     devices: Option<Arc<DeviceAuth>>,
     own_names: Vec<String>,
 ) -> Router {
-    build_router_with_upload_limiter(
+    build_router_with_limiters(
         ctx,
         frontend,
         devices,
         own_names,
-        Arc::new(UploadLimiter::default()),
+        Arc::new(ClientRateLimiter::for_uploads()),
+        Arc::new(ClientRateLimiter::for_ai_commands()),
     )
 }
 
-fn build_router_with_upload_limiter(
+fn build_router_with_limiters(
     ctx: WebContext,
     frontend: Option<Frontend>,
     devices: Option<Arc<DeviceAuth>>,
     own_names: Vec<String>,
-    upload_limiter: Arc<UploadLimiter>,
+    upload_limiter: Arc<ClientRateLimiter>,
+    ai_limiter: Arc<ClientRateLimiter>,
 ) -> Router {
     let router = Router::new()
         .merge(ctx.app_state().media.router("/api/media/{token}"))
         .route("/api/health", get(handle_health))
         .route("/api/events", get(handle_events))
         .route("/api/cmd/{name}", post(handle_command).layer(compression()))
-        .route(
-            UPLOAD_ROUTE,
-            post(handle_attachment_upload).layer(Extension(upload_limiter)),
-        )
+        .route(UPLOAD_ROUTE, post(handle_attachment_upload))
+        .layer(Extension(AiRateLimiter(ai_limiter)))
+        .layer(Extension(UploadRateLimiter(upload_limiter)))
         .with_state(ctx);
     let router = match frontend {
         Some(frontend) => router.merge(frontend_router(frontend)),
@@ -422,13 +423,53 @@ pub const HEARTBEAT_EVENT: &str = "iris://heartbeat";
 /// The frontend treats 35 s without any event as a dead stream.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 
+/// Whether a web command triggers AI / model execution or scheduled AI jobs and therefore
+/// counts against the per-client AI rate and concurrency limiter.
+fn is_ai_triggering_command(name: &str, args: &Value) -> bool {
+    match name {
+        "send_turn" | "start_run" | "generate_session_title" | "create_job" | "run_job_now" => true,
+        "voice_live" => args
+            .get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|action| action.trim().eq_ignore_ascii_case("session")),
+        _ => false,
+    }
+}
+
 async fn handle_command(
     AxumState(ctx): AxumState<WebContext>,
     AxumPath(name): AxumPath<String>,
+    Extension(AiRateLimiter(ai_limiter)): Extension<AiRateLimiter>,
     paired: Option<Extension<PairedDevice>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> Response {
     let args = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+    let _ai_permit = if is_ai_triggering_command(&name, &args) {
+        let client_key = request_client_key(
+            paired.as_ref().map(|Extension(d)| d),
+            peer.map(|Extension(ConnectInfo(addr))| addr),
+            &headers,
+        );
+        match ai_limiter.acquire(&client_key, Instant::now()) {
+            Ok(permit) => Some(permit),
+            Err(RateLimitError::TooManyConcurrent) => {
+                return rate_limit_error(
+                    5,
+                    "Too many AI requests are already in progress. Wait for one to finish and try again.",
+                );
+            }
+            Err(RateLimitError::RateExceeded { retry_after_secs }) => {
+                return rate_limit_error(
+                    retry_after_secs,
+                    "Too many AI requests in a short time. Wait a moment and try again.",
+                );
+            }
+        }
+    } else {
+        None
+    };
     let mut resp = match Box::pin(dispatch_command(&ctx, &name, args, paired.is_some())).await {
         Ok(val) => {
             let mut resp = Json(val).into_response();
@@ -457,36 +498,48 @@ pub const MAX_CONCURRENT_UPLOADS_PER_CLIENT: usize = 4;
 pub const MAX_UPLOADS_PER_CLIENT_WINDOW: usize = 30;
 /// Sliding window duration for the per-client upload rate limit.
 pub const UPLOAD_RATE_WINDOW: Duration = Duration::from_secs(60);
+/// Maximum simultaneous AI-triggering commands allowed from a single client.
+pub const MAX_CONCURRENT_AI_COMMANDS_PER_CLIENT: usize = 6;
+/// Maximum AI-triggering commands accepted from a single client inside `AI_COMMAND_RATE_WINDOW`.
+pub const MAX_AI_COMMANDS_PER_CLIENT_WINDOW: usize = 30;
+/// Sliding window duration for the per-client AI command rate limit.
+pub const AI_COMMAND_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The one body type the upload route takes. It is not a type a web form can send, so a page
 /// of another site cannot post here without a preflight, which this server never grants.
 const UPLOAD_CONTENT_TYPE: &str = "application/octet-stream";
 
+#[derive(Clone)]
+struct UploadRateLimiter(Arc<ClientRateLimiter>);
+
+#[derive(Clone)]
+struct AiRateLimiter(Arc<ClientRateLimiter>);
+
 #[derive(Default)]
-struct ClientUploadState {
+struct ClientLimitState {
     active: usize,
     recent: VecDeque<Instant>,
 }
 
-/// Per-client concurrency and sliding-window rate limiter for `POST /api/attachments/upload`.
-struct UploadLimiter {
+/// Per-client concurrency and sliding-window rate limiter shared by upload and AI-triggering routes.
+struct ClientRateLimiter {
     max_concurrent: usize,
     max_per_window: usize,
     window: Duration,
-    clients: Mutex<HashMap<String, ClientUploadState>>,
+    clients: Mutex<HashMap<String, ClientLimitState>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum UploadLimitError {
+enum RateLimitError {
     TooManyConcurrent,
     RateExceeded { retry_after_secs: u64 },
 }
 
-struct UploadPermit {
-    limiter: Arc<UploadLimiter>,
+struct RateLimitPermit {
+    limiter: Arc<ClientRateLimiter>,
     client: String,
 }
 
-impl Drop for UploadPermit {
+impl Drop for RateLimitPermit {
     fn drop(&mut self) {
         let mut clients = self.limiter.clients.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(state) = clients.get_mut(&self.client) {
@@ -498,17 +551,23 @@ impl Drop for UploadPermit {
     }
 }
 
-impl Default for UploadLimiter {
-    fn default() -> Self {
+impl ClientRateLimiter {
+    fn for_uploads() -> Self {
         Self::new(
             MAX_CONCURRENT_UPLOADS_PER_CLIENT,
             MAX_UPLOADS_PER_CLIENT_WINDOW,
             UPLOAD_RATE_WINDOW,
         )
     }
-}
 
-impl UploadLimiter {
+    fn for_ai_commands() -> Self {
+        Self::new(
+            MAX_CONCURRENT_AI_COMMANDS_PER_CLIENT,
+            MAX_AI_COMMANDS_PER_CLIENT_WINDOW,
+            AI_COMMAND_RATE_WINDOW,
+        )
+    }
+
     fn new(max_concurrent: usize, max_per_window: usize, window: Duration) -> Self {
         Self {
             max_concurrent,
@@ -518,7 +577,7 @@ impl UploadLimiter {
         }
     }
 
-    fn acquire(self: &Arc<Self>, client: &str, now: Instant) -> Result<UploadPermit, UploadLimitError> {
+    fn acquire(self: &Arc<Self>, client: &str, now: Instant) -> Result<RateLimitPermit, RateLimitError> {
         let mut clients = self.clients.lock().unwrap_or_else(|p| p.into_inner());
         // Periodically drop idle clients so long-running servers do not accumulate keys.
         if clients.len() > 64 {
@@ -534,24 +593,24 @@ impl UploadLimiter {
             state.recent.pop_front();
         }
         if state.active >= self.max_concurrent {
-            return Err(UploadLimitError::TooManyConcurrent);
+            return Err(RateLimitError::TooManyConcurrent);
         }
         if state.recent.len() >= self.max_per_window {
             let oldest = state.recent.front().copied().unwrap_or(now);
             let wait = self.window.saturating_sub(now.saturating_duration_since(oldest));
             let retry_after_secs = wait.as_secs().max(1);
-            return Err(UploadLimitError::RateExceeded { retry_after_secs });
+            return Err(RateLimitError::RateExceeded { retry_after_secs });
         }
         state.active += 1;
         state.recent.push_back(now);
-        Ok(UploadPermit {
+        Ok(RateLimitPermit {
             limiter: Arc::clone(self),
             client: client.to_string(),
         })
     }
 }
 
-fn upload_client_key(
+fn request_client_key(
     paired: Option<&PairedDevice>,
     peer: Option<SocketAddr>,
     headers: &HeaderMap,
@@ -587,7 +646,7 @@ fn upload_error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
 }
 
-fn upload_rate_limit_error(retry_after_secs: u64, message: &str) -> Response {
+fn rate_limit_error(retry_after_secs: u64, message: &str) -> Response {
     let mut resp = upload_error(StatusCode::TOO_MANY_REQUESTS, message);
     resp.headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from(retry_after_secs));
@@ -614,28 +673,28 @@ impl Drop for UnfinishedUpload<'_> {
 /// is previewed, uploaded to a remote agent host and sent by the ordinary commands.
 async fn handle_attachment_upload(
     AxumState(ctx): AxumState<WebContext>,
-    Extension(limiter): Extension<Arc<UploadLimiter>>,
+    Extension(UploadRateLimiter(limiter)): Extension<UploadRateLimiter>,
     paired: Option<Extension<PairedDevice>>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Query(query): Query<UploadQuery>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let client_key = upload_client_key(
+    let client_key = request_client_key(
         paired.as_ref().map(|Extension(d)| d),
         peer.map(|Extension(ConnectInfo(addr))| addr),
         &headers,
     );
     let _permit = match limiter.acquire(&client_key, Instant::now()) {
         Ok(permit) => permit,
-        Err(UploadLimitError::TooManyConcurrent) => {
-            return upload_rate_limit_error(
+        Err(RateLimitError::TooManyConcurrent) => {
+            return rate_limit_error(
                 5,
                 "Too many uploads are already in progress. Wait for one to finish and try again.",
             );
         }
-        Err(UploadLimitError::RateExceeded { retry_after_secs }) => {
-            return upload_rate_limit_error(
+        Err(RateLimitError::RateExceeded { retry_after_secs }) => {
+            return rate_limit_error(
                 retry_after_secs,
                 "Too many uploads in a short time. Wait a moment and try again.",
             );
@@ -3333,13 +3392,14 @@ mod tests {
             ),
         ));
         let store = Arc::clone(&att_state.store);
-        let limiter = Arc::new(UploadLimiter::new(1, 3, Duration::from_secs(60)));
-        let router = build_router_with_upload_limiter(
+        let limiter = Arc::new(ClientRateLimiter::new(1, 3, Duration::from_secs(60)));
+        let router = build_router_with_limiters(
             WebContext::from_headless(app_state, att_state),
             None,
             None,
             Vec::new(),
             limiter,
+            Arc::new(ClientRateLimiter::for_ai_commands()),
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -3556,6 +3616,133 @@ mod tests {
         server.abort();
         redir_server.abort();
         ok_server.abort();
+    }
+
+    #[tokio::test]
+    async fn ai_triggering_commands_enforce_per_client_rate_and_concurrency_limits_429() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        // A slow local gateway that stalls `/v1/runs` so concurrency can be exercised cleanly.
+        let slow_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow_addr = slow_listener.local_addr().unwrap();
+        let (hold_tx, _) = tokio::sync::broadcast::channel::<()>(1);
+        let hold_rx_factory = hold_tx.clone();
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::channel::<()>(4);
+        let slow_server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = slow_listener.accept().await else { break };
+                let mut rx = hold_rx_factory.subscribe();
+                let started = started_tx.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+                    let _ = started.send(()).await;
+                    let _ = rx.recv().await;
+                    let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        std::fs::write(
+            &cfg_path,
+            json!({
+                "version": 1,
+                "hosts": [{ "id": "host-local", "name": "Local", "baseUrl": format!("http://{slow_addr}"), "secretRef": "env:CARGO_MANIFEST_DIR", "sessionConnection": "api" }],
+                "agents": [{ "id": "agent-alpha", "hostId": "host-local", "name": "Alpha", "color": "#6366f1" }],
+                "projects": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let ai_limiter = Arc::new(ClientRateLimiter::new(1, 3, Duration::from_secs(60)));
+        let router = build_router_with_limiters(
+            WebContext::from_headless(app_state, att_state),
+            None,
+            None,
+            Vec::new(),
+            Arc::new(ClientRateLimiter::for_uploads()),
+            ai_limiter,
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+        let cmd = |name: &str, body: Value| {
+            client
+                .post(format!("http://{addr}/api/cmd/{name}"))
+                .json(&body)
+                .send()
+        };
+
+        // 1. Concurrency limit (1): hold a `start_run` in flight; a second AI command gets 429,
+        // while non-AI commands (`get_app_bootstrap`, `voice_live` with `action: "status"`) pass.
+        let in_flight = tokio::spawn({
+            let client = client.clone();
+            async move {
+                client
+                    .post(format!("http://{addr}/api/cmd/start_run"))
+                    .json(&json!({ "agentId": "agent-alpha", "body": { "input": "hi" } }))
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), started_rx.recv())
+            .await
+            .expect("start_run reached slow gateway");
+
+        let blocked_concurrent = cmd(
+            "voice_live",
+            json!({ "agentId": "agent-alpha", "action": "session" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(blocked_concurrent.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+        assert!(blocked_concurrent.headers().contains_key("retry-after"));
+
+        // Non-AI commands stay responsive even while AI concurrency is full.
+        assert_eq!(cmd("get_app_bootstrap", json!({})).await.unwrap().status(), reqwest::StatusCode::OK);
+        let voice_status = cmd(
+            "voice_live",
+            json!({ "agentId": "agent-alpha", "action": "status" }),
+        )
+        .await
+        .unwrap();
+        assert_ne!(voice_status.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+
+        // Release the in-flight `start_run` (#1 in window).
+        let _ = hold_tx.send(());
+        let _ = in_flight.await.unwrap();
+
+        // 2. Rate limit (3 per window): consume #2 (`create_job`) and #3 (`run_job_now`),
+        // then #4 (`generate_session_title` and `send_turn`) return 429 Too Many Requests.
+        let r2 = cmd("create_job", json!({ "agentId": "missing", "body": {} })).await.unwrap();
+        assert_ne!(r2.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+        let r3 = cmd("run_job_now", json!({ "agentId": "missing", "jobId": "j1" })).await.unwrap();
+        assert_ne!(r3.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+
+        for (name, body) in [
+            ("generate_session_title", json!({ "agentId": "missing", "request": {} })),
+            ("send_turn", json!({ "agentId": "missing", "request": {} })),
+            ("voice_live", json!({ "agentId": "missing", "action": "session" })),
+        ] {
+            let r = cmd(name, body).await.unwrap();
+            assert_eq!(r.status(), reqwest::StatusCode::TOO_MANY_REQUESTS, "{name}");
+            assert!(r.headers().contains_key("retry-after"), "{name}");
+            let msg = r.json::<Value>().await.unwrap()["error"].as_str().unwrap().to_string();
+            assert!(msg.contains("Too many AI requests"), "{name}: {msg}");
+        }
+
+        // Non-AI commands are still unaffected.
+        assert_eq!(cmd("get_app_bootstrap", json!({})).await.unwrap().status(), reqwest::StatusCode::OK);
+
+        server.abort();
+        slow_server.abort();
     }
 }
 
@@ -3860,36 +4047,61 @@ mod frontend_tests {
 
     #[test]
     fn upload_limiter_enforces_per_client_concurrency_and_rate_limits() {
-        let limiter = Arc::new(UploadLimiter::new(2, 3, Duration::from_secs(60)));
+        let limiter = Arc::new(ClientRateLimiter::new(2, 3, Duration::from_secs(60)));
         let t0 = Instant::now();
 
         let p1 = limiter.acquire("device:alpha", t0).unwrap();
         let p2 = limiter.acquire("device:alpha", t0 + Duration::from_secs(1)).unwrap();
-        // 3rd simultaneous upload from same client hits concurrency limit.
+        // 3rd simultaneous request from same client hits concurrency limit.
         assert_eq!(
             limiter.acquire("device:alpha", t0 + Duration::from_secs(2)).err(),
-            Some(UploadLimitError::TooManyConcurrent)
+            Some(RateLimitError::TooManyConcurrent)
         );
         // Another client is tracked independently.
         let other = limiter.acquire("device:beta", t0 + Duration::from_secs(2)).unwrap();
         drop(other);
 
-        // Dropping a permit frees the concurrency slot, allowing the 3rd upload in the window.
+        // Dropping a permit frees the concurrency slot, allowing the 3rd request in the window.
         drop(p1);
         let p3 = limiter.acquire("device:alpha", t0 + Duration::from_secs(3)).unwrap();
         drop(p2);
         drop(p3);
 
-        // 4th upload within 60s hits the rate limit with a non-zero retry-after.
+        // 4th request within 60s hits the rate limit with a non-zero retry-after.
         match limiter.acquire("device:alpha", t0 + Duration::from_secs(10)).err() {
-            Some(UploadLimitError::RateExceeded { retry_after_secs }) => {
+            Some(RateLimitError::RateExceeded { retry_after_secs }) => {
                 assert!(retry_after_secs >= 50 && retry_after_secs <= 60, "{retry_after_secs}");
             }
             other => panic!("expected RateExceeded, got {other:?}"),
         }
 
-        // Once the window elapses, uploads succeed again.
+        // Once the window elapses, requests succeed again.
         let p4 = limiter.acquire("device:alpha", t0 + Duration::from_secs(61)).unwrap();
         drop(p4);
+    }
+
+    #[test]
+    fn ai_triggering_command_classification_matches_protected_routes() {
+        for name in [
+            "send_turn",
+            "start_run",
+            "generate_session_title",
+            "create_job",
+            "run_job_now",
+        ] {
+            assert!(is_ai_triggering_command(name, &json!({})), "{name}");
+        }
+        assert!(is_ai_triggering_command("voice_live", &json!({ "action": "session" })));
+        assert!(is_ai_triggering_command("voice_live", &json!({ "action": " SESSION " })));
+        for non_ai_action in ["status", "configure", "stop", ""] {
+            assert!(
+                !is_ai_triggering_command("voice_live", &json!({ "action": non_ai_action })),
+                "voice_live {non_ai_action}"
+            );
+        }
+        assert!(!is_ai_triggering_command("voice_live", &json!({})));
+        for non_ai in ["get_app_bootstrap", "stop_run", "approve_run", "list_all_sessions"] {
+            assert!(!is_ai_triggering_command(non_ai, &json!({})), "{non_ai}");
+        }
     }
 }
