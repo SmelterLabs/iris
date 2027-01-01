@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.1] - 2027-01-01
+
 ### Changed
 
 - **Files follows the agent:** the open folders are read again when a turn ends, so a file the agent deleted or added no longer needs a refresh.
