@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Files follows the agent:** the open folders are read again when a turn ends, so a file the agent deleted or added no longer needs a refresh.
+- **Copied replies keep their formatting** when pasted into mail or a document. Plain text fields and editors still get the Markdown source.
+- **This session in Changes says what it leaves out:** files a command changed or deleted are counted under the list, with a link to **Repo**.
+- **The HTML preview says when a page needs other files:** it shows the page alone, without its own style sheets, pictures and linked pages. A link that leads to one of them ends on a short explanation instead of a white page.
+- **Background tasks without the bridge plugin** have a button to the settings page that installs it.
+- **"Needs attention" shows a warning only when something does.** Otherwise it reads **Nothing needs attention**.
+- **Linux:** Iris is listed under Development in the applications menu instead of Other.
+
+### Fixed
+
+- **Install bridge and Restart gateway** work when Iris was opened from a Linux menu or the macOS Dock, where the `hermes` command is not on the app's path. A restart that fails replaces "Restarting" with its reason.
+- **Alerts on Linux** can be shown; the permission was always refused.
+- **Pasting a file copied in a Linux file manager** attaches it instead of inserting its path.
+- **Compare workers** no longer shows a shortened answer as the whole one while it is still loading.
+- A paused scheduled job no longer names a next run.
+- Stopping a reply no longer leaves a lone **Dismiss** button in the chat.
+- The pairing page, the tray menu and messages call the feature **Phone & web**, as Settings does.
+
 ## [0.8.0] - 2027-01-01
 
 ### Added

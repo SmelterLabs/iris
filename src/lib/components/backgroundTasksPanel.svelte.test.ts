@@ -804,10 +804,13 @@ describe('hosts that cannot list background tasks', () => {
     const api = fakeApi({
       list: vi.fn(async () => listOf([], [source({ supported: false, reason: 'bridge_missing' })])),
     });
-    await render(api);
+    const openSettings = vi.fn();
+    await render(api, { openSettings });
     const notice = q('[data-tasks-unsupported]')!;
     expect(notice.textContent).toContain('Gateway plugin required');
-    expect(notice.textContent).toContain('iris-gateway-bridge');
+    expect(notice.textContent).toContain('bridge plugin');
+    q<HTMLButtonElement>('[data-tasks-fix]')!.click();
+    expect(openSettings).toHaveBeenCalledWith('gateways');
     expect(rows()).toHaveLength(0);
     expect(q('[data-tasks-empty]')).toBeNull();
   });

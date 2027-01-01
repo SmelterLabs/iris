@@ -11,6 +11,7 @@ import type {
 import type { HostView, WorkspaceSnapshot } from '../workspace';
 
 const ipc = vi.hoisted(() => ({
+  getDeployStatus: vi.fn(async () => ({ restartingGateway: false, lastError: null as string | null })),
   getHostHealth: vi.fn<(hostId: string) => Promise<HostHealthStatus>>(),
   getHostsHealth: vi.fn<() => Promise<HostHealthStatus[]>>(async () => []),
   getSessionLinks: vi.fn<() => Promise<SessionLinkStatus[]>>(async () => []),
@@ -905,6 +906,14 @@ describe('progressive per-host health polling', () => {
     expect(document.querySelector('[data-bridge-install-notice="h-local"]')?.textContent).toContain(
       'Installed iris-gateway-bridge (v0.16.0)',
     );
+
+    // A restart that fails afterwards replaces "Restarting" with its reason.
+    ipc.getDeployStatus.mockResolvedValueOnce({ restartingGateway: false, lastError: 'Gateway restart failed: no such service' });
+    await vi.waitFor(() => {
+      flushSync();
+      expect(document.querySelector('[data-bridge-install-error="h-local"]')?.textContent).toContain('no such service');
+    }, 4000);
+    expect(document.querySelector('[data-bridge-install-notice="h-local"]')).toBeNull();
 
     // Failures surface an actionable error alert.
     ipc.installLocalBridgePlugin.mockRejectedValueOnce(

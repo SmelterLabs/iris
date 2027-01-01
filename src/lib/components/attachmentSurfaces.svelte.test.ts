@@ -524,6 +524,24 @@ describe('the composer', () => {
     expect(qa('[data-attach-action]').map((i) => i.dataset.attachAction)).toEqual(['files', 'images', 'clipboard', 'screenshot', 'url']);
   });
 
+  it('attaches a file copied in a Linux file manager, which the webview shows as text', async () => {
+    rust.readClipboard.mockResolvedValue({ kind: 'files', attachments: [staged('a')], folders: [], errors: [], text: null });
+    const { state } = renderComposer();
+    await settle();
+    const paste = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, 'clipboardData', {
+      value: {
+        files: [],
+        items: [{ kind: 'string' }],
+        getData: (type: string) => (type === 'text/uri-list' ? 'file:///workspace/a.txt' : '/workspace/a.txt'),
+      },
+    });
+    q('textarea')!.dispatchEvent(paste);
+    await settle();
+    expect(paste.defaultPrevented).toBe(true);
+    expect(state.chips.map((c) => c.id)).toEqual(['a']);
+  });
+
   it('uploads files chosen in the system dialog as chips', async () => {
     rust.pickFiles.mockResolvedValue(['/workspace/demo-app/a.txt', '/workspace/demo-app/shot.png']);
     rust.stagePaths.mockResolvedValue({

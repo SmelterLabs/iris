@@ -166,6 +166,19 @@ async function type(text: string) {
   await settle();
 }
 
+it('reads the open folders again when the agent ends a turn', async () => {
+  const fake = backend();
+  const { props } = render(fake);
+  await settle();
+  const run = (status: string) => ({ runId: 'r1', status }) as unknown as RightRailContext['activeRun'];
+  props.context = { ...props.context, activeRun: run('running') };
+  await settle();
+  const before = fake.listed.length;
+  props.context = { ...props.context, activeRun: run('completed') };
+  await settle();
+  expect(fake.listed.length).toBeGreaterThan(before);
+});
+
 async function openMenu(name: string) {
   rightClick(row(name), { x: 40, y: 60 });
   await settle();

@@ -2193,25 +2193,35 @@ pub fn run() {
                 keep_running::watch_window_visibility(&main_window, !start_hidden);
                 // Voice calls on Linux: WebKitGTK captures no microphone until the setting is
                 // on, and refuses a permission request nobody answers. Both are done for this
-                // webview alone, and the request is granted to the Iris page for audio only.
+                // webview alone, and granted to the Iris page for audio and its own alerts only.
                 #[cfg(target_os = "linux")]
                 {
                     let dev_url = app.config().build.dev_url.clone();
                     main_window.with_webview(move |webview| {
                         use webkit2gtk::glib::prelude::Cast;
                         use webkit2gtk::{
-                            PermissionRequestExt, SettingsExt, UserMediaPermissionRequest,
-                            UserMediaPermissionRequestExt, WebViewExt,
+                            NotificationPermissionRequest, PermissionRequestExt, SecurityOrigin,
+                            SettingsExt, UserMediaPermissionRequest, UserMediaPermissionRequestExt,
+                            WebContextExt, WebViewExt,
                         };
                         let webview = webview.inner();
                         if let Some(settings) = WebViewExt::settings(&webview) {
                             settings.set_enable_media_stream(true);
                         }
-                        webview.connect_permission_request(move |webview, request| {
-                            let Some(media) = request.downcast_ref::<UserMediaPermissionRequest>()
-                            else {
-                                return false;
+                        // WebKitGTK keeps no answer between starts.
+                        if let Some(context) = WebViewExt::context(&webview) {
+                            let allow = |context: &webkit2gtk::WebContext| {
+                                let iris = SecurityOrigin::for_uri("tauri://localhost");
+                                context.initialize_notification_permissions(&[&iris], &[]);
                             };
+                            context.connect_initialize_notification_permissions(allow);
+                            allow(&context);
+                        }
+                        webview.connect_permission_request(move |webview, request| {
+                            let media = request.downcast_ref::<UserMediaPermissionRequest>();
+                            if media.is_none() && !request.is::<NotificationPermissionRequest>() {
+                                return false;
+                            }
                             let iris_page = webview
                                 .uri()
                                 .and_then(|uri| tauri::Url::parse(&uri).ok())
@@ -2222,8 +2232,10 @@ pub fn run() {
                                                 .as_ref()
                                                 .is_some_and(|dev| dev.origin() == url.origin()))
                                 });
-                            if iris_page && media.is_for_audio_device() && !media.is_for_video_device()
-                            {
+                            let wanted = media.is_none_or(|media| {
+                                media.is_for_audio_device() && !media.is_for_video_device()
+                            });
+                            if iris_page && wanted {
                                 request.allow();
                             } else {
                                 request.deny();

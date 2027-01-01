@@ -34,6 +34,7 @@
   import { fileEntryMenuItems } from '../contextMenus/files';
   import { provideRailTabActions } from '../contextMenus/rightRail';
   import { fileExplorerBackend, type FileExplorerBackend } from '../fileExplorerIpc';
+  import { isRunTerminal } from '../runs';
   import { railRequests } from '../railRequests.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
   import FileExplorerIcon from './FileExplorerIcon.svelte';
@@ -187,6 +188,17 @@
       }
       wasActive = on;
     });
+  });
+
+  /** The turn that runs in this session, if any. */
+  const runningTurn = $derived(
+    context.activeRun && !isRunTerminal(context.activeRun.status) ? context.activeRun.runId : null,
+  );
+  let lastTurn: string | null = null;
+  $effect(() => {
+    const ended = lastTurn !== null && runningTurn !== lastTurn;
+    lastTurn = runningTurn;
+    if (ended) untrack(() => active && !stale && void refresh());
   });
 
   function browse(path: string | null) {

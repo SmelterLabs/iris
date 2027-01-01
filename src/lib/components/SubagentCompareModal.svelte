@@ -608,6 +608,7 @@
         {@const tint = modelTint(worker.model, { provider: worker.provider })}
         {@const answer = answerOf(worker)}
         {@const active = isSubagentActive(worker.status)}
+        {@const partial = !active && nativeSupported && msgs.length === 0 && loadingIds[id] !== false}
         {@const name = columnName(worker, index)}
         {@const copied = copyResult?.id === id ? copyResult.ok : null}
         <div
@@ -654,9 +655,9 @@
                 false
                   ? 'iris-compare-copy-failed'
                   : ''}"
-                disabled={!answer}
+                disabled={!answer || partial}
                 aria-label="Copy the answer of {name}"
-                title={!answer
+                title={!answer || partial
                   ? 'Nothing to copy yet'
                   : copied === false
                     ? 'The clipboard is not available'
@@ -732,6 +733,9 @@
                 {/if}
                 {#if answer}
                   <ReplyMarkdown text={answer} {agentId} {onPreview} />
+                  {#if partial}
+                    <p class="mt-2 iris-dim" role="status" data-compare-partial>Loading the full answer…</p>
+                  {/if}
                 {:else if !active}
                   <p class="iris-dim" data-compare-empty>{placeholderOf(worker)}</p>
                 {/if}

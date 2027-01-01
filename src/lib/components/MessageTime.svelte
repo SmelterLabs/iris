@@ -2,7 +2,7 @@
   import { onDestroy } from 'svelte';
   import { viewport } from '../compactViewport.svelte';
   import { openMenuOf, selectionTouching } from '../contextMenu.svelte';
-  import { copyText as writeClipboardText } from '../contextMenus/clipboard';
+  import { copyMarkdown, copyText as writeClipboardText } from '../contextMenus/clipboard';
   import SidebarIcon from './SidebarIcon.svelte';
   import {
     formatFullMessageTime,
@@ -48,7 +48,8 @@
   async function handleCopy() {
     if (!canCopy || !copyText) return;
     try {
-      await writeClipboardText(copyText);
+      // A reply is Markdown; your own message is what you typed.
+      await (side === 'assistant' ? copyMarkdown : writeClipboardText)(copyText);
       copied = true;
       if (copiedTimer) clearTimeout(copiedTimer);
       copiedTimer = setTimeout(() => {

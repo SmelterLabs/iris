@@ -666,3 +666,15 @@ export function artifactDetails(item: ArtifactItem, preview: FilePreview | null)
   const size = item.text === null ? formatMediaSize(preview?.size) : null;
   return [item.format.label, size].filter(Boolean).join(' · ');
 }
+
+/**
+ * Whether an HTML page names files beside it (style sheets, scripts, pictures, other pages). The
+ * preview holds the page alone, so those are missing from it.
+ */
+export function usesOtherFiles(html: string): boolean {
+  const page = new DOMParser().parseFromString(html, 'text/html');
+  return [...page.querySelectorAll('link[href], script[src], img[src], a[href], source[src], iframe[src]')].some((el) => {
+    const target = (el.getAttribute('src') ?? el.getAttribute('href') ?? '').trim();
+    return target !== '' && !/^(#|[a-z][a-z0-9+.-]*:|\/\/)/i.test(target);
+  });
+}

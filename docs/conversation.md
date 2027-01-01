@@ -35,7 +35,7 @@ Session state is keyed by `<agentId>:<sessionId>` (`sessionKey` in `App.svelte`)
 2. With no chips, a built-in command (`parseBuiltinCommand`) runs locally and is never sent (see [Slash commands and skills](#slash-commands-and-skills)).
 3. While a turn is running, the text is a steer, not a message (see [Steering and stopping](#steering-and-stopping)).
 4. `sendBlocker(attachments)` refuses the send while an upload is unfinished or failed, with its reason in the composer.
-5. The send records `pendingSend` (drawn as a pending turn: the user bubble and a status line **Sending**, "waiting for the gateway to accept the turn") and `sendAnchor`, the highest stored message id at this moment (used to recognise the stored copy of this turn later). The draft and chips are cleared and the transcript is pinned to its end.
+5. The send records `pendingSend` (drawn as a pending turn: the user bubble and a status line **Sending**, "waiting for Hermes; the first message after it starts can take a minute") and `sendAnchor`, the highest stored message id at this moment (used to recognise the stored copy of this turn later). The draft and chips are cleared and the transcript is pinned to its end.
 6. On failure the text and chips come back (after any chips attached while the request was out) and the error shows above the composer, but only if the same session is still in view.
 
 **Existing session (`handleSendTurn` in `App.svelte`):**
@@ -507,7 +507,7 @@ Runs execute on the gateway through `/v1/runs` and keep going whatever Iris does
 
 - **A dropped stream** (`closed` or `error` before a terminal event) calls `recoverStreamDisconnect`: `GET /v1/runs/{id}` is applied with `applyPolledRunStatus` (status, output, usage, runtime, approval, error, `pending_steer`). A terminal status finalises the run; the last generating stretch is closed at the last event seen and the rate stays approximate. Otherwise the stream is reopened with `Last-Event-ID` set to `lastSeq`, after 0.5, 1, 2, 4 and 4 seconds for up to five attempts; frames already applied are dropped by sequence number.
 - **When the status request itself fails** (the gateway is restarting), it is retried after 1, 2, 3, 4 and 5 seconds, five times. Any frame that arrives resets the count.
-- **When the attempts run out** the run keeps its last state (the status line reads **Reconnecting** with the error when the stream ended in an error, otherwise its last **Working** text); nothing retries it again in the desktop app. **Dismiss** is offered only for finished runs, so the overlay stays until Iris restarts. A host refresh (`Ctrl+R`) reloads sessions but does not resume runs.
+- **When the attempts run out** the run keeps its last state (the status line reads **Reconnecting** with the error when the stream ended in an error, otherwise its last **Working** text); nothing retries it again in the desktop app. **Dismiss** is offered only for failed or interrupted runs, so the overlay stays until Iris restarts. A host refresh (`Ctrl+R`) reloads sessions but does not resume runs.
 - **The web event stream** (the browser build) can drop as a whole, or skip events for a page that is too slow. The page then [reads again what it missed](transport.md#catching-up-after-missed-events).
 - **History is the backstop.** A finished run always ends in a transcript reload (`finalizeCompletedRun`), and the stored turn replaces the live one.
 - **Interrupted runs** (`run.interrupted`, typically a gateway restart) show "Run interrupted by gateway restart." unless the gateway gives a reason.

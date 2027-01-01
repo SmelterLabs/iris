@@ -4,6 +4,7 @@
   import FolderChooser from '../../components/FolderChooser.svelte';
   import {
     cancelHostBridgeUpdate,
+    getDeployStatus,
     getHostHealth,
     getHostsHealth,
     getSessionLinks,
@@ -296,14 +297,6 @@
         clearInterval(activeUpdateTimer);
         activeUpdateTimer = null;
       }
-      if (localInstallPollTimer !== null) {
-        clearInterval(localInstallPollTimer);
-        localInstallPollTimer = null;
-      }
-      if (copiedInstallTimer !== null) {
-        clearTimeout(copiedInstallTimer);
-        copiedInstallTimer = null;
-      }
       return;
     }
     if (activeUpdateTimer === null) {
@@ -454,7 +447,22 @@
         return;
       }
       if (isOnScreen()) void probeHost(hostId, true);
+      void reportFailedRestart(hostId);
     }, 2_500);
+  }
+
+  /** Put the reason in place of "Restarting" when the restart after an install failed. */
+  async function reportFailedRestart(hostId: string) {
+    const status = await getDeployStatus().catch(() => null);
+    if (!alive || !status?.lastError || status.restartingGateway || !(hostId in hostInstallNotices)) return;
+    const { [hostId]: _restarting, ...rest } = hostInstallNotices;
+    hostInstallNotices = rest;
+    hostInstallErrors = {
+      ...hostInstallErrors,
+      [hostId]: `The bridge is installed, but the gateway did not restart: ${status.lastError}`,
+    };
+    if (localInstallPollTimer !== null) clearInterval(localInstallPollTimer);
+    localInstallPollTimer = null;
   }
 
   async function installLocalBridge(host: HostView) {

@@ -161,7 +161,7 @@ export function summarizeTasks(tasks: readonly BackgroundTask[]): string {
 /** Why a source cannot list tasks, as one sentence for the user. */
 export function describeUnsupportedSource(
   source: Pick<BackgroundTaskSource, 'reason' | 'message'>,
-): { title: string; body: string } {
+): { title: string; body: string; /** Settings → Gateways can fix it. */ fix?: boolean } {
   switch (source.reason) {
     case 'legacy_http_api':
       return {
@@ -171,7 +171,8 @@ export function describeUnsupportedSource(
     case 'bridge_missing':
       return {
         title: 'Gateway plugin required',
-        body: 'This gateway does not have a current iris-gateway-bridge plugin. Sync the plugin and restart the gateway to see background tasks.',
+        body: 'To show background tasks here, this gateway needs the free Iris bridge plugin. Installing it restarts the gateway.',
+        fix: true,
       };
     case 'process_registry_unavailable':
     case 'process_registry_failed':

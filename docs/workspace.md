@@ -519,7 +519,7 @@ What an agent's calls do to the Sandbox tab is unit-tested from run events on (`
 
 - **Rail:** the sidebar width limit ignores the rail; see [Rail frame](#rail-frame).
 - **Pins:** in a folder with more than 2000 entries, or one the host does not list, a missing file is only noticed when the pin is opened.
-- **Artifacts:** shelves and open comments are in memory only. Relative links in an HTML artifact do not resolve (`srcdoc`). Relative chat paths resolve only against the session's `cwd`.
+- **Artifacts:** shelves and open comments are in memory only. An HTML artifact is shown alone: relative links, style sheets and pictures do not resolve. A note above it says so (`usesOtherFiles`), and on the desktop a link that leads to one ends on a page that explains it. Relative chat paths resolve only against the session's `cwd`.
 - **Files:** the filter skips dependency and build folders and lists at most 200 matches. A folder lists at most 2000 entries.
 - **Changes:** read-only. The local git commands have no time limit. At most 2000 files are listed, and diffs are capped at 2 MB.
 - **Terminal:** local shells only, no SSH, and remote sessions start in the home folder. Shells are not restored after a restart. At most 16 shells.

@@ -1,7 +1,7 @@
 use crate::config::{HostConfig, IrisConfig};
 use crate::gateway::{GatewayClient, HostHealthStatus};
 use crate::restart_resume::{self, RestartResumeContext};
-use crate::session_link::SessionLinks;
+use crate::session_link::{hermes_candidates, SessionLinks};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1065,9 +1065,12 @@ impl DeployManager {
                     .map(|rt| rt.restart_interrupt_requested)
                     .unwrap_or(false);
                 let command_str = restart_command_line(custom_command.as_deref(), interrupt);
-                let launched =
-                    tokio::task::spawn_blocking(move || spawn_gateway_restart_command(&command_str))
-                        .await;
+                let hermes_home = local_host.hermes_home.clone();
+                let launched = tokio::task::spawn_blocking(move || {
+                    let path = path_with_hermes(hermes_home.as_deref());
+                    spawn_gateway_restart_command(&command_str, path)
+                })
+                .await;
                 let command = match launched {
                     Ok(Ok(command)) => command,
                     Ok(Err(err)) => break RestartOutcome::Failed(err),
@@ -2817,11 +2820,30 @@ fn create_restart_log(path: &Path) -> std::io::Result<fs::File> {
     options.open(path)
 }
 
+/// `PATH` with the folder of the installed `hermes` command at its end. An app opened from a
+/// Linux menu or the macOS Dock does not get the `PATH` of the user's shell, where the Hermes
+/// installer puts that command.
+fn path_with_hermes(hermes_home: Option<&str>) -> Option<std::ffi::OsString> {
+    let found = hermes_candidates(hermes_home)
+        .into_iter()
+        .find(|path| path.components().count() > 1 && path.is_file())?;
+    path_with_folder(std::env::var_os("PATH"), found.parent()?)
+}
+
+fn path_with_folder(path: Option<std::ffi::OsString>, folder: &Path) -> Option<std::ffi::OsString> {
+    let mut folders: Vec<PathBuf> = path.iter().flat_map(std::env::split_paths).collect();
+    folders.push(folder.to_path_buf());
+    std::env::join_paths(folders).ok()
+}
+
 /// Launch the gateway restart command and return at once. A helper thread waits for the
 /// command for as long as it takes and records how it ended; nothing ever kills it, because
 /// killing the shell wrapper would not stop the restart already under way and would only
 /// make Iris report a failure for a restart that then succeeds.
-fn spawn_gateway_restart_command(command_str: &str) -> Result<SharedCommandState, String> {
+fn spawn_gateway_restart_command(
+    command_str: &str,
+    path: Option<std::ffi::OsString>,
+) -> Result<SharedCommandState, String> {
     // stdout/stderr go to a temp file, never to pipes: on Windows the restart command spawns
     // a long-lived gateway process that inherits the handles, and a pipe would never reach
     // EOF. The name is unique per launch because that inherited handle can keep an earlier
@@ -2843,6 +2865,7 @@ fn spawn_gateway_restart_command(command_str: &str) -> Result<SharedCommandState
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(log_file_err))
             .creation_flags(CREATE_NO_WINDOW);
+        cmd.envs(path.map(|path| ("PATH", path)));
         cmd.spawn()
     };
 
@@ -2853,6 +2876,7 @@ fn spawn_gateway_restart_command(command_str: &str) -> Result<SharedCommandState
             .stdin(Stdio::null())
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(log_file_err));
+        cmd.envs(path.map(|path| ("PATH", path)));
         cmd.spawn()
     };
 
@@ -3734,12 +3758,35 @@ mod tests {
     }
 
     #[test]
+    fn the_restart_command_finds_hermes_outside_the_apps_own_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let (name, script) = if cfg!(windows) {
+            ("hermes-test.cmd", "@echo found-it&& exit /b 3\r\n")
+        } else {
+            ("hermes-test", "#!/bin/sh\necho found-it; exit 3\n")
+        };
+        let file = dir.path().join(name);
+        fs::write(&file, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = path_with_folder(std::env::var_os("PATH"), dir.path());
+        let ran = spawn_gateway_restart_command("hermes-test", path).expect("spawn");
+        let CommandState::Failed(message) = wait_for_command(&ran) else {
+            panic!("the command did not report its exit status");
+        };
+        assert!(message.contains("found-it"), "{message}");
+    }
+
+    #[test]
     fn restart_command_reports_exit_status_and_output_tail() {
-        let ok = spawn_gateway_restart_command("echo restarted").expect("spawn");
+        let ok = spawn_gateway_restart_command("echo restarted", None).expect("spawn");
         assert_eq!(wait_for_command(&ok), CommandState::Succeeded);
 
         let failed =
-            spawn_gateway_restart_command("echo gateway-boom && exit 3").expect("spawn");
+            spawn_gateway_restart_command("echo gateway-boom && exit 3", None).expect("spawn");
         let CommandState::Failed(message) = wait_for_command(&failed) else {
             panic!("expected a failed command");
         };
@@ -3750,7 +3797,7 @@ mod tests {
         let refusal = "Refusing to restart the gateway: 2 live session(s) would be interrupted.";
         let refusal = if cfg!(windows) { refusal.to_string() } else { format!("'{refusal}'") };
         let refused =
-            spawn_gateway_restart_command(&format!("echo {refusal} && exit 1")).expect("spawn");
+            spawn_gateway_restart_command(&format!("echo {refusal} && exit 1"), None).expect("spawn");
         assert_eq!(
             wait_for_command(&refused),
             CommandState::Refused { live_sessions: 2 }

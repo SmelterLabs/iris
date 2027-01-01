@@ -3304,7 +3304,7 @@
     if (activeRun) return describeLiveStatus(activeRun);
     return {
       label: 'Sending',
-      detail: 'waiting for the gateway to accept the turn',
+      detail: 'waiting for Hermes; the first message after it starts can take a minute',
       needsInput: false,
     };
   });
@@ -3453,7 +3453,11 @@
   function handlePaste(e: ClipboardEvent) {
     const data = e.clipboardData;
     if (!data) return;
-    const hasFiles = data.files.length > 0 || Array.from(data.items).some((item) => item.kind === 'file');
+    const hasFiles =
+      data.files.length > 0 ||
+      Array.from(data.items).some((item) => item.kind === 'file') ||
+      // A Linux file manager copies addresses; the webview shows them as text only.
+      (!inBrowser && /^file:\/\//m.test(data.getData('text/uri-list')));
     if (hasFiles) {
       e.preventDefault();
       composerError = null;
@@ -4591,7 +4595,7 @@
                   </button>
                 </div>
               {/if}
-              {#if isRunTerminal(activeRun.status) && (activeRun.status !== 'completed' || activeRun.pendingSteer)}
+              {#if isRunTerminal(activeRun.status) && (activeRun.status === 'failed' || activeRun.status === 'interrupted' || activeRun.pendingSteer)}
                 <div class="flex justify-end">
                   <button
                     type="button"

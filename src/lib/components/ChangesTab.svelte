@@ -127,7 +127,7 @@
   });
 
   const sessionTotals = $derived(sessionChangeTotals(sessionRows));
-  const repoHint = $derived(repoUncommittedHint(changes));
+  const repoHint = $derived(repoUncommittedHint(changes, sessionRows));
 
   const repoNotice = $derived(
     session ? (changes ? describeChanges(changes) : null) : NO_SESSION_NOTICE,
@@ -451,6 +451,23 @@
   });
 </script>
 
+{#snippet repoNote()}
+  {#if repoHint}
+    <p class="mt-0.5 max-w-[21rem] text-[11px] leading-relaxed iris-dim" data-changes-repo-hint>
+      {repoHint}{sessionRows.length > 0 ? ', such as files a command changed or deleted' : ''} —
+      <button
+        type="button"
+        class="iris-artifact-link"
+        data-changes-switch-repo
+        onclick={() => setScope('repo')}
+      >
+        switch to Repo
+      </button>
+      to view
+    </p>
+  {/if}
+{/snippet}
+
 <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-changes-tab data-changes-active-scope={scope}>
   <!-- Changed files -->
   <section class="flex min-h-0 flex-1 flex-col" aria-label="Changed files">
@@ -638,6 +655,9 @@
               Only files from the most recent {maxScannedMessagesLabel} messages are included.
             </li>
           {/if}
+          {#if repoHint}
+            <li class="px-2.5 py-2">{@render repoNote()}</li>
+          {/if}
         </ul>
       {:else if !sessionHistoryKnown && (loading || backfillLoading)}
         <p class="p-6 text-center text-xs iris-dim" role="status" data-changes-state="loading">
@@ -658,20 +678,7 @@
               Checked the most recent {maxScannedMessagesLabel} messages.
             </p>
           {/if}
-          {#if repoHint}
-            <p class="mt-0.5 max-w-[21rem] text-[11px] leading-relaxed iris-dim" data-changes-repo-hint>
-              {repoHint} —
-              <button
-                type="button"
-                class="iris-artifact-link"
-                data-changes-switch-repo
-                onclick={() => setScope('repo')}
-              >
-                switch to Repo
-              </button>
-              to view
-            </p>
-          {/if}
+          {@render repoNote()}
         </div>
       {/if}
     {:else if repoNotice}

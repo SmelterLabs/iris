@@ -266,6 +266,8 @@ describe('This session scope (default)', () => {
     expect(document.querySelector('[data-changes-count]')?.textContent?.trim()).toBe('2 changed files');
     expect(document.querySelector('[data-changes-totals]')?.textContent).toContain('+19');
     expect(document.querySelector('[data-changes-totals]')?.textContent).toContain('−3');
+    // What a command changed is in none of the edits; the list says that there is more.
+    expect(document.querySelector('[data-changes-repo-hint]')?.textContent).toContain('2 more uncommitted files in repo');
   });
 
   it('shows empty state with clickable Repo shortcut when session made no edits but repo is dirty', async () => {

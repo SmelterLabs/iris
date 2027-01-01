@@ -396,6 +396,11 @@
       <div class="iris-card-subtle space-y-1 rounded-lg p-2 text-xs" data-tasks-unsupported>
         <div class="font-normal iris-ink">{fallback.title}</div>
         <p class="leading-relaxed iris-muted">{fallback.body}</p>
+        {#if fallback.fix && context.openSettings}
+          <button type="button" class="iris-control px-2.5 py-1 text-scaled-[11px]" data-tasks-fix onclick={() => context.openSettings?.('gateways')}>
+            Open Gateways settings
+          </button>
+        {/if}
       </div>
     {:else if !list}
       {#if !loadError}
