@@ -290,7 +290,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/conversation.md#activity-stream)
 
-- **Tool lines** — one line per tool call with state, summary and duration; click for arguments and result.
+- **Tool lines** — one line per tool call with state, summary and duration; clicking opens a readable view of what that step did (diffs via `DiffView` for file edits and capped new-file previews for `write_file`, **Open file** and conditional **See in Changes**, plain command/read/search output, tidy key-value fallback for unknown tools, clear not-made callouts for failed/refused edits, and a **Show raw data** toggle), shared with sub-agent streams.
 - **Capped activity window** — long activity scrolls in a ten-row window that follows the newest line.
 - **Live reasoning block** — the reasoning step being written streams into a wrapped, scrolling block that follows its end; finished steps are one line that opens the same block on a click.
 - **Folded summaries** — finished turns fold into Worked, Stopped or Failed summaries, with the user's choice remembered.

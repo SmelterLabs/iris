@@ -1,16 +1,13 @@
 <script lang="ts">
-  import {
-    formatDuration,
-    formatToolArgs,
-    formatToolResult,
-    type ActivityItem,
-  } from '../transcript';
+  import { formatDuration, type ActivityItem } from '../transcript';
   import ActivityReasoning from './ActivityReasoning.svelte';
+  import ToolStepDetail from './ToolStepDetail.svelte';
 
   /**
    * One event of the activity stream as a single gray line. A tool call and its result
-   * are the same line; clicking it shows the arguments and the result in a plain
-   * monospace block underneath. Details are formatted only while they are shown.
+   * are the same line; clicking it opens `ToolStepDetail` underneath with a readable diff,
+   * command/read/search output, or key-value view, plus a "Show raw data" toggle. Details
+   * are computed only while expanded.
    *
    * A reasoning step is one line with the start of its text; opened, the whole text is
    * shown in a contained block that scrolls by itself (`ActivityReasoning.svelte`). The
@@ -22,9 +19,23 @@
     /** The item is the reasoning step that is still arriving. */
     active?: boolean;
     onToggle: () => void;
+    /** Opens a file referenced by an expanded tool step in the Artifacts viewer. */
+    onOpenFile?: ((path: string) => void) | null;
+    /** Opens the Changes tab on this chat's changes (revealing `path`). */
+    onSeeInChanges?: ((path: string) => void) | null;
+    /** True when `path` is listed in this chat's changes. */
+    isFileInChanges?: ((path: string) => boolean) | null;
   }
 
-  let { item, expanded, active = false, onToggle }: Props = $props();
+  let {
+    item,
+    expanded,
+    active = false,
+    onToggle,
+    onOpenFile = null,
+    onSeeInChanges = null,
+    isFileInChanges = null,
+  }: Props = $props();
 
   /** Characters of reasoning shown on its one line; the rest is a click away. */
   const REASONING_LINE = 220;
@@ -48,11 +59,6 @@
         ? active || oneLine(item.text).length > 80 || item.text.includes('\n')
         : item.detail !== null,
   );
-
-  const toolResult = $derived(
-    expanded && item.kind === 'tool' ? formatToolResult(item.result) : null,
-  );
-  const toolArgs = $derived(expanded && item.kind === 'tool' ? formatToolArgs(item.args) : '');
 
   const stateLabel = $derived(
     item.kind !== 'tool'
@@ -125,20 +131,16 @@
   {#if expanded && expandable}
     {#if item.kind === 'tool'}
       <div class="iris-activity-detail">
-        {#if toolArgs}
-          <div class="iris-activity-detail-label">Arguments</div>
-          <pre class="iris-activity-pre">{toolArgs}</pre>
-        {/if}
-        {#if toolResult && toolResult.body}
-          <div class="iris-activity-detail-label">
-            Result{#if toolResult.meta}<span class="iris-activity-detail-meta">&nbsp;· {toolResult.meta}</span>{/if}
-          </div>
-          <pre class="iris-activity-pre">{toolResult.body}</pre>
-        {:else if item.state === 'running'}
-          <div class="iris-activity-detail-label">Still running</div>
-        {:else if item.state === 'unknown'}
-          <div class="iris-activity-detail-label">No result was recorded for this call.</div>
-        {/if}
+        <ToolStepDetail
+          name={item.name}
+          args={item.args}
+          result={item.result}
+          state={item.state}
+          summary={item.summary}
+          {onOpenFile}
+          {onSeeInChanges}
+          {isFileInChanges}
+        />
       </div>
     {:else if item.kind === 'reasoning'}
       <ActivityReasoning text={item.text} live={active} />

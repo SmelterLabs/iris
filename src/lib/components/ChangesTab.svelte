@@ -39,7 +39,9 @@
   import { railRequests } from '../railRequests.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
   import {
+    pathMatchKey,
     repoUncommittedHint,
+    resolvePathAgainst,
     sessionChangeTotals,
     sessionCountLabel,
     sessionFileBadge,
@@ -78,6 +80,8 @@
   const sessionKey = $derived(artifactSessionKey(session));
 
   let scope = $state<ChangesScope>(rememberedScope);
+  /** Optional file path to scroll to and focus once the session list holds it. */
+  let pendingRevealPath = $state<string | null>(null);
   /** The path whose diff is being read. */
   let opening = $state<string | null>(null);
   let diffProblem = $state<{ path: string; message: string } | null>(null);
@@ -93,6 +97,7 @@
       diffToken += 1;
       opening = null;
       diffProblem = null;
+      pendingRevealPath = null;
       scrollTop = 0;
       if (listEl) listEl.scrollTop = 0;
     },
@@ -118,11 +123,51 @@
     if (listEl) listEl.scrollTop = 0;
   }
 
-  // "View all" in the Environment tab means the session's files, whatever was shown here last.
+  // "View all" in the Environment tab and "See in Changes" on a tool step both open the
+  // session's own files, optionally focusing the requested file row.
   $effect(() => {
     if (!active || !railRequests.sessionChanges) return;
     untrack(() => {
-      if (railRequests.takeSessionChanges()) setScope('session');
+      if (railRequests.takeSessionChanges()) {
+        const targetFile = railRequests.takeSessionChangesFile();
+        setScope('session');
+        pendingRevealPath = targetFile;
+      }
+    });
+  });
+
+  $effect(() => {
+    const target = pendingRevealPath;
+    if (!active || scope !== 'session' || !target || !listEl || sessionRows.length === 0) return;
+    const baseDir = session?.cwd?.trim() || changes?.root || null;
+    const targetKey = pathMatchKey(resolvePathAgainst(target, baseDir), false);
+    const matchIndex = sessionRows.findIndex((row) => {
+      const rowKey = pathMatchKey(resolvePathAgainst(row.path, changes?.root || baseDir), false);
+      const openKey = pathMatchKey(resolvePathAgainst(row.openPath, row.openBase ?? baseDir), false);
+      return rowKey === targetKey || openKey === targetKey;
+    });
+    if (matchIndex < 0) return;
+    untrack(() => {
+      pendingRevealPath = null;
+      const el = listEl;
+      if (!el) return;
+      const reveal = async () => {
+        if (sessionWindow.virtualized) {
+          const vh = viewportHeight > 0 ? viewportHeight : el.clientHeight || CHANGES_DEFAULT_VIEWPORT_HEIGHT;
+          const targetTop =
+            scrollTopForChangeRow(matchIndex, sessionRows.length, el.scrollTop, vh, rowHeight, listPaddingTop) ??
+            Math.max(0, Math.round(listPaddingTop + matchIndex * rowHeight));
+          el.scrollTop = targetTop;
+          scrollTop = targetTop;
+          await tick();
+        }
+        const btn = el.querySelector<HTMLButtonElement>(`[data-change-index="${matchIndex}"]`);
+        if (btn) {
+          btn.focus({ preventScroll: sessionWindow.virtualized });
+          if (!sessionWindow.virtualized) btn.scrollIntoView?.({ block: 'nearest' });
+        }
+      };
+      void reveal();
     });
   });
 

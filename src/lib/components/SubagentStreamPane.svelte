@@ -35,11 +35,12 @@
     subagentStatusLabel,
     subagentTaskTitle,
   } from '../subagentView';
-  import { formatDuration, formatToolArgs, formatToolResult } from '../transcript';
+  import { formatDuration } from '../transcript';
   import type { PersistedMessage } from '../types';
   import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
   import ModelLogo from './ModelLogo.svelte';
   import ReplyMarkdown from './ReplyMarkdown.svelte';
+  import ToolStepDetail from './ToolStepDetail.svelte';
 
   /**
    * Worker detail occupies the upper section of the Agents tab.
@@ -68,6 +69,12 @@
     onRefresh?: () => void;
     /** Open a picture of the returned output in the host's preview. */
     onPreview?: (subject: PreviewSubject) => void;
+    /** Opens a file referenced by an expanded tool step in the Artifacts viewer. */
+    onOpenFile?: ((path: string) => void) | null;
+    /** Opens the Changes tab on this chat's changes (revealing `path`). */
+    onSeeInChanges?: ((path: string) => void) | null;
+    /** True when `path` is listed in this chat's changes. */
+    isFileInChanges?: ((path: string) => boolean) | null;
     /** Injectable backend client for tests. */
     api?: SubagentApi;
   }
@@ -87,6 +94,9 @@
     sessionId,
     onRefresh,
     onPreview = () => {},
+    onOpenFile = null,
+    onSeeInChanges = null,
+    isFileInChanges = null,
     api = defaultApi,
   }: Props = $props();
 
@@ -681,31 +691,29 @@
                 </span>
               </button>
               {#if isOpen}
-                {@const args = formatToolArgs(step.args)}
-                {@const result = formatToolResult(step.result)}
+                {@const emptyHint =
+                  step.state === 'running'
+                    ? 'The output appears when this step finishes.'
+                    : transcriptMissing || !supported
+                      ? 'The gateway kept no output for this step.'
+                      : loading && !messages
+                        ? 'Reading the output…'
+                        : liveWorker && step.state === 'done'
+                          ? 'The output appears with the next read of the transcript.'
+                          : 'No output was recorded for this step.'}
                 <div id={bodyId} class="iris-stream-step-out text-scaled-[11px]" data-stream-step-detail>
-                  {#if args}
-                    <div class="iris-stream-step-label text-scaled-[9.5px]">Arguments</div>
-                    <pre>{args}</pre>
-                  {:else if step.summary}
-                    <pre>{step.summary}</pre>
-                  {/if}
-                  {#if result.body}
-                    <div class="iris-stream-step-label text-scaled-[9.5px]">
-                      Output{result.meta ? ` · ${result.meta}` : ''}
-                    </div>
-                    <pre>{result.body}</pre>
-                  {:else if step.state === 'running'}
-                    <div class="iris-stream-step-hint">The output appears when this step finishes.</div>
-                  {:else if transcriptMissing || !supported}
-                    <div class="iris-stream-step-hint">The gateway kept no output for this step.</div>
-                  {:else if loading && !messages}
-                    <div class="iris-stream-step-hint">Reading the output…</div>
-                  {:else if liveWorker && step.state === 'done'}
-                    <div class="iris-stream-step-hint">The output appears with the next read of the transcript.</div>
-                  {:else}
-                    <div class="iris-stream-step-hint">No output was recorded for this step.</div>
-                  {/if}
+                  <ToolStepDetail
+                    name={step.name}
+                    args={step.args}
+                    result={step.result}
+                    state={step.state}
+                    summary={step.summary}
+                    {emptyHint}
+                    compact
+                    {onOpenFile}
+                    {onSeeInChanges}
+                    {isFileInChanges}
+                  />
                 </div>
               {/if}
             </div>

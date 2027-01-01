@@ -7015,6 +7015,11 @@
           lastUsage={lastUsageBySession[selKey] ?? null}
           railOpen={shownRightRail.open}
           onToggleRail={toggleRightRail}
+          sessionHistoryFiles={sessionHistoryFiles?.sessionKey === selKey ? sessionHistoryFiles : null}
+          onOpenSessionChanges={(path) => {
+            railRequests.showSessionChanges(path);
+            openRailTabSmart('changes');
+          }}
           onOpenJobInCrons={openJobInCrons}
           {savedRequests}
           onSavedRequestsChange={handleSavedRequestsChange}
