@@ -8,7 +8,7 @@ import { secondTick } from '../secondTick.svelte';
 import { subagentInspection } from '../subagentInspection.svelte';
 import type { SessionSubagentRoster, SubagentState } from '../subagents';
 import { groupSubagentBatches, type AnchoredSubagentBatches } from '../subagentView';
-import AgentWorkingPane from './AgentWorkingPane.svelte';
+import ChatWorkPane from './ChatWorkPane.svelte';
 import paneSource from './WorkingPane.svelte?raw';
 import rowSource from './SubagentRow.svelte?raw';
 import taskSource from './BackgroundTaskRow.svelte?raw';
@@ -98,7 +98,7 @@ function render(items: SubagentState[] | null, extra: Partial<PaneProps> = {}) {
   });
   const target = document.createElement('div');
   document.body.appendChild(target);
-  mounted.push(mount(AgentWorkingPane, { target, props }));
+  mounted.push(mount(ChatWorkPane, { target, props }));
   flushSync();
   return {
     props,
@@ -147,7 +147,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('AgentWorkingPane', () => {
+describe('ChatWorkPane', () => {
   it('renders nothing at all while the chat has no sub-agents', () => {
     const view = render(null);
     expect(document.body.textContent).toBe('');

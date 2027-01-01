@@ -29,6 +29,7 @@
   import type { BackgroundTaskList, ProjectPin } from '../types';
   import ContextUsageDetail from './ContextUsageDetail.svelte';
   import RightRailIcon from './RightRailIcon.svelte';
+  import SandboxInvite from './SandboxInvite.svelte';
 
   interface Props extends RightRailTabProps {
     /** Optional overrides for tests. */
@@ -295,7 +296,7 @@
                 </button>
               {/if}
             </div>
-            {#each ENVIRONMENT_SECTIONS as section (section.id)}
+            {#each ENVIRONMENT_SECTIONS.filter((s) => s.id !== 'sandbox' || context.offerSandbox) as section (section.id)}
               {@const checked = isSectionVisible(section.id)}
               <label
                 class="iris-wash-hover flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-[11.5px] iris-text"
@@ -381,6 +382,10 @@
               </div>
             {/if}
           </section>
+        {/if}
+
+        {#if context.offerSandbox && isSectionVisible('sandbox')}
+          <SandboxInvite onSetup={() => context.openRailTab?.('browser')} />
         {/if}
 
         {#if projectPins && isSectionVisible('pinned')}

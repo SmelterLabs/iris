@@ -2,13 +2,17 @@
   import { tick, untrack, type Snippet } from 'svelte';
 
   interface Props {
-    tasks?: boolean;
+    /** What the buttons call the pane. */
+    name: string;
+    /** What the tucked handle and the region say about its content. */
+    label: string;
+    /** The narrower pane of a list of single lines. */
+    narrow?: boolean;
     tucked: boolean;
     /** False when another place shows the count: the tucked pane leaves nothing at the edge. */
     handle?: boolean;
     listOpen: boolean;
-    working: boolean;
-    activeCount?: number;
+    activeCount: number;
     heading?: string;
     summary: string;
     toggleTuck: () => void;
@@ -19,11 +23,12 @@
   }
 
   let {
-    tasks = false,
+    name,
+    label,
+    narrow = false,
     tucked,
     handle = true,
     listOpen,
-    working,
     activeCount,
     heading,
     summary,
@@ -33,20 +38,11 @@
     action,
     children,
   }: Props = $props();
-  const name = $derived(tasks ? 'background tasks pane' : 'agent pane');
-  const effectiveActiveCount = $derived(activeCount ?? (working ? 1 : 0));
-  const isWorking = $derived(effectiveActiveCount > 0 || (activeCount === undefined && working));
+  const isWorking = $derived(activeCount > 0);
   const fullSummary = $derived(heading ? (summary ? `${heading} · ${summary}` : heading) : summary);
-  const handleLabel = $derived(
-    tasks
-      ? summary
-        ? `Background tasks: ${summary}`
-        : 'Background tasks'
-      : `Agent pane: ${summary}`,
-  );
 
   /** Where a height set by hand is kept, with the other small preferences of the webview. */
-  const HEIGHT_KEY = untrack(() => tasks ? 'iris.taskPaneHeight' : 'iris.agentPaneHeight');
+  const HEIGHT_KEY = 'iris.agentPaneHeight';
   /** The least height the handle sets: the header and about two rows. */
   const MIN_HEIGHT = 120;
   /** One press of an arrow key on the handle. */
@@ -109,10 +105,7 @@
    * stage, so resizing starts from what is on screen and not from the stored figure.
    */
   function measure(): number {
-    const stack = layerEl?.parentElement;
-    const stage = stack && stack.classList.contains('iris-working-stack') && stack.childElementCount === 2 && handle
-      ? stack.clientHeight / 2 - 12
-      : layerEl?.clientHeight ?? 0;
+    const stage = layerEl?.clientHeight ?? 0;
     ceiling = stage > 0 ? Math.max(MIN_HEIGHT, stage - STAGE_MARGIN) : null;
     return clampHeight(userHeight ?? glowEl?.getBoundingClientRect().height ?? MIN_HEIGHT);
   }
@@ -169,7 +162,7 @@
 <div
   class="iris-agent-pane-layer"
   class:iris-agent-pane-from-top={!handle}
-  data-agent-pane-layer={tasks ? undefined : true} data-task-pane-layer={tasks ? true : undefined}
+  data-agent-pane-layer
   bind:this={layerEl}
 >
   {#if tucked && handle}
@@ -178,12 +171,11 @@
       class="iris-agent-pane-handle iris-float iris-focus-ring"
       class:iris-agent-pane-handle-working={isWorking}
       class:iris-agent-pane-handle-idle={!isWorking}
-      aria-label={handleLabel}
+      aria-label={label}
       aria-expanded="false"
       aria-controls={paneId}
       title="Show the {name}"
-      data-agent-pane-handle={tasks ? undefined : true}
-      data-task-pane-handle={tasks ? true : undefined}
+      data-agent-pane-handle
       bind:this={handleBtn}
       onclick={handleUntuck}
     >
@@ -194,8 +186,7 @@
           width="10"
           height="10"
           aria-hidden="true"
-          data-agent-pane-spinner={tasks ? undefined : true}
-          data-task-pane-spinner={tasks ? true : undefined}
+          data-agent-pane-spinner
           data-step-motion
         >
           <circle class="iris-working-spinner-track" cx="6" cy="6" r="4.25" fill="none" stroke-width="1.5" />
@@ -212,9 +203,8 @@
         </svg>
         <span
           class="iris-agent-pane-handle-count"
-          data-agent-pane-count={tasks ? undefined : true}
-          data-task-pane-count={tasks ? true : undefined}
-        >{effectiveActiveCount}</span>
+          data-agent-pane-count
+        >{activeCount}</span>
       {:else}
         <svg
           class="iris-agent-pane-handle-chevron"
@@ -231,34 +221,33 @@
 
   <div
     class="iris-agent-pane"
-    class:iris-task-pane={tasks}
+    class:iris-agent-pane-narrow={narrow}
     class:iris-agent-pane-tucked={tucked}
     class:iris-agent-pane-collapsed={!listOpen}
-    data-agent-pane={tasks ? undefined : true} data-task-pane={tasks ? true : undefined}
+    data-agent-pane
     data-tucked={tucked ? 'true' : 'false'}
   >
     <div
       class="iris-agent-pane-glow"
       class:iris-agent-pane-sized={listOpen && userHeight !== null}
       style={listOpen && userHeight !== null ? `--agent-pane-height:${userHeight}px` : undefined}
-      data-agent-pane-glow={tasks ? undefined : true} data-task-pane-glow={tasks ? true : undefined}
+      data-agent-pane-glow
       bind:this={glowEl}
     >
       <div
         id={paneId}
         class="iris-agent-pane-island iris-float"
         role="region"
-        aria-label={tasks ? 'Background tasks' : 'Sub-agents'}
+        aria-label={label}
         inert={tucked}
-        data-agent-pane-island={tasks ? undefined : true} data-task-pane-island={tasks ? true : undefined}
+        data-agent-pane-island
       >
         <div class="iris-agent-pane-head">
           {@render icon?.()}
           <span
             class="iris-agent-pane-title text-scaled-[11.5px]"
             title={fullSummary}
-            data-agent-pane-summary={tasks ? undefined : true}
-            data-task-pane-summary={tasks ? true : undefined}
+            data-agent-pane-summary
           >
             {#if heading}
               <span class="iris-agent-pane-heading">{heading}</span>{#if summary}<span class="iris-agent-pane-count">{' '}· {summary}</span>{/if}
@@ -270,11 +259,11 @@
           <button
             type="button"
             class="iris-agent-pane-chevron iris-focus-ring"
-            aria-label={tasks ? 'Background task list' : 'Sub-agent list'}
+            aria-label="List of the {name}"
             aria-expanded={listOpen}
             aria-controls={listId}
             title={`${fullSummary}\n${listOpen ? 'Collapse the list' : 'Expand the list'}`}
-            data-agent-pane-collapse={tasks ? undefined : true} data-task-pane-collapse={tasks ? true : undefined}
+            data-agent-pane-collapse
             onclick={toggleList}
           >
             <svg viewBox="0 0 12 8" width="9" height="6" aria-hidden="true">
@@ -288,8 +277,7 @@
             aria-expanded={!tucked}
             aria-controls={paneId}
             title="Tuck the {name} away"
-            data-agent-pane-tuck={tasks ? undefined : true}
-            data-task-pane-tuck={tasks ? true : undefined}
+            data-agent-pane-tuck
             bind:this={tuckBtn}
             onclick={handleTuck}
           >
@@ -299,7 +287,7 @@
           </button>
         </div>
         {#if listOpen}
-          <div id={listId} class="iris-agent-pane-list" data-agent-pane-list={tasks ? undefined : true} data-task-pane-list={tasks ? true : undefined}>
+          <div id={listId} class="iris-agent-pane-list" data-agent-pane-list>
             {@render children()}
           </div>
           <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -315,7 +303,7 @@
             aria-valuetext={userHeight === null ? 'Fits its rows' : `${userHeight} pixels tall`}
             tabindex="0"
             title="Drag to resize. Double-click to fit the rows."
-            data-agent-pane-resize={tasks ? undefined : true} data-task-pane-resize={tasks ? true : undefined}
+            data-agent-pane-resize
             onpointerdown={startResize}
             onpointermove={moveResize}
             onpointerup={endResize}
@@ -490,7 +478,7 @@
         var(--working-pane-shadow);
       transition: opacity 220ms ease;
     }
-    .iris-task-pane .iris-agent-pane-island {
+    .iris-agent-pane-narrow .iris-agent-pane-island {
       width: 242px;
     }
     .iris-agent-pane-collapsed .iris-agent-pane-island {
@@ -772,45 +760,6 @@
       }
       .iris-working-spinner-arc {
         animation: none;
-      }
-    }
-
-    /* Only form a stack when both layers exist. Each clips its own slide at the
-       chat edge. Vertical sizing still refers to the stage, via the stack. */
-    .iris-working-stack {
-      display: contents;
-    }
-    .iris-working-stack:has([data-agent-pane-layer] + [data-task-pane-layer]:not(.iris-agent-pane-from-top)) {
-      position: absolute;
-      inset: 0;
-      container-type: size;
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-      pointer-events: none;
-      z-index: 30;
-
-      .iris-agent-pane-layer {
-        position: relative;
-        inset: auto;
-        flex: none;
-        min-height: 32px;
-        container-type: inline-size;
-        padding-block: 3px;
-      }
-      .iris-agent-pane {
-        position: relative;
-        top: auto;
-        margin-left: auto;
-        width: fit-content;
-        translate: 0 50%;
-      }
-      .iris-agent-pane-tucked {
-        height: 26px;
-        overflow: hidden;
-      }
-      .iris-agent-pane-glow {
-        max-height: calc(50cqh - 20px);
       }
     }
   }

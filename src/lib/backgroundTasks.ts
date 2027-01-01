@@ -158,12 +158,6 @@ export function summarizeTasks(tasks: readonly BackgroundTask[]): string {
   return parts.join(' · ');
 }
 
-/** Full header summary for the floating background tasks pane. */
-export function taskPaneSummary(tasks: readonly BackgroundTask[]): string {
-  const detail = summarizeTasks(tasks);
-  return detail ? `Background tasks · ${detail}` : 'Background tasks';
-}
-
 /** Why a source cannot list tasks, as one sentence for the user. */
 export function describeUnsupportedSource(
   source: Pick<BackgroundTaskSource, 'reason' | 'message'>,

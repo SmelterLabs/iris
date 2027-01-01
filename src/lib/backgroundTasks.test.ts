@@ -10,7 +10,6 @@ import {
   TASK_OUTPUT_KEEP_CHARS,
   taskElapsedSecs,
   taskKey,
-  taskPaneSummary,
   withOutputGap,
 } from './backgroundTasks';
 import type { BackgroundTask, BackgroundTaskControlResult, BackgroundTaskList } from './types';
@@ -144,13 +143,13 @@ describe('taskKey', () => {
   });
 });
 
-describe('taskPaneSummary', () => {
-  it('uses the Background tasks title with active counts, or finished count when idle', () => {
-    expect(taskPaneSummary([status('running'), status('paused'), status('exited')]))
-      .toBe('Background tasks · 1 running · 1 paused');
-    expect(taskPaneSummary([status('running'), status('exited')]))
-      .toBe('Background tasks · 1 running');
-    expect(taskPaneSummary([status('killed'), status('exited')]))
-      .toBe('Background tasks · 2 finished');
+describe('summarizeTasks', () => {
+  it('counts active tasks, or finished count when idle', () => {
+    expect(summarizeTasks([status('running'), status('paused'), status('exited')]))
+      .toBe('1 running · 1 paused');
+    expect(summarizeTasks([status('running'), status('exited')]))
+      .toBe('1 running');
+    expect(summarizeTasks([status('killed'), status('exited')]))
+      .toBe('2 finished');
   });
 });

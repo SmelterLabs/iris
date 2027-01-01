@@ -1,11 +1,11 @@
 <script lang="ts">
   import { isSubagentActive, subagentSessionKey, type SessionSubagentRoster } from '../subagents';
   import type { AnchoredSubagentBatches } from '../subagentView';
-  import type { BackgroundTaskApi } from '../backgroundTasks';
-  import BackgroundTasksWorkingPane, { type TaskPaneHandle } from './BackgroundTasksWorkingPane.svelte';
-  import AgentWorkingPane from './AgentWorkingPane.svelte';
+  import { backgroundTaskApi, type BackgroundTaskApi } from '../backgroundTasks';
+  import { watchChatTasks } from '../chatTasks.svelte';
+  import ChatWorkPane, { type WorkPaneHandle } from './ChatWorkPane.svelte';
 
-  // The floating lists stay on the chat edge. Worker detail lives in Agents.
+  // The floating work pane stays on the chat edge. Worker detail lives in Agents.
   interface Props {
     roster: SessionSubagentRoster | null;
     /** The roster's batches anchored to the chat's turns: the agent pane's runs follow them. */
@@ -17,8 +17,8 @@
     taskApi?: BackgroundTaskApi;
     turnActive?: boolean;
     updatedAt?: number;
-    /** Where the background tasks' count goes in a compact window (the chat header). */
-    onTaskHandle?: (handle: TaskPaneHandle | null) => void;
+    /** Where the count of the work pane goes in a compact window (the chat header). */
+    onWorkHandle?: (handle: WorkPaneHandle | null) => void;
   }
 
   let {
@@ -27,13 +27,24 @@
     agentId,
     sessionId,
     onCompare,
-    taskApi,
+    taskApi = backgroundTaskApi,
     turnActive = false,
     updatedAt,
-    onTaskHandle,
+    onWorkHandle,
   }: Props = $props();
 
-  /** Room the task box needs beside the chat column: its 242px and a small gap. */
+  const working = $derived(
+    turnActive || !!roster?.items.some((worker) => isSubagentActive(worker.status)),
+  );
+  const chatTasks = watchChatTasks({
+    get agentId() { return agentId; },
+    get sessionId() { return sessionId; },
+    get api() { return taskApi; },
+    get turnActive() { return working; },
+    get updatedAt() { return updatedAt; },
+  });
+
+  /** Room a list of tasks needs beside the chat column: its 242px and a small gap. */
   const TASK_BOX_ROOM = 250;
 
   // An empty column laid out like the transcript's, so the room beside the messages is
@@ -65,20 +76,12 @@
 >
   <div class="iris-chat-column" bind:this={columnEl}></div>
 </div>
-<div class="iris-working-stack">
-  <AgentWorkingPane
-    {roster}
-    {anchored}
-    {onCompare}
-    sessionKey={subagentSessionKey(agentId, sessionId)}
-  />
-  <BackgroundTasksWorkingPane
-    {agentId}
-    {sessionId}
-    turnActive={turnActive || !!roster?.items.some((worker) => isSubagentActive(worker.status))}
-    {updatedAt}
-    api={taskApi}
-    roomy={sideRoom === null || sideRoom >= TASK_BOX_ROOM}
-    onHandle={onTaskHandle}
-  />
-</div>
+<ChatWorkPane
+  {roster}
+  {anchored}
+  {onCompare}
+  sessionKey={subagentSessionKey(agentId, sessionId)}
+  {chatTasks}
+  roomy={sideRoom === null || sideRoom >= TASK_BOX_ROOM}
+  onHandle={onWorkHandle}
+/>

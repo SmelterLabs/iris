@@ -226,7 +226,7 @@
   import QuestionCard from './QuestionCard.svelte';
   import SubagentStage from './SubagentStage.svelte';
   import TranscriptError from './TranscriptError.svelte';
-  import type { TaskPaneHandle } from './BackgroundTasksWorkingPane.svelte';
+  import type { WorkPaneHandle } from './ChatWorkPane.svelte';
   import { effortText } from '../reasoningEffort';
   import SubagentActivityGroup from './SubagentActivityGroup.svelte';
   import { isSubagentActive, type SessionSubagentRoster } from '../subagents';
@@ -652,7 +652,7 @@
     workspaceEl.style.setProperty('--iris-chat-scroll-edge', `${edge}px`);
   });
   /** The background tasks' count, which a phone shows beside the title. */
-  let taskHandle = $state.raw<TaskPaneHandle | null>(null);
+  let workHandle = $state.raw<WorkPaneHandle | null>(null);
   let composerEl = $state<HTMLDivElement | null>(null);
   let transcriptEl = $state<HTMLDivElement | null>(null);
   let textareaEl = $state<HTMLTextAreaElement | null>(null);
@@ -4097,23 +4097,23 @@
       {#if session.pinned}
         <span class="shrink-0 text-xs" style="color: var(--warn);" title="Pinned">★</span>
       {/if}
-      {#if taskHandle}
-        <!-- On a phone the background tasks are counted here instead of at the edge of the chat. -->
+      {#if workHandle}
+        <!-- On a phone the work beside the chat is counted here instead of at its edge. -->
         <button
           type="button"
-          class="{taskHandle.open ? 'iris-pill-active' : 'iris-pill'} iris-focus-ring iris-tap inline-flex h-[36px] min-w-[36px] shrink-0 items-center justify-center gap-1.5 px-2 font-mono text-[11px] tabular-nums {taskHandle.active > 0 ? 'iris-ink' : 'iris-muted'}"
-          aria-label={`Background tasks: ${taskHandle.summary}`}
-          aria-expanded={taskHandle.open}
-          title="Background tasks"
-          data-header-tasks
-          onclick={taskHandle.toggle}
+          class="{workHandle.open ? 'iris-pill-active' : 'iris-pill'} iris-focus-ring iris-tap inline-flex h-[36px] min-w-[36px] shrink-0 items-center justify-center gap-1.5 px-2 font-mono text-[11px] tabular-nums {workHandle.active > 0 ? 'iris-ink' : 'iris-muted'}"
+          aria-label={workHandle.label}
+          aria-expanded={workHandle.open}
+          title={workHandle.label}
+          data-header-work
+          onclick={workHandle.toggle}
         >
-          {#if taskHandle.active > 0}
+          {#if workHandle.active > 0}
             <span class="iris-activity-spinner" data-step-motion aria-hidden="true"></span>
           {:else}
             <SidebarIcon name="terminal" size={12} />
           {/if}
-          {taskHandle.active || taskHandle.total}
+          {workHandle.active || workHandle.total}
         </button>
       {/if}
       {#if isRunning && viewport.compact}
@@ -4657,7 +4657,7 @@
       turnActive={isRunning || session.status === 'running' || session.status === 'needs_approval'}
       updatedAt={session.updatedAt}
       onCompare={onCompareSubagents}
-      onTaskHandle={(handle) => (taskHandle = handle)}
+      onWorkHandle={(handle) => (workHandle = handle)}
     />
   {/key}
   </div>

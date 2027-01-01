@@ -281,8 +281,10 @@
     return list.filter((segment): segment is StatusSegment => segment !== null);
   });
 
-  // What the user hid is left out before the bar decides what fits.
-  const segments = $derived(allSegments.filter((segment) => !hiddenItems.includes(segment.id)));
+  // What the user hid, and what has no figure yet, is left out before the bar decides what fits.
+  const segments = $derived(
+    allSegments.filter((segment) => !segment.empty && !hiddenItems.includes(segment.id)),
+  );
 
   /**
    * What a right-click on the bar offers (`contextMenus/statusBar.ts`). The copied figures

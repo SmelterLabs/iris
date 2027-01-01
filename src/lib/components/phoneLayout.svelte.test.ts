@@ -266,26 +266,26 @@ describe('the background tasks of a phone', () => {
   it('are counted beside the title, which opens and closes their list', async () => {
     vi.mocked(backgroundTaskApi.list).mockResolvedValue({ supported: true, tasks: [task(), task({ id: 'proc-2' })], sources: [], truncated: false });
     await renderChat();
-    const count = q('[data-chat-header-row] [data-header-tasks]')!;
+    const count = q('[data-chat-header-row] [data-header-work]')!;
     expect(count.textContent?.trim()).toBe('2');
     expect(count.getAttribute('aria-expanded')).toBe('false');
-    expect(q('[data-task-pane-handle]')).toBeNull();
+    expect(q('[data-agent-pane-handle]')).toBeNull();
 
     count.click();
     flushSync();
-    expect(q('[data-task-pane]')?.dataset.tucked).toBe('false');
+    expect(q('[data-agent-pane]')?.dataset.tucked).toBe('false');
     expect(count.getAttribute('aria-expanded')).toBe('true');
     count.click();
     flushSync();
-    expect(q('[data-task-pane]')?.dataset.tucked).toBe('true');
+    expect(q('[data-agent-pane]')?.dataset.tucked).toBe('true');
   });
 
   it('keep their place at the edge of the chat in a larger window', async () => {
     setWindow(1280, 800);
     vi.mocked(backgroundTaskApi.list).mockResolvedValue({ supported: true, tasks: [task()], sources: [], truncated: false });
     await renderChat();
-    expect(q('[data-task-pane]')).not.toBeNull();
-    expect(q('[data-header-tasks]')).toBeNull();
+    expect(q('[data-agent-pane]')).not.toBeNull();
+    expect(q('[data-header-work]')).toBeNull();
   });
 });
 

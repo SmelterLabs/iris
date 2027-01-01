@@ -138,7 +138,7 @@ describe('environmentTab helpers', () => {
     expect(parseHiddenEnvironmentSections(['skills', 'unknown', 'skills'])).toEqual(['skills']);
     expect(toggleHiddenEnvironmentSection([], 'outputs')).toEqual(['outputs']);
     expect(toggleHiddenEnvironmentSection(['outputs'], 'outputs')).toEqual([]);
-    expect(ENVIRONMENT_SECTIONS).toHaveLength(8);
+    expect(ENVIRONMENT_SECTIONS).toHaveLength(9);
   });
 });
 
@@ -227,6 +227,32 @@ describe('EnvironmentTab', () => {
     expect(document.querySelector('[data-environment-tab]')).not.toBeNull();
 
     undoRail();
+  });
+
+  it('offers a sandbox only while there is none, and lets the offer be hidden', async () => {
+    const openRailTab = vi.fn();
+    const context = $state<RightRailContext>({ session: SESSION, openRailTab });
+    const tasksLoader = vi.fn().mockResolvedValue({ supported: true, tasks: [], sources: [], truncated: false });
+    mounted = mount(EnvironmentTab, {
+      target: document.body,
+      props: { active: true, context, api: changesBackend([], []), tasksLoader },
+    });
+    await settle();
+    const invite = () => document.querySelector('[data-sandbox-invite]');
+    const toggle = () => document.querySelector('[data-section-toggle="sandbox"]');
+    document.querySelector<HTMLButtonElement>('[data-customize-sections]')!.click();
+    flushSync();
+    expect([invite(), toggle()]).toEqual([null, null]);
+
+    context.offerSandbox = true;
+    flushSync();
+    expect(toggle()).not.toBeNull();
+    invite()!.querySelector('button')!.click();
+    expect(openRailTab).toHaveBeenCalledWith('browser');
+
+    context.environmentHiddenSections = ['sandbox'];
+    flushSync();
+    expect(invite()).toBeNull();
   });
 
   it('opens Context & Usage drill-down automatically when requested via railRequests', async () => {

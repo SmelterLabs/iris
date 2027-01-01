@@ -1056,8 +1056,9 @@
   /** When the transcript of a turn followed from the middle was last reloaded, by session. */
   const joinedReloadAt = new Map<string, number>();
   const JOINED_RELOAD_INTERVAL_MS = 3000;
-  // The configured sandboxes, to open the rail when an agent starts working in one.
-  let agentSandboxes: SandboxConfig[] = [];
+  // The configured sandboxes, to open the rail when an agent starts working in one and to
+  // show their tab. Null until they have been read.
+  let agentSandboxes = $state.raw<SandboxConfig[] | null>(null);
   let unlistenSandboxes: (() => void) | null = null;
   const NO_TABS: readonly RightRailTabId[] = [];
   const SANDBOX_ONLY: readonly RightRailTabId[] = [SANDBOX_TAB];
@@ -4019,7 +4020,7 @@
     if (request && request !== waitingRequest(prev)) notifyApprovalNeeded(next);
 
     // The agent started working in a sandbox (shown for the chat on screen), or gave one back.
-    const sandboxCalls = sandboxCallsBetween(agentSandboxes, prev.toolCalls, next.toolCalls);
+    const sandboxCalls = sandboxCallsBetween(agentSandboxes ?? [], prev.toolCalls, next.toolCalls);
     if (sandboxCalls.length > 0) {
       const onScreen = Boolean(bootstrap) && key === railKey;
       const followed = followAgentCalls(railState, key, next.runId, onScreen, sandboxCalls);
@@ -6979,6 +6980,7 @@
       secondaryTab={rightRailSecondaryTab}
       maximized={rightRailMaximized}
       showTerminalTab={terminalAvailable()}
+      showSandboxTab={agentSandboxes?.length !== 0}
       unloadedTabs={railUnloadedTabs}
       reservedWidth={sidebarCollapsed || sidebarIsDrawer ? 0 : shownSidebarWidth}
       context={{
@@ -6995,6 +6997,7 @@
           selectedId: selectedSandboxId(railState, railKey),
           onSelect: (id) => (railState = selectSandbox(railState, railKey, id)),
         },
+        offerSandbox: agentSandboxes?.length === 0,
         subagents: railSubagentRoster,
         onRefreshSubagents: railSession
           ? () => void refreshSessionSubagents(railSession.agentId, railSession.id)

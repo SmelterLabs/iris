@@ -42,6 +42,7 @@ function render(
     secondaryTab: RightRailTabId;
     maximized: boolean;
     showTerminalTab: boolean;
+  showSandboxTab: boolean;
     reservedWidth: number;
     bodies: RightRailTabBodies;
     unloadedTabs: RightRailTabId[];
@@ -58,6 +59,7 @@ function render(
     secondaryTab: 'files' as RightRailTabId,
     maximized: false,
     showTerminalTab: true,
+    showSandboxTab: true,
     reservedWidth: 0,
     bodies: {} as RightRailTabBodies,
     unloadedTabs: [] as RightRailTabId[],
@@ -203,6 +205,22 @@ describe('tab strip', () => {
     ]);
     expect(tab('terminal').tabIndex).toBe(0);
     expect(tab('files').tabIndex).toBe(-1);
+  });
+
+  it('has a Sandbox tab without a sandbox only while its setup is open', () => {
+    const { props } = render({ tab: 'browser', showSandboxTab: false });
+    expect(tab('browser').getAttribute('aria-selected')).toBe('true');
+    props.tab = 'files';
+    flushSync();
+    expect(document.getElementById('right-rail-tab-browser')).toBeNull();
+    props.split = true;
+    props.secondaryTab = 'browser';
+    flushSync();
+    expect(document.getElementById('right-rail-pane2-tab-browser')).not.toBeNull();
+    props.split = false;
+    props.showSandboxTab = true;
+    flushSync();
+    expect(tab('browser')).not.toBeNull();
   });
 
   it('switches tab on click and shows that tab alone', () => {

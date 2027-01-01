@@ -82,6 +82,8 @@ export interface RightRailContext {
    * new choice. Missing where the tab keeps the choice itself.
    */
   sandboxSelection?: SandboxSelection;
+  /** True once it is known that no sandbox is set up, so that the tabs can offer one. */
+  offerSandbox?: boolean;
   /** Live and historical delegated sub-agents for the active session. */
   subagents?: SessionSubagentRoster | null;
   /** Trigger a fresh roster reconciliation for the active session. */

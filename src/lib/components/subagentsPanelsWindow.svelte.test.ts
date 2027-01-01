@@ -11,7 +11,7 @@ import type { SessionSubagentRoster, SubagentState } from '../subagents';
 import { taskKey, type BackgroundTaskApi } from '../backgroundTasks';
 import type { BackgroundTask, BackgroundTaskList, BackgroundTaskSource, SessionSummary } from '../types';
 import AgentsTab from './AgentsTab.svelte';
-import AgentWorkingPane from './AgentWorkingPane.svelte';
+import ChatWorkPane from './ChatWorkPane.svelte';
 import BackgroundTasksPanel, {
   _resetBackgroundTaskScopeForTest,
 } from './BackgroundTasksPanel.svelte';
@@ -296,7 +296,7 @@ describe('AgentsTab initial windowing', () => {
   });
 });
 
-describe('AgentWorkingPane initial windowing', () => {
+describe('ChatWorkPane initial windowing', () => {
   it('renders <= 40 current and earlier rows with zero windowing chrome', () => {
     const items = [
       ...Array.from({ length: 15 }, (_, i) =>
@@ -307,7 +307,7 @@ describe('AgentWorkingPane initial windowing', () => {
       ),
     ];
     mounted.push(
-      mount(AgentWorkingPane, {
+      mount(ChatWorkPane, {
         target: document.body,
         props: { roster: { supported: true, items }, sessionKey: 'agent-alpha::sess-1' },
       }),
@@ -328,7 +328,7 @@ describe('AgentWorkingPane initial windowing', () => {
       roster: makeRoster(150, { activeAtEnd: 5, singleDelegation: true }),
       sessionKey: 'agent-alpha::sess-1',
     });
-    mounted.push(mount(AgentWorkingPane, { target: document.body, props }));
+    mounted.push(mount(ChatWorkPane, { target: document.body, props }));
     flushSync();
 
     expect(document.querySelectorAll('[data-agent-pane-row]')).toHaveLength(INITIAL_VISIBLE_ROWS);
@@ -383,7 +383,7 @@ describe('AgentWorkingPane initial windowing', () => {
       roster: { supported: true, items: [...earlierItems, ...latestItems] },
       sessionKey: 'agent-alpha::sess-1',
     });
-    mounted.push(mount(AgentWorkingPane, { target: document.body, props }));
+    mounted.push(mount(ChatWorkPane, { target: document.body, props }));
     flushSync();
 
     expect(document.querySelectorAll('[data-agent-pane-row]')).toHaveLength(3);
