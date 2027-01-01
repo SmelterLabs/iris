@@ -286,6 +286,44 @@ describe('buildToolStepDetail: new files (write_file)', () => {
     expect(unknownPatch.diffs[0].file.cleanPath).toBeNull();
     expect(unknownPatch.diffs[0].file.canOpen).toBe(false);
   });
+
+  it('omits File deleted and Moved from notes when delete_file or move_file has unknown or running state', () => {
+    const unknownDelete = buildToolStepDetail({
+      name: 'delete_file',
+      state: 'unknown',
+      args: JSON.stringify({ path: 'src/obsolete.ts' }),
+      result: null,
+    });
+    expect(unknownDelete.diffs).toHaveLength(1);
+    expect(unknownDelete.diffs[0].action).toBe('deleted');
+    expect(unknownDelete.diffs[0].note).toBeNull();
+
+    const doneDelete = buildToolStepDetail({
+      name: 'delete_file',
+      state: 'done',
+      args: JSON.stringify({ path: 'src/obsolete.ts' }),
+      result: JSON.stringify({ ok: true }),
+    });
+    expect(doneDelete.diffs[0].note).toBe('File deleted');
+
+    const unknownMove = buildToolStepDetail({
+      name: 'move_file',
+      state: 'unknown',
+      args: JSON.stringify({ source: 'src/old.ts', destination: 'src/new.ts' }),
+      result: null,
+    });
+    expect(unknownMove.diffs).toHaveLength(1);
+    expect(unknownMove.diffs[0].action).toBe('moved');
+    expect(unknownMove.diffs[0].note).toBeNull();
+
+    const doneMove = buildToolStepDetail({
+      name: 'move_file',
+      state: 'done',
+      args: JSON.stringify({ source: 'src/old.ts', destination: 'src/new.ts' }),
+      result: JSON.stringify({ ok: true }),
+    });
+    expect(doneMove.diffs[0].note).toBe('Moved from src/old.ts');
+  });
 });
 
 describe('buildToolStepDetail: commands, reads, searches, and unknown tools', () => {
