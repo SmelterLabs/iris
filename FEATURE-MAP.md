@@ -582,6 +582,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](TECHNICAL-GUIDE.md#updates-and-recovery) · [Updater tests](src/lib/updater.test.ts)
 
+- **Install on Windows, macOS or Linux** — a setup program, a disk image (beta), or a `.deb` or AppImage (beta). [Steps](docs/quickstart.md#1-install-iris) · [release build](.github/workflows/release-installers.yml)
 - **Installation details** — see the Iris version, build date, commit and distance from the matching release tag separately from gateway versions. Locate the configuration file and copy a secret-free diagnostics summary (`Copy diagnostics`) for bug reports.
 - **Channel selection** — follow Stable tags or Main commits, with scheduled and on-demand checks.
 - **Update preview** — inspect version delta, action, active runs and plugin impact from the status bar.

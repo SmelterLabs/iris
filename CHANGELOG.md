@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-01
+
 ### Added
 
 - **Iris for Mac and Linux (beta):** releases now include a disk image for Apple Silicon Macs (macOS 13.3 or later) and a `.deb` and an AppImage for Linux (Ubuntu 24.04, Debian 13 or later). They are the same app as on Windows, with two differences: **Update available** opens the download page instead of installing the update, and live voice, notifications and saved gateway keys have not been confirmed on every setup yet.
