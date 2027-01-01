@@ -857,6 +857,26 @@ async fn check_main(
     })
 }
 
+#[cfg(any(feature = "desktop", feature = "web"))]
+async fn restart_local_gateway_for_update(
+    deploy: &Arc<DeployManager>,
+    cfg: &IrisConfig,
+    gateway: &Arc<GatewayClient>,
+    links: &Arc<SessionLinks>,
+    resume_ctx: Option<&RestartResumeContext>,
+) -> (String, Option<String>) {
+    match deploy
+        .restart_local_gateway(cfg, None, gateway, links, resume_ctx.cloned())
+        .await
+    {
+        Ok(gw) => (format!(" {}", gw.message), None),
+        Err(err) => {
+            let detail = format!("Local gateway restart failed: {err}");
+            (format!(" ({detail})"), Some(detail))
+        }
+    }
+}
+
 #[cfg(feature = "desktop")]
 #[allow(clippy::too_many_arguments)]
 pub async fn apply_update(
@@ -978,13 +998,13 @@ pub async fn apply_update(
         // If this update also changes `iris-gateway-bridge` (or the local plugin is stale)
         // and a local gateway host is configured, sync the plugin and restart the local
         // gateway automatically so the user does not have to do it as a separate step.
-        if (check.plugin_changed || deploy_status.plugin_stale)
+        let (gateway_note, gateway_error) = if (check.plugin_changed || deploy_status.plugin_stale)
             && deploy_status.local_gateway_host_id.is_some()
         {
-            let _ = deploy
-                .restart_local_gateway(cfg, None, gateway, links, Some(resume_ctx.clone()))
-                .await;
-        }
+            restart_local_gateway_for_update(deploy, cfg, gateway, links, Some(resume_ctx)).await
+        } else {
+            (String::new(), None)
+        };
 
         let stage = match (channel, check.latest_version.as_deref()) {
             (UpdateChannel::Stable, Some(tag)) => format!("Building Iris {tag}…"),
@@ -992,12 +1012,25 @@ pub async fn apply_update(
             _ => "Building Iris update…".to_string(),
         };
 
-        let res = deploy
+        let res = match deploy
             .start_background_rebuild(app, repo_dir, &stage, Some(resume_ctx.clone()))
-            .await?;
+            .await
+        {
+            Ok(res) => res,
+            Err(build_err) => {
+                if let Some(gw_err) = gateway_error {
+                    deploy.set_last_error(gw_err.clone());
+                    return Err(format!("{build_err} ({gw_err})"));
+                }
+                return Err(build_err);
+            }
+        };
+        if let Some(err) = gateway_error {
+            deploy.set_last_error(err);
+        }
         return Ok(UpdateApplyResult {
             action: res.action,
-            message: res.message,
+            message: format!("{}{gateway_note}", res.message),
             url: None,
         });
     }
@@ -1067,20 +1100,11 @@ pub async fn apply_web_update(
         }
 
         let plugin_changed = deploy_status.plugin_stale;
-        let mut gateway_note = String::new();
-        if check.gateway_restart_needed || plugin_changed {
-            match deploy
-                .restart_local_gateway(cfg, None, gateway, links, Some(resume_ctx.clone()))
-                .await
-            {
-                Ok(gw) => {
-                    gateway_note = format!(" {}", gw.message);
-                }
-                Err(err) => {
-                    gateway_note = format!(" (Local gateway restart skipped: {err})");
-                }
-            }
-        }
+        let (gateway_note, gateway_error) = if check.gateway_restart_needed || plugin_changed {
+            restart_local_gateway_for_update(deploy, cfg, gateway, links, Some(resume_ctx)).await
+        } else {
+            (String::new(), None)
+        };
 
         let stage = match channel {
             UpdateChannel::Main => "Updating iris-web to latest main…".to_string(),
@@ -1089,9 +1113,22 @@ pub async fn apply_web_update(
                 check.latest_version.as_deref().unwrap_or("latest")
             ),
         };
-        let res = deploy
+        let res = match deploy
             .start_web_background_rebuild(repo_dir, &stage, Some(resume_ctx.clone()))
-            .await?;
+            .await
+        {
+            Ok(res) => res,
+            Err(build_err) => {
+                if let Some(gw_err) = gateway_error {
+                    deploy.set_last_error(gw_err.clone());
+                    return Err(format!("{build_err} ({gw_err})"));
+                }
+                return Err(build_err);
+            }
+        };
+        if let Some(err) = gateway_error {
+            deploy.set_last_error(err);
+        }
         return Ok(UpdateApplyResult {
             action: res.action,
             message: format!("{}{gateway_note}", res.message),
@@ -1517,5 +1554,29 @@ mod tests {
         let (tag_ver, tag_fp) = git_target_plugin_info(copy, "v0.7.0");
         assert_eq!(tag_ver.as_deref(), Some("0.15.0"));
         assert_eq!(tag_fp, expected_fp);
+    }
+
+    #[cfg(any(feature = "desktop", feature = "web"))]
+    #[tokio::test]
+    async fn combined_update_surfaces_failed_local_gateway_restart() {
+        let (tx, _rx) = tokio::sync::broadcast::channel(8);
+        let links = Arc::new(SessionLinks::new(crate::EventEmitter::for_channel(tx)));
+        let gateway = Arc::new(GatewayClient::new(Arc::new(
+            crate::secrets::MemorySecretStore::new(),
+        )));
+        let deploy = Arc::new(DeployManager::new(crate::deploy::BuildStamps::compiled()));
+        let mut cfg = IrisConfig::default();
+        cfg.hosts.clear();
+
+        let (note, err) =
+            restart_local_gateway_for_update(&deploy, &cfg, &gateway, &links, None).await;
+
+        let err = err.expect("missing local host should return a surfaced restart error");
+        assert!(err.starts_with("Local gateway restart failed:"), "err={err}");
+        assert!(note.contains(&err), "note={note}");
+
+        deploy.set_last_error(err.clone());
+        let status = deploy.get_status(&cfg, &gateway, &links, 0).await;
+        assert_eq!(status.last_error.as_deref(), Some(err.as_str()));
     }
 }

@@ -107,6 +107,22 @@ describe('describeDeployBanner', () => {
     expect(model.dismissible).toBe(false);
   });
 
+  it('surfaces a local gateway restart error while an app rebuild is running', () => {
+    const model = describeDeployBanner(
+      baseStatus({
+        buildingApp: true,
+        buildStage: 'Building Iris main (abc1234)…',
+        lastError: 'Local gateway restart failed: The previous gateway restart command is still running.',
+      }),
+    );
+    expect(model.visible).toBe(true);
+    expect(model.tone).toBe('amber');
+    expect(model.busy).toBe(true);
+    expect(model.dismissible).toBe(false);
+    expect(model.detail).toContain('Local gateway restart failed:');
+    expect(model.detail).toContain('still rebuilding');
+  });
+
   it('respects dismiss key until gateway state changes', () => {
     const st = baseStatus({
       localGatewayOnline: false,
