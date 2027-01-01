@@ -32,28 +32,34 @@ For a native build use `pnpm run tauri build --no-bundle` for the executable or 
 
 ### Release installer
 
-An ordinary build records where its source files were, so the program would show every user the builder's user name and folder layout. The published installer comes from its own command, on Windows, with [7-Zip](https://www.7-zip.org/) installed:
+An ordinary build records where its source files were, so the program would show every user the builder's user name and folder layout. The published installers come from their own command, which builds what the system it runs on can: the setup program on Windows (with [7-Zip](https://www.7-zip.org/) installed), the disk image on an Apple Silicon Mac, and the `.deb` and AppImage on Ubuntu 24.04 (after [`linux-build-packages.sh`](scripts/linux-build-packages.sh)):
 
 ```sh
 pnpm install --frozen-lockfile
 python scripts/build_release.py
 ```
 
-[`build_release.py`](scripts/build_release.py) does four things an ordinary build does not:
+[`build_release.py`](scripts/build_release.py) does four things an ordinary build does not (the last one on Windows only):
 
 - **Rewrites source paths** with rustc's `--remap-path-prefix`: the checkout becomes `/iris`, the Cargo folder `/cargo`, the Rust folder `/rustup` and the rest of the home folder `/home`. Panic messages keep a readable crate path. Cargo's own `trim-paths` profile setting is not used because the reference toolchain rejects it as unstable.
 - **Leaves out the checkout folder** by setting `IRIS_RELEASE_BUILD=1`, which [`build.rs`](src-tauri/build.rs) reads. Every other build keeps the `IRIS_REPO_DIR` stamp, because [a local build uses it to find its checkout](#updates-and-recovery).
 - **Builds in `src-tauri/target/installer`**, so it neither overwrites a running local build nor discards its cache. The folder can be deleted at any time.
-- **Builds the verified bridge plugin archive and checksum** via [`build_plugin_archive.py`](scripts/build_plugin_archive.py): deterministic `iris-gateway-bridge.tar.gz` (containing only the top-level non-hidden plugin files, no `tests/` or links) and `iris-gateway-bridge.tar.gz.sha256` beside the installer, so gateways updating on the **Stable** channel can cryptographically verify the official release package. The installer itself also bundles those same runtime files into Tauri's `bridge-plugin/` resource directory (verified against `plugin_archive_files` after unpacking), enabling one-click local installation (`install_local_bridge_plugin`) without a git checkout.
+- **Builds the verified bridge plugin archive and checksum** via [`build_plugin_archive.py`](scripts/build_plugin_archive.py): deterministic `iris-gateway-bridge.tar.gz` (containing only the top-level non-hidden plugin files, no `tests/` or links) and `iris-gateway-bridge.tar.gz.sha256` beside the installer, so gateways updating on the **Stable** channel can cryptographically verify the official release package. Every installer also bundles those same runtime files into Tauri's `bridge-plugin/` resource directory (verified against `plugin_archive_files` after unpacking), enabling one-click local installation (`install_local_bridge_plugin`) without a git checkout.
 
-It then runs [`check_release_paths.py`](scripts/check_release_paths.py), which unpacks the finished installer and scans every file in it, the installer itself, the bridge plugin archive, and the frontend output `dist` (its files are compressed inside the program, out of reach of a scan). It fails on this machine's checkout, home, Cargo and Rust folders and on any other user profile path, in UTF-8 or UTF-16. Exit status 1 means a path was found; 2 means the check could not run, which is not a pass either.
+It then runs [`check_release_paths.py`](scripts/check_release_paths.py), which unpacks each finished installer with its system's own tool and scans every file in it, the installer itself, the bridge plugin archive, and the frontend output `dist` (its files are compressed inside the program, out of reach of a scan). It fails on this machine's checkout, home, Cargo and Rust folders and on any other user profile path, in UTF-8 or UTF-16. Exit status 1 means a path was found; 2 means the check could not run, which is not a pass either.
 
 To publish a release:
 
 1. Set the new version, move the **Unreleased** changelog entries under it, merge, and tag that commit.
-2. Run `python scripts/build_release.py` on a clean checkout of the tag.
-3. Upload the installer AND the companion `iris-gateway-bridge.tar.gz` and `iris-gateway-bridge.tar.gz.sha256` files it lists after `ready to publish:`. If the check fails, fix the cause and build again; do not upload.
+2. Run `python scripts/build_release.py` on a clean checkout of the tag, on Windows. Pushing the tag starts [release-installers.yml](.github/workflows/release-installers.yml), which runs the same command on macOS and Linux, opens each result once and keeps them as artifacts: `gh run download <run> -p 'installers-*'`.
+3. Upload the installers AND the companion `iris-gateway-bridge.tar.gz` and `iris-gateway-bridge.tar.gz.sha256` files it lists after `ready to publish:`. If the check fails, fix the cause and build again; do not upload.
 4. Download the published installer and plugin archive and run `python scripts/check_release_paths.py <file>` on them.
+
+**macOS and Linux are beta.** What differs from Windows:
+
+- **macOS** builds are for Apple Silicon and macOS 13.3 or later (`minimumSystemVersion`, the first system webview with the CSS the interface uses). `signingIdentity` is `-`, an ad-hoc signature: it needs no Apple account, and it is what makes macOS ask for approval instead of calling the download damaged. Apple does not know the signer, so the first open says that Apple could not verify Iris, and each user approves it once with **Open Anyway** in **Privacy & Security**. The signature changes with every build, so macOS can ask again for the keychain and the microphone after an update.
+- **Linux** packages need glibc 2.39 (Ubuntu 24.04, Debian 13 or later). Ubuntu 22.04 cannot build the screen capture dependency: its PipeWire headers are too old.
+- **Updates:** only the Windows installer is applied in the app. On the other systems `check_stable` returns `external_link`, and **Update available** opens the release page.
 
 ### Standalone Preview mode
 

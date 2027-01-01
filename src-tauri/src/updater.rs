@@ -1221,18 +1221,17 @@ fn launch_installer_and_exit(app: AppHandle, installer_path: PathBuf) -> Result<
         };
         cmd.spawn()
             .map_err(|e| format!("Failed to launch installer {}: {e}", installer_path.display()))?;
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(350));
+            app.exit(0);
+        });
+        Ok(())
     }
     #[cfg(not(windows))]
     {
-        let _ = installer_path;
-        return Err("In-app installer launch is currently supported on Windows only.".to_string());
+        let _ = (app, installer_path);
+        Err("In-app installer launch is currently supported on Windows only.".to_string())
     }
-
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(350));
-        app.exit(0);
-    });
-    Ok(())
 }
 
 /// Open an `https://` URL in the user's default browser.
