@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Lettered lists continue in the message box:** `Shift+Enter` now continues lettered items (`a. `, `A) `) with the next letter, keeping case, punctuation and indentation, rolling over from `z` to `aa` (`Z` to `AA`) and moving following items on when you insert in the middle. Two-letter markers only continue when they carry on a list directly above, so words like `ok. ` or `No) ` never start a list.
+
 ## [0.8.1] - 2027-01-01
 
 ### Changed

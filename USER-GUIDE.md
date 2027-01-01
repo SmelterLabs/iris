@@ -338,7 +338,7 @@ When the agent's gateway runs on the same computer as Iris this works without an
 
 When you press `Shift+Enter` in a list item, the new line starts with the next marker.
 
-- **Numbered lists:** a line starting with a number and `.` or `)` and a space (`1. ` or `3) `) is followed by the next number with the same punctuation. Items further down that carried on the numbering are renumbered, up to the first blank line, other text, or a number that was not next in sequence.
+- **Numbered and lettered lists:** a line starting with a number (`1. ` or `3) `) or a single letter (`a. ` or `A) `) and a space is followed by the next number or letter with the same case and punctuation. After `z` comes `aa`, then `ab` (and `AA`, `AB` for uppercase); a two-letter marker continues only when it carries on a lettered list directly above, so ordinary words such as `ok. ` or `No) ` never start a list. Items further down at the same indentation, case and punctuation that carried on the sequence move on too, up to the first blank line, other text, or a marker that was not next in sequence.
 - **Bulleted lists:** `- `, `* ` or `+ ` is repeated. A task item (`- [ ] ` or `- [x] `) is followed by an unchecked `- [ ] `.
 - **Indentation** is kept, so nested lists continue at their own level.
 - **Ending a list:** press `Shift+Enter` on an item that is still empty. The marker is removed.

@@ -206,7 +206,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/conversation.md#composer)
 
 - **Multi-line messages** — Shift+Enter inserts a new line; the box rests at two lines, auto-grows upward up to 672 px (viewport-clamped) before scrolling, and has a top-edge drag handle with double-click reset to automatic height.
-- **List continuation** — Shift+Enter continues numbered, bulleted and task lists, renumbers following items and undoes in one step.
+- **List continuation** — Shift+Enter continues numbered, lettered, bulleted and task lists, renumbers following items and undoes in one step.
 - **Edited line stays visible** — the box scrolls just enough to show the line being edited.
 - **Code blocks** — line numbers that are never copied, joined text diagrams and file trees, and **Copy** always available for the whole block; long blocks scroll inside the reply.
 
