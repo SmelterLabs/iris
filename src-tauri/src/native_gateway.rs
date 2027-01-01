@@ -284,6 +284,32 @@ pub async fn probe_host_health_live(
     gateway.host_health(cfg, host_id).await
 }
 
+/// Process id of a natively connected host's gateway: another one means it was restarted.
+pub async fn gateway_pid(
+    links: &crate::session_link::SessionLinks,
+    gateway: &crate::gateway::GatewayClient,
+    cfg: &IrisConfig,
+    host_id: &str,
+) -> Option<u64> {
+    let resp = links
+        .host_link(cfg, host_id)?
+        .native_http(
+            gateway.http_client(),
+            Method::GET,
+            "/api/status",
+            None,
+            None,
+            None,
+            HEALTH_TIMEOUT,
+        )
+        .await
+        .ok()?;
+    parse_native_http_json(&resp, "/api/status")
+        .ok()?
+        .get("gateway_pid")?
+        .as_u64()
+}
+
 async fn probe_native_host_health_inner(
     host_link: &std::sync::Arc<HostLink>,
     gateway: &crate::gateway::GatewayClient,

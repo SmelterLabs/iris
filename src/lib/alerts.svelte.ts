@@ -109,6 +109,22 @@ export async function allowAlerts(): Promise<AlertAccess> {
 }
 
 /**
+ * The Linux webview forgets the permission when Iris closes, and grants it without a question
+ * (`lib.rs`). Ask with the first click or key of each start, as a page may only ask then.
+ */
+export function keepAlertsAllowed(): void {
+  if (!isTauriRuntime() || !/Linux/.test(navigator.userAgent) || alertAccess() !== 'ask') return;
+  const stop = new AbortController();
+  const ask = () => {
+    stop.abort();
+    void allowAlerts();
+  };
+  for (const type of ['pointerup', 'keyup']) {
+    window.addEventListener(type, ask, { capture: true, signal: stop.signal });
+  }
+}
+
+/**
  * Whether the person is in this window. The desktop app asks the system: the page of a window that
  * was opened behind others, or minimized, can go on saying that it has the focus.
  */

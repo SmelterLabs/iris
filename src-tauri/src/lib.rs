@@ -2200,22 +2200,12 @@ pub fn run() {
                     main_window.with_webview(move |webview| {
                         use webkit2gtk::glib::prelude::Cast;
                         use webkit2gtk::{
-                            NotificationPermissionRequest, PermissionRequestExt, SecurityOrigin,
-                            SettingsExt, UserMediaPermissionRequest, UserMediaPermissionRequestExt,
-                            WebContextExt, WebViewExt,
+                            NotificationPermissionRequest, PermissionRequestExt, SettingsExt,
+                            UserMediaPermissionRequest, UserMediaPermissionRequestExt, WebViewExt,
                         };
                         let webview = webview.inner();
                         if let Some(settings) = WebViewExt::settings(&webview) {
                             settings.set_enable_media_stream(true);
-                        }
-                        // WebKitGTK keeps no answer between starts.
-                        if let Some(context) = WebViewExt::context(&webview) {
-                            let allow = |context: &webkit2gtk::WebContext| {
-                                let iris = SecurityOrigin::for_uri("tauri://localhost");
-                                context.initialize_notification_permissions(&[&iris], &[]);
-                            };
-                            context.connect_initialize_notification_permissions(allow);
-                            allow(&context);
                         }
                         webview.connect_permission_request(move |webview, request| {
                             let media = request.downcast_ref::<UserMediaPermissionRequest>();

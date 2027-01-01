@@ -104,6 +104,8 @@ pub struct StalenessFlags {
 pub enum GatewayProbe {
     /// The API server answers and reports nothing a restart would fix.
     Healthy,
+    /// As `Healthy`, from another process than before the restart.
+    Replaced,
     /// The API server answers but reports that it is starting, draining or restarting.
     Transitional,
     /// The API server answers and reports a degraded or failed state.
@@ -396,6 +398,10 @@ impl DeployManager {
     fn finish_restart(&self, outcome: RestartOutcome) {
         if let Ok(mut rt) = self.runtime.lock() {
             let started_at = rt.gateway_restart.started_at().unwrap_or_else(Instant::now);
+            if outcome == RestartOutcome::Succeeded {
+                // Nothing is left to wait for, even if the command goes on as the gateway.
+                rt.restart_command = None;
+            }
             let (state, error) = state_after_outcome(outcome, started_at);
             rt.gateway_restart = state;
             if error.is_some() {
@@ -1056,6 +1062,7 @@ impl DeployManager {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
             let can_interrupt = custom_command.is_none();
+            let old_pid = crate::native_gateway::gateway_pid(&links, &gw, &cfg, &local_host.id).await;
             let mut waiting_since: Option<Instant> = None;
 
             let outcome = loop {
@@ -1097,7 +1104,17 @@ impl DeployManager {
                             links_ref, gw_ref, cfg_ref, host_id,
                         )
                         .await;
-                        classify_gateway_health(&health)
+                        let probe = classify_gateway_health(&health);
+                        if probe == GatewayProbe::Healthy && old_pid.is_some() {
+                            let pid = crate::native_gateway::gateway_pid(
+                                links_ref, gw_ref, cfg_ref, host_id,
+                            )
+                            .await;
+                            if pid.is_some() && pid != old_pid {
+                                return GatewayProbe::Replaced;
+                            }
+                        }
+                        probe
                     },
                     || {
                         command
@@ -1300,13 +1317,18 @@ impl RestartWait {
                 live_sessions: *live_sessions,
             });
         }
+        // A gateway that is not a service can be back between two probes, and the restart
+        // command then is the new gateway: it does not return.
+        if probe == GatewayProbe::Replaced {
+            return RestartStep::Done(RestartOutcome::Succeeded);
+        }
         if *command == CommandState::Succeeded && self.command_done_at.is_none() {
             self.command_done_at = Some(elapsed);
         }
         match probe {
             GatewayProbe::Offline => self.seen_offline = true,
             GatewayProbe::Transitional => self.seen_transition = true,
-            GatewayProbe::Healthy | GatewayProbe::Unhealthy => {}
+            GatewayProbe::Healthy | GatewayProbe::Replaced | GatewayProbe::Unhealthy => {}
         }
 
         // Evidence that the old process went away, or announced that it is going.
@@ -3625,6 +3647,18 @@ mod tests {
         assert_eq!(outcome, RestartOutcome::Succeeded);
         assert_eq!(stages, vec![RestartStage::Stopping, RestartStage::Starting]);
         assert_eq!(finished_at, 180);
+    }
+
+    #[tokio::test]
+    async fn a_restart_too_quick_to_be_seen_down_ends_at_the_new_process() {
+        // No service: the command turns into the new gateway and never returns.
+        let (outcome, _, finished_at) = run_scripted_wait(
+            BUDGET,
+            |t| if t < 4 { GatewayProbe::Healthy } else { GatewayProbe::Replaced },
+            |_| CommandState::Running,
+        )
+        .await;
+        assert_eq!((outcome, finished_at), (RestartOutcome::Succeeded, 4));
     }
 
     #[tokio::test]
