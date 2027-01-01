@@ -28,6 +28,7 @@ pub mod folders;
 pub mod gateway;
 mod gateway_answers;
 pub mod gpu;
+pub mod hermes_update;
 pub mod gateway_contract;
 pub mod inline_media;
 mod local_links;
@@ -2347,6 +2348,7 @@ pub fn run() {
             account_usage::get_account_usage,
             account_usage::check_usage_source,
             gpu::get_host_gpus,
+            hermes_update::get_hermes_update,
             voice::voice_live,
             microphone::reset_microphone_permission,
             toasts::toast_access,

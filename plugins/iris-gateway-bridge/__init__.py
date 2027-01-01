@@ -562,6 +562,13 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
     except Exception as exc:
         logger.warning("iris-gateway-bridge: GPU route unavailable: %s", exc)
     try:
+        # Whether this Hermes has an update (see hermes_update.py).
+        from . import hermes_update
+
+        hermes_update.install_routes(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: Hermes update route unavailable: %s", exc)
+    try:
         # Fast read-only full-text session search (see session_search.py).
         from . import session_search
 

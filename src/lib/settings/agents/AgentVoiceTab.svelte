@@ -1,16 +1,20 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { modelDisplayName, modelTooltip } from '../../modelDisplay';
+  import VoiceModelNote from '../../components/VoiceModelNote.svelte';
+  import { labelModels, modelDisplayName, modelTooltip } from '../../modelDisplay';
   import type { AgentConfig } from '../../types';
   import { CALL_ENGINES, engineChoices, type CallEngine } from '../../voice/engines';
   import { playVoicePreview, type VoicePreview } from '../../voice/preview';
+  import { voiceModelNews } from '../../voice/modelNews.svelte';
   import {
+    fetchGeminiLiveModels,
     fetchVoiceLiveStatus,
     isLiveEngineMode,
     LIVE_ENGINE_MODES,
     LIVE_ENGINE_SIGN_IN,
     LIVE_ENGINE_VENDOR,
     voiceLive,
+    type GeminiLiveModels,
     type LiveAuthMode,
     type LiveEngineMode,
     type VoiceChatMode,
@@ -34,7 +38,7 @@
 
   let { agent, onOpenSection }: Props = $props();
 
-  /** ChatGPT sign-in uses Codex's voice catalog (`gpt-live-1.1-codex`); API keys use OpenAI's Live catalog. */
+  /** ChatGPT sign-in uses Codex's voice catalog (`gpt-live-…-codex`); API keys use OpenAI's Live catalog. */
   const GPT_LIVE_CHATGPT_VOICES = [
     'sol', 'arbor', 'breeze', 'cove', 'ember', 'juniper', 'maple', 'spruce', 'vale',
   ] as const;
@@ -91,6 +95,7 @@
   /** The engine tab being looked at; null follows the default engine. */
   let viewedEngine = $state<LiveEngineMode | null>(null);
   let requestSeq = 0;
+  let geminiModels = $state<GeminiLiveModels | null>(null);
 
   // ── Preview ────────────────────────────────────────────────────────────────
   let preview = $state<{ engine: CallEngine; voice: string; phase: 'loading' | 'playing' } | null>(null);
@@ -136,6 +141,7 @@
     if (seq !== requestSeq) return;
     status = answer;
     loading = false;
+    voiceModelNews.record(agent.hostId, target, answer);
   }
 
   $effect(() => {
@@ -149,7 +155,7 @@
   });
 
   async function change(key: string, value: string) {
-    const target = agent.id;
+    const { id: target, hostId } = agent;
     stopPreview();
     saving = true;
     saveError = null;
@@ -161,6 +167,7 @@
     const seq = ++requestSeq;
     const answer = await fetchVoiceLiveStatus(target);
     saving = false;
+    voiceModelNews.record(hostId, target, answer, true);
     if (seq !== requestSeq) return;
     status = answer;
     window.dispatchEvent(
@@ -171,7 +178,7 @@
   }
 
   function engineVoices(engine: LiveEngineMode, model: string): readonly string[] {
-    if (engine === 'gpt-live' && model === 'gpt-live-1.1-codex') return GPT_LIVE_CHATGPT_VOICES;
+    if (engine === 'gpt-live' && model.endsWith('-codex')) return GPT_LIVE_CHATGPT_VOICES;
     return ENGINES[engine].voices;
   }
 
@@ -205,6 +212,31 @@
   );
   const defaultRow = $derived(rows.find((r) => r.engine === defaultEngine) ?? null);
   const shown = $derived(rows.find((r) => r.engine === viewedEngine) ?? defaultRow ?? rows[0] ?? null);
+
+  // Google's list needs the key, and is asked for only where it is shown.
+  const geminiListed = $derived(shown?.engine === 'gemini-live' && shown.row.available);
+  $effect(() => {
+    const id = agent.id;
+    geminiModels = null;
+    if (!geminiListed) return;
+    void fetchGeminiLiveModels(id).then((list) => {
+      if (agent.id === id) geminiModels = list;
+    });
+  });
+
+  /** Hermes's own choice first (stored as no choice, so it moves with Hermes), then the others. */
+  const geminiChoices = $derived.by(() => {
+    if (!geminiModels || !shown) return [];
+    const { default: standard, models } = geminiModels;
+    const others = models.filter((m) => m.id !== standard);
+    const current = shown.row.model;
+    if (current && current !== standard && !others.some((m) => m.id === current)) others.unshift({ id: current, label: '' });
+    const labels = labelModels(others.map((m) => ({ model: m.id, provider: 'gemini', displayName: m.label })));
+    return [
+      { value: '', label: `Hermes default (${modelDisplayName(standard)})` },
+      ...others.map((m, i) => ({ value: m.id, label: labels[i].label })),
+    ];
+  });
 
   const engineOptions = $derived<Array<{ value: VoiceChatMode; label: string; title?: string }>>([
     { value: 'auto', label: 'Automatic', title: 'The first engine that has a credential' },
@@ -431,6 +463,25 @@
                 </SettingRow>
               {/if}
 
+              {#if engine === 'gemini-live' && geminiModels && geminiChoices.length > 1}
+                <SettingRow
+                  label="Model"
+                  description="What Google offers this API key. Hermes default follows Hermes as it is updated; any other choice stays until you change it."
+                  controlId="voice-model-{block}"
+                >
+                  <select
+                    id="voice-model-{block}"
+                    class="iris-control px-2.5 py-1.5 text-xs"
+                    value={row.model === geminiModels.default ? '' : row.model}
+                    onchange={(e) => void change('voice.gemini_live.model', e.currentTarget.value)}
+                  >
+                    {#each geminiChoices as choice (choice.value)}
+                      <option value={choice.value}>{choice.label}</option>
+                    {/each}
+                  </select>
+                </SettingRow>
+              {/if}
+
               {#if voices.length > 0}
                 <SettingRow
                   label="Voice"
@@ -455,6 +506,7 @@
                 </SettingRow>
               {/if}
             </SettingGroup>
+            <VoiceModelNote hostId={agent.hostId} {engine} />
 
             {#if previewError?.engine === engine}
               <p class="iris-tint-err select-text rounded-lg px-3 py-2 text-xs" role="alert" data-voice-preview-error>

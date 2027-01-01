@@ -226,6 +226,7 @@ describe('the status bar', () => {
       'Hide GPU status',
       'Hide account usage',
       'Hide commits behind',
+      'Hide Hermes update note',
       'Hide Hermes version',
       'Hide Iris version',
     ]);

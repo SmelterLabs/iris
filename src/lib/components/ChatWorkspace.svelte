@@ -192,6 +192,7 @@
   import HeldMessageRow from './HeldMessageRow.svelte';
   import VoiceCallLine from './VoiceCallLine.svelte';
   import VoiceControl from './VoiceControl.svelte';
+  import VoiceModelNote from './VoiceModelNote.svelte';
   import { spokenLinesByTurn, type VoiceCall, type VoiceSpokenLine } from '../voice/call.svelte';
   import type { CallEngine, EngineChoice } from '../voice/engines';
   import { isNearScrollEnd } from '../textZoom';
@@ -5015,6 +5016,7 @@
 
         {#if voice}
           <VoiceCallLine call={voice.call} onRetry={onVoiceStart} />
+          <VoiceModelNote hostId={session.hostId} engine={voice.engines.chosen?.engine} />
         {/if}
         <!-- On a phone held upright the setup controls take a line of their own, where names
              shorten and scrolling sideways is only the last resort; the send actions follow

@@ -1,3 +1,4 @@
+import { describeHermesUpdates } from './hermesUpdates.svelte';
 import { describe, expect, it } from 'vitest';
 import { describeGpu } from './gpuStatus';
 import {
@@ -583,6 +584,9 @@ describe('narrow windows', () => {
         bridgePlugin: { state: 'behind', version: '0.13.0', expectedVersion: '0.14.0' },
       },
     ]) as StatusSegment,
+    describeHermesUpdates([{ hostId: 'host-studio', name: 'Studio', online: true, version: '1.0.0' }], {
+      'host-studio': { behind: 3, version: null, command: 'hermes update' },
+    }) as StatusSegment,
     describeUpdate(status) as StatusSegment,
     describeBehind(status) as StatusSegment,
     describeHermesVersion('2026.12.1', 'Local') as StatusSegment,

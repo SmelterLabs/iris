@@ -51,6 +51,7 @@ All routes also exist under `/p/<profile>`.
 | `GET /api/iris/sessions/running` | [Running Sessions Route](#running-sessions-route) |
 | `GET /api/iris/sessions/{id}/metrics` | [Session Metrics Route](#session-metrics-route) |
 | `GET /api/iris/system/gpu` | [GPU Status Route](#gpu-status-route) |
+| `GET /api/iris/hermes-update` | [Hermes Update Route](#hermes-update-route) |
 | `GET /api/iris/fs/dirs` | [Folder Listing Route](#folder-listing-route) |
 | `GET /api/iris/fs/tree`, `GET /api/iris/fs/git-status` | [File Tree Routes](#file-tree-routes) |
 | `GET /api/iris/fs/read` | [File Preview Route](#file-preview-route) |
@@ -138,6 +139,10 @@ Lets Iris act as one approval center for every turn that waits for a tool approv
 ## GPU Status Route
 
 `GET /api/iris/system/gpu` is a read-only, authenticated host-level route. The gateway reads NVIDIA telemetry through a persistent NVML library handle (re-initializing automatically on driver errors), falling back to the installed `nvidia-smi` utility with a two-second timeout when NVML is unavailable and caching empty probes for five minutes on hosts without supported GPUs, running the probe off its event loop. The response is `{"gpus": [...]}`, with one object per supported device containing `index`, `name`, `utilization` (percent), `memoryUsedBytes`, `memoryTotalBytes`, and `temperature` (degrees Celsius or null). A missing driver, unavailable utility or unsupported readings produce an empty list. The route accepts no device selection or executable input.
+
+## Hermes Update Route
+
+`GET /api/iris/hermes-update` is a read-only, authenticated host-level route for clients on the HTTP API: it answers whether this gateway's Hermes has an update, from Hermes's own passive check (kept for a day, off when `updates.check` is `false`). The response holds `update_available`, `behind` (commits, `-1` when the number is unknown, `null` when the check could not run), `source_version`, `rollback_to` and `update_command`, with the meaning they have in Hermes's `/api/hermes/update/check`. It never installs anything. A Hermes without an update check answers 404.
 
 ## Session Metrics Route
 

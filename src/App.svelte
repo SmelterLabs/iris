@@ -11,6 +11,8 @@
   import { historyFromMessages, VoiceCall } from './lib/voice/call.svelte';
   import { engineChoices, type CallEngine } from './lib/voice/engines';
   import { fetchVoiceLiveStatus, type VoiceLiveStatus } from './lib/voice/types';
+  import { voiceModelNews } from './lib/voice/modelNews.svelte';
+  import { hermesUpdates } from './lib/hermesUpdates.svelte';
   import ConfirmDialogHost from './lib/components/ConfirmDialogHost.svelte';
   import GatewayRestartGuardHost from './lib/components/GatewayRestartGuardHost.svelte';
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
@@ -617,6 +619,11 @@
     return hostHealth.find((h) => h.online && h.version) ?? hostHealth.find((h) => h.version) ?? null;
   });
 
+  $effect(() => {
+    const hosts = hostHealth;
+    untrack(() => hermesUpdates.check(hosts));
+  });
+
   async function refreshAppUpdateCheck(channel: UpdateChannel = updateChannel) {
     if (updateChecking) return;
     updateChecking = true;
@@ -1051,6 +1058,7 @@
   }
   function startVoiceCall(s: SessionSummary, engine: CallEngine) {
     voiceSessionKey = sessionKey(s);
+    voiceModelNews.dismiss(s.hostId, engine);
     void voiceCall.start(engine);
   }
   /** Agents whose gateway is known to take attachments with a steer. Unknown means no. */
@@ -1535,7 +1543,9 @@
     void selectedSessionKey;
     const agentId = voiceAgentId;
     if (!agentId || !voiceAgentConnected) return;
+    const hostId = untrack(() => selectedSession?.hostId);
     void fetchVoiceLiveStatus(agentId).then((status) => {
+      if (hostId) voiceModelNews.record(hostId, agentId, status);
       voiceStatusByAgent = { ...voiceStatusByAgent, [agentId]: status };
     });
   });
@@ -4175,6 +4185,7 @@
         if (updateCheckTimer) clearInterval(updateCheckTimer);
         updateCheckTimer = setInterval(() => {
           void refreshAppUpdateCheck(updateChannel);
+          hermesUpdates.check(hostHealth);
         }, 5 * 60 * 1000);
         agentSettings = parseAgentSettings(data.config.agentSettings);
         await restoreLocalSessionState(data.config, localStateReq);
