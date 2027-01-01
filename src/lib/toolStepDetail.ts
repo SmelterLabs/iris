@@ -260,20 +260,33 @@ function parseBoundedJson(raw: string | null): ParsedPayload {
  * Extracts a top-level string field from the beginning of an oversized or truncated JSON
  * object without parsing the whole payload.
  */
-function extractHeadStringField(raw: string | null, keys: readonly string[]): string | null {
-  if (!raw) return null;
+export function extractHeadStringField(raw: string | null, keys: readonly string[]): string | null {
+  if (!raw || keys.length === 0) return null;
   const head = raw.slice(0, 16_384);
-  for (const key of keys) {
-    const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`"${escapedKey}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`, 's');
-    const match = re.exec(head);
-    if (!match) continue;
+  const wanted = new Set(keys);
+  const found = new Map<string, string>();
+  // Match complete `"name": "string"` pairs and standalone strings in token order so escaped
+  // `"key": "val"` text inside a string value (including an unterminated tail) is skipped.
+  const re = /"((?:[^"\\]|\\.)*)"(?:\s*:\s*"((?:[^"\\]|\\.)*)")?|"(?:[^"\\]|\\.)*\\?$/gs;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(head)) !== null) {
+    const key = match[1];
+    const rawValue = match[2];
+    if (key === undefined || rawValue === undefined) continue;
+    if (!wanted.has(key) || found.has(key)) continue;
+    let decoded: string;
     try {
-      const decoded = JSON.parse(`"${match[1]}"`) as string;
-      if (decoded.trim()) return decoded;
+      decoded = JSON.parse(`"${rawValue}"`) as string;
     } catch {
-      if (match[1].trim()) return match[1];
+      decoded = rawValue;
     }
+    if (decoded.trim()) {
+      found.set(key, decoded);
+    }
+  }
+  for (const key of keys) {
+    const value = found.get(key);
+    if (value !== undefined) return value;
   }
   return null;
 }

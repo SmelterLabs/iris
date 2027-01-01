@@ -5,6 +5,7 @@ import {
   STEP_PARSE_MAX_CHARS,
   STEP_WRITE_MAX_LINES,
   buildToolStepDetail,
+  extractHeadStringField,
   looksBinary,
 } from './toolStepDetail';
 import { isPathInSessionChanges, sessionChangedFileKeys, type SessionTouchedFile } from './sessionChanges';
@@ -485,5 +486,46 @@ describe('sessionChangedFileKeys & isPathInSessionChanges', () => {
     expect(isPathInSessionChanges('/workspace/demo-app/src/theme.ts', '/workspace/demo-app', keys)).toBe(true);
     expect(isPathInSessionChanges('src/old.ts', '/workspace/demo-app', keys)).toBe(true);
     expect(isPathInSessionChanges('src/untouched.ts', '/workspace/demo-app', keys)).toBe(false);
+  });
+});
+
+describe('extractHeadStringField', () => {
+  it('picks the first non-blank key in keys order regardless of order in the text', () => {
+    const raw = '{"file_path": "src/second.ts", "path": "src/first.ts", "content": "cut off';
+    expect(extractHeadStringField(raw, ['path', 'file_path'])).toBe('src/first.ts');
+
+    const blankPreferred = '{"path": "   ", "file_path": "src/fallback.ts", "content": "cut off';
+    expect(extractHeadStringField(blankPreferred, ['path', 'file_path'])).toBe('src/fallback.ts');
+  });
+
+  it('decodes JSON escapes and falls back to raw text when decoding fails', () => {
+    const escaped = '{"path": "src\\\\dir\\/\\u0061\\"b.ts", "content": "cut off';
+    expect(extractHeadStringField(escaped, ['path'])).toBe('src\\dir/a"b.ts');
+
+    // Invalid escape sequence (`\q`) fails JSON.parse and falls back to the raw captured text.
+    const badEscape = '{"path": "src\\\\\\qfile.ts", "content": "cut off';
+    expect(extractHeadStringField(badEscape, ['path'])).toBe('src\\\\\\qfile.ts');
+  });
+
+  it('returns no value for a key whose string value is cut off mid-string', () => {
+    expect(extractHeadStringField('{"path": "src/unterminated', ['path'])).toBeNull();
+    expect(
+      extractHeadStringField('{"file_path": "src/complete.ts", "path": "src/unterminated', ['path', 'file_path']),
+    ).toBe('src/complete.ts');
+  });
+
+  it('ignores escaped key-value pairs inside another string value, including cut-off values', () => {
+    const closedContent =
+      '{"content": "example {\\"path\\": \\"x\\"}", "file_path": "src/real.ts", "tail": "cut off';
+    expect(extractHeadStringField(closedContent, ['path', 'file_path'])).toBe('src/real.ts');
+
+    const onlyInsideContent = '{"content": "example {\\"path\\": \\"x\\"}"}';
+    expect(extractHeadStringField(onlyInsideContent, ['path'])).toBeNull();
+
+    const cutOffContent = '{"content": "example {\\"path\\": \\"x\\" and cut off';
+    expect(extractHeadStringField(cutOffContent, ['path'])).toBeNull();
+
+    const cutOffTrailingSlash = '{"content": "example {\\"path\\": \\"x\\" \\';
+    expect(extractHeadStringField(cutOffTrailingSlash, ['path'])).toBeNull();
   });
 });
