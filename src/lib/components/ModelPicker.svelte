@@ -244,7 +244,7 @@
   {/if}
   {#if selectedPeerOnly}
     <span
-      class="shrink-0 text-[10px] italic iris-muted"
+      class="shrink-0 text-scaled-[10px] italic iris-muted"
       data-model-picker-peer-tag
       title="Seen on another profile on this host; not yet verified on this profile"
     >

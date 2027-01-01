@@ -245,7 +245,7 @@
     >
       <SidebarIcon name="folder" class="iris-dim" />
       {#if path}
-        <span id="{idPrefix}-path" class="min-w-0 flex-1 select-text break-all font-mono text-[11px] iris-ink">
+        <span id="{idPrefix}-path" class="min-w-0 flex-1 select-text break-all font-mono text-scaled-[11px] iris-ink">
           {path}
         </span>
       {:else}
@@ -286,13 +286,13 @@
   </div>
 
   {#if pickError}
-    <p class="text-[11px] leading-relaxed" style="color: var(--err-ink);" role="alert">{pickError}</p>
+    <p class="text-scaled-[11px] leading-relaxed" style="color: var(--err-ink);" role="alert">{pickError}</p>
   {/if}
 
   {#if showStatus && verdict.state !== 'empty'}
     {@const extraDuplicateHint = verdict.duplicate ? duplicateHint?.(verdict.duplicate) : null}
     <div
-      class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] leading-relaxed {toneColor ? '' : 'iris-dim'}"
+      class="flex flex-wrap items-center gap-x-2 gap-y-1 text-scaled-[11px] leading-relaxed {toneColor ? '' : 'iris-dim'}"
       style={toneColor ? `color: ${toneColor};` : undefined}
       role={verdict.state === 'error' ? 'alert' : 'status'}
     >
@@ -304,7 +304,7 @@
       {/if}
       {#if verdict.duplicate && onJump}
         {@const existing = verdict.duplicate}
-        <button type="button" class="iris-control px-2 py-0.5 text-[11px]" onclick={() => onJump(existing)}>
+        <button type="button" class="iris-control px-2 py-0.5 text-scaled-[11px]" onclick={() => onJump(existing)}>
           Go to {existing.name}
         </button>
       {/if}
@@ -325,7 +325,7 @@
   {/if}
 
   {#if typedOnly}
-    <p class="iris-tint-warn rounded-lg px-3 py-2 text-[11px] leading-relaxed">
+    <p class="iris-tint-warn rounded-lg px-3 py-2 text-scaled-[11px] leading-relaxed">
       Folders on {host?.name} cannot be browsed from here. That needs the iris-gateway-bridge plugin
       on its gateway, which is not installed or is out of date. Type the folder's full path as it is
       on that computer.
@@ -335,7 +335,7 @@
     <button
       type="button"
       data-nav
-      class="iris-focus-ring flex items-center gap-1 rounded-sm text-[11px] iris-dim hover:opacity-100"
+      class="iris-focus-ring flex items-center gap-1 rounded-sm text-scaled-[11px] iris-dim hover:opacity-100"
       aria-expanded={manualOpen}
       aria-controls="{idPrefix}-manual"
       {disabled}
@@ -356,7 +356,7 @@
           spellcheck="false"
           autocapitalize="off"
           autocomplete="off"
-          class="iris-input min-w-0 flex-1 px-2.5 py-1.5 font-mono text-[11px]"
+          class="iris-input min-w-0 flex-1 px-2.5 py-1.5 font-mono text-scaled-[11px]"
           placeholder={source === 'remote' ? `Full path on ${host?.name}` : '/workspace/demo-app'}
           aria-label={source === 'remote' ? `Folder path on ${host?.name}` : 'Folder path'}
           aria-invalid={manualError ? 'true' : undefined}
@@ -373,7 +373,7 @@
         />
         <button
           type="button"
-          class="iris-control shrink-0 px-2.5 py-1 text-[11px] disabled:opacity-50"
+          class="iris-control shrink-0 px-2.5 py-1 text-scaled-[11px] disabled:opacity-50"
           disabled={disabled || Boolean(manualError) || !manualText.trim()}
           onclick={applyManual}
         >
@@ -381,7 +381,7 @@
         </button>
       </div>
       {#if manualError}
-        <p id="{idPrefix}-manual-error" class="text-[11px] leading-relaxed" style="color: var(--err-ink);" role="alert">
+        <p id="{idPrefix}-manual-error" class="text-scaled-[11px] leading-relaxed" style="color: var(--err-ink);" role="alert">
           {manualError}
         </p>
       {/if}

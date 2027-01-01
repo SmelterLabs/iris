@@ -46,6 +46,7 @@ const UI: SettingsUiState = {
   chatWidth: 'wide',
   chatTextSize: 100,
   sidebarTextSize: 100,
+  appTextSize: 100,
   activityDetail: 'compact',
   showMessageTimestamps: false,
   showMessageUsage: true,

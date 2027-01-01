@@ -248,19 +248,19 @@
       <span class="font-semibold tracking-tight">{model.headline}</span>
 
       {#if model.shaBadge}
-        <span class="rounded border border-white/15 bg-black/25 px-1.5 py-0.5 font-mono text-[10.5px] opacity-90">
+        <span class="rounded border border-white/15 bg-black/25 px-1.5 py-0.5 font-mono text-scaled-[10.5px] opacity-90">
           {model.shaBadge}
         </span>
       {/if}
 
       {#if model.detail}
-        <span class="truncate text-[11px] opacity-80 compact:whitespace-normal compact:text-xs" title={model.detail}>
+        <span class="truncate text-scaled-[11px] opacity-80 compact:whitespace-normal compact:text-xs" title={model.detail}>
           {model.detail}
         </span>
       {/if}
 
       {#if model.activeRunsWarning}
-        <span class="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-900/60 px-2 py-0.5 text-[10.5px] font-medium text-amber-200">
+        <span class="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-900/60 px-2 py-0.5 text-scaled-[10.5px] font-medium text-amber-200">
           <span aria-hidden="true">⚠</span>
           {model.activeRunsWarning}
         </span>
@@ -269,19 +269,19 @@
 
     <div class="flex shrink-0 items-center gap-1.5 compact:min-w-0 compact:shrink compact:flex-wrap">
       {#if confirmingAction}
-        <span class="text-[11px] text-amber-200">
+        <span class="text-scaled-[11px] text-amber-200">
           {model.activeRunsWarning} — proceed?
         </span>
         <button
           type="button"
-          class="rounded px-2.5 py-1 text-[11px] font-semibold transition {primaryBtnClass}"
+          class="rounded px-2.5 py-1 text-scaled-[11px] font-semibold transition {primaryBtnClass}"
           onclick={() => confirmingAction && executeAction(confirmingAction)}
         >
           Confirm {confirmingAction.label}
         </button>
         <button
           type="button"
-          class="rounded border border-white/20 bg-black/25 px-2 py-1 text-[11px] text-zinc-200 hover:bg-black/40"
+          class="rounded border border-white/20 bg-black/25 px-2 py-1 text-scaled-[11px] text-zinc-200 hover:bg-black/40"
           onclick={() => (confirmingAction = null)}
         >
           Cancel
@@ -291,7 +291,7 @@
           <button
             type="button"
             disabled={model.secondaryAction.disabled || Boolean(pendingAction)}
-            class="rounded border border-white/20 bg-black/25 px-2.5 py-1 text-[11px] font-medium text-zinc-100 transition hover:bg-black/40 disabled:opacity-50"
+            class="rounded border border-white/20 bg-black/25 px-2.5 py-1 text-scaled-[11px] font-medium text-zinc-100 transition hover:bg-black/40 disabled:opacity-50"
             onclick={() => model.secondaryAction && handleActionClick(model.secondaryAction)}
           >
             {model.secondaryAction.label}
@@ -302,7 +302,7 @@
           <button
             type="button"
             disabled={model.primaryAction.disabled || Boolean(pendingAction)}
-            class="rounded px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-50 {primaryBtnClass}"
+            class="rounded px-2.5 py-1 text-scaled-[11px] font-semibold transition disabled:opacity-50 {primaryBtnClass}"
             onclick={() => model.primaryAction && handleActionClick(model.primaryAction)}
           >
             {model.primaryAction.label}

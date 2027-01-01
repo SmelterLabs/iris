@@ -43,7 +43,7 @@
           data-shortcut-id={row.id}
           class="flex items-center justify-between gap-4 px-4 py-2.5"
         >
-          <dt class="min-w-0 text-[13px] iris-text">
+          <dt class="min-w-0 text-scaled-[13px] iris-text">
             {row.description}
             {#if row.when}
               <span class="text-xs iris-dim">· {row.when}</span>
@@ -55,7 +55,7 @@
               <span class="inline-flex items-center gap-0.5">
                 {#each chord as cap, k}
                   {#if k > 0}<span class="text-xs iris-dim">+</span>{/if}
-                  <kbd class="iris-control px-2 py-0.5 font-mono text-[11px]">{cap}</kbd>
+                  <kbd class="iris-control px-2 py-0.5 font-mono text-scaled-[11px]">{cap}</kbd>
                 {/each}
               </span>
             {/each}

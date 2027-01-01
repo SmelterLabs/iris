@@ -48,7 +48,7 @@
 >
 {#if labelled}
   <!-- Hidden below the `lg` width; a hidden element still names the group. -->
-  <span id={labelId} class="hidden shrink-0 select-none text-[10.5px] iris-dim lg:inline" data-host-filter-label>
+  <span id={labelId} class="hidden shrink-0 select-none text-scaled-[10.5px] iris-dim lg:inline" data-host-filter-label>
     Hosts
   </span>
 {/if}
@@ -80,9 +80,9 @@
         <span class="h-1.5 w-1.5 rounded-full {hostDotClass(h)}"></span>
         <span>{h.name}</span>
         {#if h.online}
-          <span class="hidden font-mono text-[10px] iris-dim md:inline">{h.latencyMs}ms</span>
+          <span class="hidden font-mono text-scaled-[10px] iris-dim md:inline">{h.latencyMs}ms</span>
         {:else}
-          <span class="text-[10px]" style="color: var(--err-ink);">offline</span>
+          <span class="text-scaled-[10px]" style="color: var(--err-ink);">offline</span>
         {/if}
       </button>
     {/each}

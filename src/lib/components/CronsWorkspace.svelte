@@ -545,7 +545,7 @@
   <div class="iris-chat-header flex shrink-0 flex-wrap items-center justify-between gap-2 px-5 py-3 compact:px-3 compact:py-2">
     <div class="compact:min-w-0 compact:flex-1">
       <h1 class="text-sm font-semibold iris-ink">Scheduled Jobs <span class="compact:hidden">(All Hosts)</span></h1>
-      <p class="text-[11px] iris-dim">
+      <p class="text-scaled-[11px] iris-dim">
         {filteredJobs.length} of {jobs.length} job{jobs.length === 1 ? '' : 's'} across {hosts.length} host{hosts.length === 1 ? '' : 's'}
         {#if pendingAgents.length > 0}
           <span data-crons-pending> · Checking {pendingLabel}…</span>
@@ -660,7 +660,7 @@
   {/if}
 
   {#if errors.length > 0}
-    <div class="iris-tint-warn px-5 py-1.5 text-[11px]">
+    <div class="iris-tint-warn px-5 py-1.5 text-scaled-[11px]">
       Could not read jobs from {errors.length} agent{errors.length === 1 ? '' : 's'}: {errors.map((e) => e.agentName).join(', ')}
     </div>
   {/if}
@@ -705,7 +705,7 @@
               <div class="min-w-0 flex-1 compact:basis-full">
                 <div class="flex flex-wrap items-center gap-2">
                   {#if failed}
-                    <span class="iris-tint-err inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium">
+                    <span class="iris-tint-err inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-scaled-[10px] font-medium">
                       <span class="iris-dot-err h-1.5 w-1.5 rounded-full"></span>
                       Last run failed
                     </span>
@@ -713,7 +713,7 @@
                   <!-- After a failure the plain "scheduled" says nothing more. -->
                   {#if !failed || status !== 'scheduled'}
                     <span
-                      class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium {status === 'paused'
+                      class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-scaled-[10px] font-medium {status === 'paused'
                         ? 'iris-tint-warn'
                         : status === 'ended'
                           ? 'iris-pill iris-muted'
@@ -734,25 +734,25 @@
                   </span>
 
                   <span
-                    class="iris-agent-name inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                    class="iris-agent-name inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-scaled-[10px] font-medium"
                     style="{agentColorStyle(color)}; background-color: {color}24; box-shadow: inset 0 0 0 1px {color}44;"
                   >
                     {job.agentName}
                   </span>
 
-                  <span class="iris-pill px-2 py-0.5 text-[10px] iris-muted">
+                  <span class="iris-pill px-2 py-0.5 text-scaled-[10px] iris-muted">
                     {hostNameFor(job.hostId)}
                   </span>
 
                   <span
-                    class="iris-pill px-2 py-0.5 text-[10px] iris-text {schedule.plain ? '' : 'font-mono'}"
+                    class="iris-pill px-2 py-0.5 text-scaled-[10px] iris-text {schedule.plain ? '' : 'font-mono'}"
                     title={scheduleAsWritten(job)}
                     data-job-schedule
                   >
                     {schedule.text}
                   </span>
                   {#if extractTimezone(job)}
-                    <span class="iris-pill px-2 py-0.5 font-mono text-[10px] iris-muted">
+                    <span class="iris-pill px-2 py-0.5 font-mono text-scaled-[10px] iris-muted">
                       {extractTimezone(job)}
                     </span>
                   {/if}
@@ -765,12 +765,12 @@
                 {/if}
 
                 {#if stopped === 'paused' && job.pausedReason}
-                  <p class="mt-1 text-[11px]" style="color: var(--warn-ink);">
+                  <p class="mt-1 text-scaled-[11px]" style="color: var(--warn-ink);">
                     Paused reason: {job.pausedReason}
                   </p>
                 {/if}
 
-                <div class="mt-2 flex flex-wrap items-center gap-4 font-mono text-[10.5px] iris-dim">
+                <div class="mt-2 flex flex-wrap items-center gap-4 font-mono text-scaled-[10.5px] iris-dim">
                   <span>Next: <span class="iris-text">{stopped === 'paused' ? 'when resumed' : formatIsoShort(job.nextRunAt)}</span></span>
                   <span>Last: <span class="iris-muted">{formatIsoShort(job.lastRunAt)}</span></span>
                   {#if job.model}
@@ -813,7 +813,7 @@
               </div>
 
               <!-- Row Actions -->
-              <div class="flex shrink-0 items-center gap-1.5 text-[11px] compact:gap-2 compact:text-xs compact:[&>button]:px-3.5 compact:[&>button]:py-2">
+              <div class="flex shrink-0 items-center gap-1.5 text-scaled-[11px] compact:gap-2 compact:text-xs compact:[&>button]:px-3.5 compact:[&>button]:py-2">
                 <!-- The gateway refuses to run, pause or resume a job that used up its runs. -->
                 {#if stopped !== 'ended'}
                   <button
@@ -901,7 +901,7 @@
 
       <form class="space-y-3 text-xs" onsubmit={handleSaveModal}>
         <label class="block space-y-1">
-          <span class="text-[11px] font-medium iris-muted">Target Agent</span>
+          <span class="text-scaled-[11px] font-medium iris-muted">Target Agent</span>
           <select
             bind:value={formAgentId}
             disabled={editingJob !== null}
@@ -921,7 +921,7 @@
         </label>
 
         <label class="block space-y-1">
-          <span class="text-[11px] font-medium iris-muted">Name</span>
+          <span class="text-scaled-[11px] font-medium iris-muted">Name</span>
           <input
             bind:value={formName}
             type="text"
@@ -932,7 +932,7 @@
 
         <div class="grid grid-cols-2 gap-2 compact:grid-cols-1">
           <div class="space-y-1" role="group" aria-labelledby="cron-job-when">
-            <span id="cron-job-when" class="block text-[11px] font-medium iris-muted">When</span>
+            <span id="cron-job-when" class="block text-scaled-[11px] font-medium iris-muted">When</span>
             <div class="flex flex-wrap gap-1.5">
               {#each WHEN_MODES as { mode, label } (mode)}
                 <button
@@ -950,7 +950,7 @@
           </div>
 
           <label class="block space-y-1 compact:order-last">
-            <span class="text-[11px] font-medium iris-muted">Timezone (optional)</span>
+            <span class="text-scaled-[11px] font-medium iris-muted">Timezone (optional)</span>
             <input
               bind:value={formTimezone}
               type="text"
@@ -968,7 +968,7 @@
                 placeholder="0 9 * * 1-5"
                 class="iris-input min-w-0 flex-1 px-2.5 py-2 font-mono text-xs"
               />
-              <span class="basis-full text-[11px] iris-dim">
+              <span class="basis-full text-scaled-[11px] iris-dim">
                 {formCustomWords ?? 'Cron code (minute, hour, day, month, weekday), or an interval such as every 30m.'}
               </span>
             {:else}
@@ -1010,7 +1010,7 @@
         </div>
 
         <label class="block space-y-1">
-          <span class="text-[11px] font-medium iris-muted">Prompt</span>
+          <span class="text-scaled-[11px] font-medium iris-muted">Prompt</span>
           <textarea
             bind:value={formPrompt}
             rows="4"
@@ -1020,7 +1020,7 @@
         </label>
 
         {#if formError}
-          <div class="iris-tint-err rounded-lg px-3 py-2 text-[11px]">
+          <div class="iris-tint-err rounded-lg px-3 py-2 text-scaled-[11px]">
             {formError}
           </div>
         {/if}

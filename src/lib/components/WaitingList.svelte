@@ -166,7 +166,7 @@
       {#if onRefresh}
         <button
           type="button"
-          class="iris-control shrink-0 px-2.5 py-1 text-[11px] font-medium"
+          class="iris-control shrink-0 px-2.5 py-1 text-scaled-[11px] font-medium"
           data-coverage-refresh
           onclick={onRefresh}
         >
@@ -185,7 +185,7 @@
         {#if onRefresh}
           <button
             type="button"
-            class="iris-control px-2.5 py-1 text-[11px] font-medium"
+            class="iris-control px-2.5 py-1 text-scaled-[11px] font-medium"
             data-waiting-refresh
             onclick={onRefresh}
           >
@@ -227,7 +227,7 @@
               <span class="mt-0.5 shrink-0"><SessionStatusSymbol symbol="failed" label="Failed" /></span>
               <span class="min-w-0 flex-1">
                 <span class="flex items-baseline justify-between gap-3">
-                  <span class="min-w-0 text-[13px] leading-snug [overflow-wrap:anywhere]">
+                  <span class="min-w-0 text-scaled-[13px] leading-snug [overflow-wrap:anywhere]">
                     <span class="font-semibold iris-ink">{item.title}</span>
                     <span class="ml-1 text-xs iris-muted">{item.where}</span>
                   </span>

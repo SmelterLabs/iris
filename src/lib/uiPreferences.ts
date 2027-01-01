@@ -55,6 +55,7 @@ export const UI_KEY_SCOPE = {
   chatWidth: 'device',
   chatTextSize: 'device',
   sidebarTextSize: 'device',
+  appTextSize: 'device',
   sidebarWidth: 'device',
   sidebarCollapsed: 'device',
   rightRailOpen: 'device',

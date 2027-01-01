@@ -1,6 +1,7 @@
 /**
- * Text size ("zoom") of the two regions that can be sized independently: the chat area and
- * the session sidebar.
+ * Text size ("zoom") of the three regions that can be sized independently: the chat area,
+ * the session sidebar, and the rest of the app (top bar, status bar, workspace rail,
+ * Settings, dialogs and menus).
  *
  * A size is a whole percentage. It reaches CSS as the unitless custom property
  * `--iris-text-scale` on the region's root element, which also carries the class
@@ -8,14 +9,19 @@
  * row height and icon is derived from the property, so the region grows and shrinks in
  * proportion. Nothing here uses the webview's own page zoom.
  *
+ * The app region's scale is placed on `document.documentElement` (`<html>`) while
+ * `<body>` carries `.iris-text-scale` and `data-zoom-region="app"`, so `1rem` stays 16px
+ * (never double-scaling) and every portal, dialog and menu inherits the app size, while
+ * the chat and sidebar roots override `--iris-text-scale` with their own saved sizes.
+ *
  * The first half of this file is plain logic with no DOM dependency (limits, stepping,
  * wheel accumulation, scroll anchoring arithmetic). The second half wires that logic to
  * window events.
  */
 
-export type ZoomRegion = 'chat' | 'sidebar';
+export type ZoomRegion = 'chat' | 'sidebar' | 'app';
 
-export const ZOOM_REGIONS: readonly ZoomRegion[] = ['chat', 'sidebar'];
+export const ZOOM_REGIONS: readonly ZoomRegion[] = ['chat', 'sidebar', 'app'];
 
 export const TEXT_ZOOM_DEFAULT = 100;
 export const TEXT_ZOOM_MIN = 70;
@@ -27,8 +33,10 @@ export const TEXT_ZOOM_STEP = 10;
 export const TEXT_SCALE_PROPERTY = '--iris-text-scale';
 /** Attribute that marks a region's root element; its value is the `ZoomRegion`. */
 export const ZOOM_REGION_ATTRIBUTE = 'data-zoom-region';
+/** Storage key holding the last app text size so `index.html` applies it before first paint. */
+export const APP_TEXT_SIZE_STORAGE_KEY = 'iris.appTextSize';
 
-const REGION_LABELS: Record<ZoomRegion, string> = { chat: 'Chat', sidebar: 'Sidebar' };
+const REGION_LABELS: Record<ZoomRegion, string> = { chat: 'Chat', sidebar: 'Sidebar', app: 'App' };
 
 export function zoomRegionLabel(region: ZoomRegion): string {
   return REGION_LABELS[region];
@@ -65,15 +73,17 @@ export function textScaleStyle(percent: number): string {
   return `${TEXT_SCALE_PROPERTY}: ${clampTextZoom(percent) / 100};`;
 }
 
-/** The two sizes as stored in the `ui` section of the config file. */
+/** The three sizes as stored in the `ui` section of the config file. */
 export interface TextZoomLevels {
   chatTextSize: number;
   sidebarTextSize: number;
+  appTextSize: number;
 }
 
 const LEVEL_KEYS: Record<ZoomRegion, keyof TextZoomLevels> = {
   chat: 'chatTextSize',
   sidebar: 'sidebarTextSize',
+  app: 'appTextSize',
 };
 
 /** Config field that stores a region's size. */
@@ -81,15 +91,50 @@ export function textZoomKey(region: ZoomRegion): keyof TextZoomLevels {
   return LEVEL_KEYS[region];
 }
 
-/** Read both stored sizes; each falls back to 100 on its own. */
+/** Read all three stored sizes; each falls back to 100 on its own. */
 export function parseTextZoomLevels(ui: {
   chatTextSize?: unknown;
   sidebarTextSize?: unknown;
+  appTextSize?: unknown;
 }): TextZoomLevels {
   return {
     chatTextSize: parseTextZoom(ui.chatTextSize),
     sidebarTextSize: parseTextZoom(ui.sidebarTextSize),
+    appTextSize: parseTextZoom(ui.appTextSize),
   };
+}
+
+/** The app text size this webview was last given, until the saved preferences have been read. */
+export function rememberedAppTextSize(): number {
+  try {
+    const raw = localStorage.getItem(APP_TEXT_SIZE_STORAGE_KEY);
+    if (raw === null || raw === '') return TEXT_ZOOM_DEFAULT;
+    return parseTextZoom(Number(raw));
+  } catch {
+    return TEXT_ZOOM_DEFAULT;
+  }
+}
+
+/** Apply the app text size to the document root and remember it for the next startup paint. */
+export function applyAppTextSize(percent: number): void {
+  const clamped = clampTextZoom(percent);
+  try {
+    if (clamped === TEXT_ZOOM_DEFAULT) {
+      localStorage.removeItem(APP_TEXT_SIZE_STORAGE_KEY);
+    } else {
+      localStorage.setItem(APP_TEXT_SIZE_STORAGE_KEY, String(clamped));
+    }
+  } catch {
+    // No storage: next startup starts at 100% until preferences are read.
+  }
+  if (typeof document !== 'undefined') {
+    const root = document.documentElement;
+    if (clamped === TEXT_ZOOM_DEFAULT) {
+      root.style.removeProperty(TEXT_SCALE_PROPERTY);
+    } else {
+      root.style.setProperty(TEXT_SCALE_PROPERTY, String(clamped / 100));
+    }
+  }
 }
 
 /** What a zoom action asks for. */
@@ -127,12 +172,12 @@ export interface RegionLookupTarget {
 }
 
 export function parseZoomRegion(raw: unknown): ZoomRegion | null {
-  return raw === 'chat' || raw === 'sidebar' ? raw : null;
+  return raw === 'chat' || raw === 'sidebar' || raw === 'app' ? raw : null;
 }
 
 /**
- * The region an event target lies in, or null when it is outside both (top bar, banners,
- * Settings, dialogs, popup menus). A target that is not an element counts as outside.
+ * The region an event target lies in, or null when it is outside any marked region.
+ * A target that is not an element counts as outside.
  */
 export function zoomRegionOf(target: unknown): ZoomRegion | null {
   const candidate = target as Partial<RegionLookupTarget> | null | undefined;
@@ -328,6 +373,8 @@ export function captureReadingPosition(root: ParentNode, region: ZoomRegion): ()
   const restores: Array<() => void> = [];
 
   for (const scroller of scrollers) {
+    // `app` wraps `chat` and `sidebar` via `<body>`, so skip scrollers owned by an inner region.
+    if (zoomRegionOf(scroller) !== region) continue;
     const follows = scroller.getAttribute(ZOOM_SCROLL_ATTRIBUTE) === 'follow';
     if (follows && isNearScrollEnd(scroller.scrollHeight, scroller.scrollTop, scroller.clientHeight)) {
       restores.push(() => {

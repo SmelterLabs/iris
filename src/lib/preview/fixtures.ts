@@ -89,6 +89,7 @@ export function previewConfig(): IrisConfig {
       collapsedGroups: [],
       chatTextSize: 100,
       sidebarTextSize: 100,
+      appTextSize: 100,
       menuTransparency: 'glass',
       theme: 'dusk',
       autoResumeAfterRestart: true,

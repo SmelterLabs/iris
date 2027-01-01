@@ -19,15 +19,15 @@
 </script>
 
 <div class="min-w-0 space-y-1">
-  <label for={forId} class="block text-[11px] font-medium iris-muted">{label}</label>
+  <label for={forId} class="block text-scaled-[11px] font-medium iris-muted">{label}</label>
   {@render children()}
   {#if error}
-    <p id="{forId}-error" class="text-[11px] leading-relaxed" style="color: var(--err-ink);" role="alert">
+    <p id="{forId}-error" class="text-scaled-[11px] leading-relaxed" style="color: var(--err-ink);" role="alert">
       {error}
     </p>
   {:else if warning}
-    <p class="text-[11px] leading-relaxed" style="color: var(--warn-ink);">{warning}</p>
+    <p class="text-scaled-[11px] leading-relaxed" style="color: var(--warn-ink);">{warning}</p>
   {:else if hint}
-    <p class="text-[11px] leading-relaxed iris-dim">{hint}</p>
+    <p class="text-scaled-[11px] leading-relaxed iris-dim">{hint}</p>
   {/if}
 </div>

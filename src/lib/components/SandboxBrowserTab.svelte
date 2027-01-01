@@ -410,7 +410,7 @@
     <div class="iris-hairline-b flex min-h-9 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-2 py-1">
       {#if sandboxes.length > 1}
         <select
-          class="iris-input h-6 min-w-0 max-w-[11rem] flex-1 px-1.5 text-[11px]"
+          class="iris-input h-6 min-w-0 max-w-[11rem] flex-1 px-1.5 text-scaled-[11px]"
           aria-label="Sandbox"
           data-sandbox-selector
           value={sandbox.id}
@@ -421,13 +421,13 @@
           {/each}
         </select>
       {:else}
-        <span class="min-w-0 flex-1 truncate text-[11px] font-medium iris-text" title={sandbox.name}>
+        <span class="min-w-0 flex-1 truncate text-scaled-[11px] font-medium iris-text" title={sandbox.name}>
           {sandbox.name}
         </span>
       {/if}
 
       <span
-        class="inline-flex shrink-0 items-center gap-1.5 text-[11px] iris-muted"
+        class="inline-flex shrink-0 items-center gap-1.5 text-scaled-[11px] iris-muted"
         role="status"
         title={live?.message ?? reach.label}
         data-sandbox-reachability={reachabilityOf(live, checking)}
@@ -543,7 +543,7 @@
       )}
     {/if}
 
-    <div class="iris-hairline-t flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 px-2 py-1 text-[10.5px] iris-dim">
+    <div class="iris-hairline-t flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 px-2 py-1 text-scaled-[10.5px] iris-dim">
       <span class="min-w-0 flex-1 select-text truncate font-mono" title={sandbox.url}>{sandbox.url}</span>
       {#if sandbox.displayMode !== 'window'}
         <label class="inline-flex shrink-0 cursor-pointer items-center gap-1.5">

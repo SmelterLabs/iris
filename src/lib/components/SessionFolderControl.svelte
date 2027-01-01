@@ -153,22 +153,22 @@
       onclick={() => pick(kind === 'default' ? null : path)}
     >
       <span class="min-w-0">
-        <span class="block truncate text-[11.5px] {selected ? 'iris-ink' : 'iris-text'}">{name}</span>
+        <span class="block truncate text-scaled-[11.5px] {selected ? 'iris-ink' : 'iris-text'}">{name}</span>
         {#if path}
-          <span class="block truncate font-mono text-[10px] iris-dim" title={path}>{path}</span>
+          <span class="block truncate font-mono text-scaled-[10px] iris-dim" title={path}>{path}</span>
         {:else if hint}
-          <span class="block truncate text-[10px] iris-dim">{hint}</span>
+          <span class="block truncate text-scaled-[10px] iris-dim">{hint}</span>
         {/if}
       </span>
       {#if selected}
-        <span class="shrink-0 text-[10px] iris-accent-ink">selected</span>
+        <span class="shrink-0 text-scaled-[10px] iris-accent-ink">selected</span>
       {/if}
     </button>
   </div>
 {/snippet}
 
 {#snippet heading(text: string)}
-  <div class="px-1.5 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-wider iris-dim">
+  <div class="px-1.5 pb-0.5 pt-1.5 text-scaled-[10px] font-semibold uppercase tracking-wider iris-dim">
     {text}
   </div>
 {/snippet}
@@ -243,7 +243,7 @@
     {#snippet footer()}
       <!-- Under the list, not at its end: browsing stays one click away with many projects. -->
       <section aria-label="Another folder">
-        <div class="pb-1 pt-1 text-[10px] font-semibold uppercase tracking-wider iris-dim">
+        <div class="pb-1 pt-1 text-scaled-[10px] font-semibold uppercase tracking-wider iris-dim">
           Another folder
         </div>
         <FolderChooser

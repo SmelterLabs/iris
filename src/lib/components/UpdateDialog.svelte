@@ -220,12 +220,12 @@
     >
       <div class="flex shrink-0 items-start justify-between gap-3" data-dialog-head>
         <div>
-          <h2 id="iris-update-dialog-title" class="text-[15px] font-semibold iris-ink">
+          <h2 id="iris-update-dialog-title" class="text-scaled-[15px] font-semibold iris-ink">
             {plan.headline}
           </h2>
           <p class="mt-0.5 font-mono text-xs iris-muted">{plan.versionLine}</p>
         </div>
-        <span class="iris-badge text-[11px]">
+        <span class="iris-badge text-scaled-[11px]">
           {channelLabel(channel)}
         </span>
       </div>
@@ -262,7 +262,7 @@
           <p class="iris-tint-err rounded-lg px-3 py-2" role="alert">{checkError}</p>
         {:else}
           <div class="space-y-1.5">
-            <div class="text-[11px] font-medium uppercase tracking-wide iris-muted">
+            <div class="text-scaled-[11px] font-medium uppercase tracking-wide iris-muted">
               What happens next
             </div>
             <ul class="list-disc space-y-1 pl-4 iris-text">
@@ -276,13 +276,13 @@
         {#if !checking && !checkError && (otherGateways.updatable.length > 0 || otherGateways.manualOnly.length > 0)}
           <div class="iris-card-subtle space-y-2 rounded-lg px-3 py-2.5" data-update-other-gateways>
             <div class="flex items-center justify-between gap-2">
-              <div class="text-[11px] font-medium uppercase tracking-wide iris-muted">
+              <div class="text-scaled-[11px] font-medium uppercase tracking-wide iris-muted">
                 Other gateways
               </div>
               {#if otherGateways.updatable.length > 0}
                 <button
                   type="button"
-                  class="text-[11px] font-medium underline underline-offset-2 iris-text disabled:opacity-50"
+                  class="text-scaled-[11px] font-medium underline underline-offset-2 iris-text disabled:opacity-50"
                   disabled={applying}
                   data-update-select-all
                   onclick={() => toggleAllGateways(!allOtherGatewaysSelected)}
@@ -310,7 +310,7 @@
                     />
                     <span class="min-w-0 flex-1 leading-snug">
                       <span class="font-medium iris-ink">Also update {gw.hostName}</span>
-                      <span class="block text-[11px] iris-muted">
+                      <span class="block text-scaled-[11px] iris-muted">
                         {#if fromV && toV && fromV !== toV}
                           {fromV} → {toV} · waits until idle
                         {:else if gw.uncertainTarget}
@@ -325,7 +325,7 @@
                   </label>
                 {/each}
               </div>
-              <p class="text-[11px] leading-relaxed iris-dim">
+              <p class="text-scaled-[11px] leading-relaxed iris-dim">
                 Optional: remote gateways are only updated if you tick them. Each ticked gateway
                 waits until none of its agents is working before updating itself.
               </p>
@@ -334,7 +334,7 @@
               <div class="space-y-1 {otherGateways.updatable.length > 0 ? 'iris-hairline-t pt-2' : ''}">
                 {#each otherGateways.manualOnly as gw (gw.hostId)}
                   {@const fromV = fmtVer(gw.fromVersion)}
-                  <p class="text-[11px] leading-relaxed iris-muted" data-update-manual-gateway={gw.hostId}>
+                  <p class="text-scaled-[11px] leading-relaxed iris-muted" data-update-manual-gateway={gw.hostId}>
                     <span class="font-medium iris-text">{gw.hostName}</span>
                     {fromV ? ` (${fromV})` : ''} is too old to update itself.
                     <button

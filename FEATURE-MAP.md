@@ -569,7 +569,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Settings search** — find a page, a single setting or a keyboard shortcut by name and open it.
 - **Settings navigation** — sections under four headings, switched by mouse or keyboard; preferences and explicit forms save separately.
 - **Chat width** — choose one of four widths for the transcript and the message box, whose edges line up with the replies. Both shrink to fit beside open panels. [Long links and inline code wrap](src/dev/check_chat_links.py) while fenced code scrolls independently.
-- **Regional text zoom** — adjust and reset sidebar and chat independently by key, wheel or setting.
+- **Regional text zoom** — adjust and reset chat, sidebar and app text size (top bar, status bar, workspace rail, Settings, dialogs and menus) independently by key, wheel or setting, kept per device and applied before the first paint; code views, terminal output and HTML previews keep their own sizing rules. [Coverage check](src/lib/textZoomCoverage.test.ts)
 - **Surface contrast** — select popup transparency with system accessibility overrides.
 - **Themes** — Dusk (dark), Morning (light) or the system's choice, kept per device and applied before the first paint. [Theme checks](src/lib/theme.svelte.test.ts), [contrast checks](src/theme/theme.test.ts)
 - **Bundled fonts** — the same text and code fonts on every computer, [with their licences](src/assets/fonts/README.md).

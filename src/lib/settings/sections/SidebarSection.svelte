@@ -122,7 +122,7 @@
     {#snippet below()}
       {#if startupAgentMissing}
         <p class="flex w-full flex-wrap items-center gap-2 text-xs">
-          <span class="iris-tint-warn rounded px-1.5 py-0.5 text-[11px] font-medium">No longer available</span>
+          <span class="iris-tint-warn rounded px-1.5 py-0.5 text-scaled-[11px] font-medium">No longer available</span>
           <span class="iris-muted">The agent “{ui.startupAgentId}” was removed. The sidebar opens on All agents instead.</span>
           <button
             type="button"

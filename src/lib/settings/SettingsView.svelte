@@ -291,7 +291,7 @@
     data-settings-nav={section.id}
     aria-current={selected ? 'page' : undefined}
     tabindex={selected ? 0 : -1}
-    class="iris-row flex shrink-0 items-center gap-2.5 whitespace-nowrap px-2.5 py-1.5 text-left text-[13px] outline-none max-md:text-[15px] {selected
+    class="iris-row flex shrink-0 items-center gap-2.5 whitespace-nowrap px-2.5 py-1.5 text-left text-scaled-[13px] outline-none max-md:text-scaled-[15px] {selected
       ? 'iris-row-selected font-medium'
       : 'iris-wash-hover'}"
     onclick={() => openPage(section.id)}
@@ -299,10 +299,10 @@
     <SettingsIcon name={section.icon} size={15} class={selected ? 'opacity-100' : 'opacity-80'} />
     <span class="truncate">{section.label}</span>
     {#if updateAvailable && section.id === STATUS_SECTION.id}
-      <span class="iris-tint-accent ml-auto rounded-full px-2 py-0.5 text-[11px]" data-settings-update>Update available</span>
+      <span class="iris-tint-accent ml-auto rounded-full px-2 py-0.5 text-scaled-[11px]" data-settings-update>Update available</span>
     {/if}
     {#if bridgeAttention && section.id === 'gateways'}
-      <span class="iris-tint-warn ml-auto rounded-full px-2 py-0.5 text-[11px]" data-settings-bridge-update>{bridgeAttention}</span>
+      <span class="iris-tint-warn ml-auto rounded-full px-2 py-0.5 text-scaled-[11px]" data-settings-bridge-update>{bridgeAttention}</span>
     {/if}
     {#if viewport.narrow}
       <SidebarIcon name="chevron" size={12} class="ml-auto iris-dim" />
@@ -321,7 +321,7 @@
 >
   {#if showList}
   <div
-    class="iris-sidebar flex min-h-0 flex-1 flex-col gap-1.5 p-2.5 md:w-[232px] md:flex-none md:px-3 md:py-3.5"
+    class="iris-sidebar flex min-h-0 flex-1 flex-col gap-1.5 p-2.5 md:w-[clamp(224px,calc(224px*min(var(--iris-text-scale,1),1.3)),276px)] md:flex-none md:px-3 md:py-3.5"
     data-settings-list
   >
     {#if viewport.narrow}
@@ -349,7 +349,7 @@
         aria-activedescendant={results.length > 0 ? `settings-result-${highlighted}` : undefined}
         autocomplete="off"
         spellcheck="false"
-        class="iris-input w-full py-1.5 pl-8 pr-2.5 text-xs compact:text-[16px]"
+        class="iris-input w-full py-1.5 pl-8 pr-2.5 text-xs"
         oninput={() => (highlighted = 0)}
         onkeydown={handleSearchKeydown}
       />
@@ -374,8 +374,8 @@
               : 'iris-wash-hover'}"
             onclick={() => openResult(i)}
           >
-            <span class="block text-[13px] iris-ink">{result.label}</span>
-            <span class="mt-0.5 block text-[11px] iris-dim">{result.detail}</span>
+            <span class="block text-scaled-[13px] iris-ink">{result.label}</span>
+            <span class="mt-0.5 block text-scaled-[11px] iris-dim">{result.detail}</span>
           </button>
         {/each}
       </div>
@@ -394,7 +394,7 @@
           >
             <div
               id="settings-group-{group.name}"
-              class="shrink-0 px-2.5 pb-1 text-[11px] font-medium iris-dim max-md:text-xs {groupIndex === 0
+              class="shrink-0 px-2.5 pb-1 text-scaled-[11px] font-medium iris-dim max-md:text-xs {groupIndex === 0
                 ? 'pt-2'
                 : 'pt-3.5'}"
             >
@@ -421,7 +421,7 @@
         {/if}
       </nav>
     {/if}
-    <p class="px-2 text-[11px] iris-dim {searching && results.length === 0 ? '' : 'sr-only'}" role="status">
+    <p class="px-2 text-scaled-[11px] iris-dim {searching && results.length === 0 ? '' : 'sr-only'}" role="status">
       {#if searching}
         {results.length === 0
           ? `No setting matches “${query.trim()}”.`
@@ -455,7 +455,7 @@
       </div>
     {/if}
 
-    <div bind:this={pageEl} class="min-h-0 flex-1 overflow-y-auto px-4 py-5 pb-16 sm:px-8 sm:py-[30px]">
+    <div bind:this={pageEl} data-zoom-scroll="keep" class="min-h-0 flex-1 overflow-y-auto px-4 py-5 pb-16 sm:px-8 sm:py-[30px]">
       <div class="mx-auto w-full max-w-[740px]" data-settings-column>
         {#if subpage}
           <nav aria-label="Breadcrumb" class="mb-2 flex items-center text-xs">
@@ -474,12 +474,12 @@
 
         <header class="mb-[22px] flex items-start justify-between gap-4">
           <div class="min-w-0 flex-1">
-            <h1 class="flex items-center gap-2.5 text-[21px] font-semibold leading-[1.25] tracking-[-0.01em] iris-ink">{#if subpage?.color}<span
+            <h1 class="flex items-center gap-2.5 text-scaled-[21px] font-semibold leading-[1.25] tracking-[-0.01em] iris-ink">{#if subpage?.color}<span
                 class="iris-agent-dot h-2.5 w-2.5 shrink-0 rounded-full"
                 style={agentColorStyle(subpage.color)}
                 aria-hidden="true"
               ></span>{/if}<span class="truncate">{subpage ? subpage.title : active.label}</span></h1>
-            <p class="mt-1 text-[13px] leading-relaxed iris-muted">
+            <p class="mt-1 text-scaled-[13px] leading-relaxed iris-muted">
               {subpage ? subpage.subtitle : active.summary}
             </p>
           </div>
@@ -504,7 +504,7 @@
                 title="Close settings (Esc or {shortcutLabel})"
               >
                 Close
-                <kbd class="hidden font-mono text-[11px] iris-dim sm:inline compact:hidden">Esc</kbd>
+                <kbd class="hidden font-mono text-scaled-[11px] iris-dim sm:inline compact:hidden">Esc</kbd>
               </button>
             {/if}
           </div>

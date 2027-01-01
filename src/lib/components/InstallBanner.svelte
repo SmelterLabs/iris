@@ -10,7 +10,7 @@
 
 {#if advice}
   <div
-    class="iris-hairline-b flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 text-xs compact:text-[13px]"
+    class="iris-hairline-b flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 text-xs compact:text-scaled-[13px]"
     role="region"
     aria-label="Install Iris"
     data-install-banner={advice.how}

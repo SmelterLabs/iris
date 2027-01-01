@@ -150,7 +150,7 @@
               data-status={hermesMissing ? 'failed' : 'ok'}
             >
               <span
-                class="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold {hermesMissing
+                class="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-scaled-[10px] font-semibold {hermesMissing
                   ? 'iris-tint-warn'
                   : 'iris-tint-ok'}"
                 aria-hidden="true"
@@ -200,7 +200,7 @@
             data-status={readiness.connected ? 'ok' : hermesMissing ? 'pending' : 'failed'}
           >
             <span
-              class="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold {readiness.connected
+              class="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-scaled-[10px] font-semibold {readiness.connected
                 ? 'iris-tint-ok'
                 : hermesMissing
                   ? 'iris-pill iris-dim'
@@ -306,7 +306,7 @@
             data-status={readiness.modelReady ? 'ok' : readiness.connected ? 'failed' : 'pending'}
           >
             <span
-              class="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold {readiness.modelReady
+              class="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-scaled-[10px] font-semibold {readiness.modelReady
                 ? 'iris-tint-ok'
                 : readiness.connected
                   ? 'iris-tint-warn'
@@ -359,7 +359,7 @@
               data-status="optional"
             >
               <span
-                class="iris-pill mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] iris-dim"
+                class="iris-pill mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-scaled-[10px] iris-dim"
                 aria-hidden="true"
               >
                 +

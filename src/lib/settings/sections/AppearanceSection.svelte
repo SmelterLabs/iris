@@ -97,6 +97,19 @@
       onChange={(sidebarTextSize) => onUiChange({ sidebarTextSize })}
     />
   </SettingRow>
+
+  <SettingRow
+    label="App text size"
+    description={viewport.compact
+      ? `Top bar, workspace rail, Settings, dialogs and menus. ${sizeRange}.`
+      : `Top bar, status bar, rail, Settings and menus. Or hold ${modifier} and scroll over them.`}
+  >
+    <TextSizeControl
+      label="App text size"
+      value={ui.appTextSize}
+      onChange={(appTextSize) => onUiChange({ appTextSize })}
+    />
+  </SettingRow>
 </SettingGroup>
 
 <!-- A phone has no status bar: its readings are the Status page. -->
@@ -119,13 +132,13 @@
   >
     <summary class="iris-setting-disclosure-summary" data-setting-row>
       <div class="min-w-0 flex-1">
-        <div class="text-[13px] font-medium leading-[1.35] iris-ink">What it shows</div>
+        <div class="text-scaled-[13px] font-medium leading-[1.35] iris-ink">What it shows</div>
         <p class="mt-0.5 text-xs leading-[1.45] iris-muted">
           GPU status, tokens, speed, versions and {HIDEABLE_STATUS_ITEMS.length - 4} more.
         </p>
       </div>
       <div class="ml-auto flex shrink-0 items-center gap-2">
-        <span class="iris-pill px-2 py-0.5 text-[11px] iris-muted" data-status-bar-count>
+        <span class="iris-pill px-2 py-0.5 text-scaled-[11px] iris-muted" data-status-bar-count>
           {shownItemCount} of {HIDEABLE_STATUS_ITEMS.length} on
         </span>
         <SidebarIcon name="chevron" size={12} class="iris-setting-disclosure-chevron shrink-0" />

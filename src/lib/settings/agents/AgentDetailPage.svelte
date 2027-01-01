@@ -528,7 +528,7 @@
         data-agent-default
       >
         <div class="min-w-[12rem] flex-1">
-          <label for="{idPrefix}-default" class="text-[13px] font-medium iris-ink">Default model</label>
+          <label for="{idPrefix}-default" class="text-scaled-[13px] font-medium iris-ink">Default model</label>
           <p class="mt-0.5 text-xs leading-relaxed iris-muted">
             {#if ownDefault}
               Changed for {agent.name} ·
@@ -582,7 +582,7 @@
         </div>
         {#if ownDefaultMissing && ownDefault}
           <p class="w-full text-xs" data-agent-warning="default">
-            <span class="iris-tint-warn rounded px-1.5 py-0.5 text-[11px] font-medium">Not offered</span>
+            <span class="iris-tint-warn rounded px-1.5 py-0.5 text-scaled-[11px] font-medium">Not offered</span>
             <span class="iris-muted">
               {hostName} no longer offers {nameOf(ownDefault)}. The choice is kept and skipped: new
               sessions start on {startsOn}.
@@ -590,7 +590,7 @@
           </p>
         {:else if globalDefaultMissing && settings.global.defaultModel}
           <p class="w-full text-xs" data-agent-warning="default">
-            <span class="iris-tint-warn rounded px-1.5 py-0.5 text-[11px] font-medium">Not offered</span>
+            <span class="iris-tint-warn rounded px-1.5 py-0.5 text-scaled-[11px] font-medium">Not offered</span>
             <span class="iris-muted">
               {hostName} does not offer the global default, {nameOf(settings.global.defaultModel)}, so
               this agent starts on its gateway's own default.
@@ -608,7 +608,7 @@
       >
         <div class="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
           <div class="min-w-[12rem] flex-1">
-            <div class="text-[13px] font-medium iris-ink">Fallback models</div>
+            <div class="text-scaled-[13px] font-medium iris-ink">Fallback models</div>
             <p class="mt-0.5 text-xs leading-relaxed iris-muted">
               {#if checking}
                 <span role="status">Checking fallbacks on {hostName}…</span>
@@ -731,14 +731,14 @@
               >
                 {#each entries as entry, i (entry.model.provider + '\u0000' + entry.model.model)}
                   <li class="flex flex-wrap items-center gap-1.5 text-xs iris-muted" data-fallback-state={entry.state}>
-                    <span class="w-4 shrink-0 text-right font-mono text-[11px] iris-dim">{i + 1}</span>
+                    <span class="w-4 shrink-0 text-right font-mono text-scaled-[11px] iris-dim">{i + 1}</span>
                     <ModelLabel model={entry.model.model} provider={entry.model.provider} />
                     {#if entry.state === 'missing'}
-                      <span class="iris-tint-warn rounded px-1.5 py-0.5 text-[11px] font-medium" data-agent-warning="fallback">
+                      <span class="iris-tint-warn rounded px-1.5 py-0.5 text-scaled-[11px] font-medium" data-agent-warning="fallback">
                         Not listed by {hostName}
                       </span>
                     {:else if entry.state === 'duplicate'}
-                      <span class="iris-pill px-1.5 py-0.5 text-[11px] iris-dim">same as default · skipped</span>
+                      <span class="iris-pill px-1.5 py-0.5 text-scaled-[11px] iris-dim">same as default · skipped</span>
                     {/if}
                   </li>
                 {/each}
@@ -780,7 +780,7 @@
       >
         <div class="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5">
           <div class="min-w-[12rem] flex-1">
-            <label for="{idPrefix}-subagent" class="text-[13px] font-medium iris-ink">
+            <label for="{idPrefix}-subagent" class="text-scaled-[13px] font-medium iris-ink">
               Sub-agent model
             </label>
             <p class="mt-0.5 text-xs leading-relaxed iris-muted">
@@ -917,7 +917,7 @@
 
         {#if ownSubagentMissing && ownSubagent?.model}
           <p class="mt-1.5 text-xs" data-agent-warning="subagent">
-            <span class="iris-tint-warn rounded px-1.5 py-0.5 text-[11px] font-medium">Not offered</span>
+            <span class="iris-tint-warn rounded px-1.5 py-0.5 text-scaled-[11px] font-medium">Not offered</span>
             <span class="iris-muted">
               {hostName} does not offer {modelDisplayName(ownSubagent.model.model, { provider: ownSubagent.model.provider })}.
               The saved choice is kept while sub-agents fall back to this agent's model.
@@ -925,7 +925,7 @@
           </p>
         {:else if globalSubagentMissing && globalSubagent.model}
           <p class="mt-1.5 text-xs" data-agent-warning="subagent">
-            <span class="iris-tint-warn rounded px-1.5 py-0.5 text-[11px] font-medium">Not offered</span>
+            <span class="iris-tint-warn rounded px-1.5 py-0.5 text-scaled-[11px] font-medium">Not offered</span>
             <span class="iris-muted">
               {hostName} does not offer the global sub-agent model,
               {modelDisplayName(globalSubagent.model.model, { provider: globalSubagent.model.provider })},
@@ -934,7 +934,7 @@
           </p>
         {:else if hostSubagentMissing && hostDelegation.defaults.model}
           <p class="mt-1.5 text-xs" data-agent-warning="subagent">
-            <span class="iris-tint-warn rounded px-1.5 py-0.5 text-[11px] font-medium">Not offered</span>
+            <span class="iris-tint-warn rounded px-1.5 py-0.5 text-scaled-[11px] font-medium">Not offered</span>
             <span class="iris-muted">
               {hostName} does not list
               {modelDisplayName(hostDelegation.defaults.model.model, { provider: hostDelegation.defaults.model.provider })}
@@ -1051,7 +1051,7 @@
         {#if showComputerUse && cuEnabled && cuEditable}
           <div class="px-4 py-3.5" data-setting-row data-computer-use-scope>
             <div class="flex flex-wrap items-baseline justify-between gap-2">
-              <div class="text-[13px] font-medium iris-ink">Computer use tools</div>
+              <div class="text-scaled-[13px] font-medium iris-ink">Computer use tools</div>
               <span class="text-xs iris-muted" data-computer-use-scope-summary>{cuScopeSummary}</span>
             </div>
             <div class="mt-3">

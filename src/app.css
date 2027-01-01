@@ -1669,6 +1669,20 @@
   font-size: calc(1rem * var(--iris-text-scale, 1));
 }
 
+/* On the outer app shell, cap spacing growth gently so large text sizes (150%–200%) keep
+   generous reading space on 900x600 and phone screens while chat and sidebar keep their own
+   `.iris-text-scale` rules. Tight single-row chrome bars cap text growth above 150%. */
+body[data-zoom-region='app'] {
+  --spacing: calc(0.25rem * min(var(--iris-text-scale, 1), 1.35));
+}
+
+.iris-topbar,
+.iris-rail-strip {
+  --text-xs: calc(0.75rem * min(var(--iris-text-scale, 1), 1.5));
+  --text-sm: calc(0.875rem * min(var(--iris-text-scale, 1), 1.5));
+  --text-base: calc(1rem * min(var(--iris-text-scale, 1), 1.5));
+}
+
 /* A pixel font size that follows the region's text size: text-scaled-[11px]. */
 @utility text-scaled-* {
   font-size: calc(--value([length]) * var(--iris-text-scale, 1));
@@ -1763,23 +1777,23 @@
   [data-sidebar-drawer] :is(.iris-pill, .iris-pill-active) {
     min-height: 2.25rem;
     padding-inline: 0.75rem;
-    font-size: 12.5px;
+    font-size: calc(12.5px * min(var(--iris-text-scale, 1), 1.5));
   }
 
   [data-sidebar-drawer] .iris-btn-primary {
     min-height: 2.5rem;
     padding-inline: 0.875rem;
-    font-size: 13px;
+    font-size: calc(13px * min(var(--iris-text-scale, 1), 1.5));
   }
 
   [data-sidebar-drawer] .iris-input {
     min-height: 2.5rem;
-    font-size: 16px;
+    font-size: max(16px, calc(14px * var(--iris-text-scale, 1)));
   }
 
   .iris-md .iris-code-copy {
     padding: 0.45rem 0.85rem;
-    font-size: 12px;
+    font-size: calc(12px * min(var(--iris-text-scale, 1), 1.5));
   }
 
   /* The two rows of the message box. Its buttons are 44px high at every text size, and a label that stops
@@ -1928,7 +1942,7 @@
 
   [data-composer-actions] :is(.iris-btn-info, .iris-btn-danger, .iris-pill, .iris-pill-active) {
     padding-inline: 4px;
-    font-size: 13px;
+    font-size: min(calc(13px * var(--iris-text-scale, 1)), 16px);
   }
 
   [data-composer-actions] [data-context-ring] {

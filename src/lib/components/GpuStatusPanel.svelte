@@ -175,13 +175,13 @@
               {#if canUnload(entry)}
                 <button
                   type="button"
-                  class="iris-control shrink-0 px-2 py-1 text-[10px]"
+                  class="iris-control shrink-0 px-2 py-1 text-scaled-[10px]"
                   disabled={busy !== null || pending !== null}
                   aria-label={`Unload ${modelAccessibleName(entry.binding.model, { provider: entry.binding.endpointId })}`}
                   onclick={() => requestUnload(host.hostId, entry)}
                 >Unload</button>
               {:else}
-                <span class="shrink-0 text-[10px] iris-dim" title="Add a stop command under Local commands to unload this model from Iris.">No stop command</span>
+                <span class="shrink-0 text-scaled-[10px] iris-dim" title="Add a stop command under Local commands to unload this model from Iris.">No stop command</span>
               {/if}
             </div>
           {/each}

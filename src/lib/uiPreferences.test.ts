@@ -33,6 +33,7 @@ const SERVER: UiPreferences = {
   chatWidth: 'wide',
   chatTextSize: 100,
   sidebarTextSize: 100,
+  appTextSize: 100,
   sidebarWidth: 320,
   sidebarCollapsed: false,
   rightRailOpen: false,
@@ -99,6 +100,7 @@ describe('the split of the saved interface preferences', () => {
   it('keeps the arrangement of a screen on the device and the workspace shared', () => {
     expect([...deviceKeys].sort()).toEqual(
       [
+        'appTextSize',
         'chatTextSize',
         'chatWidth',
         'density',

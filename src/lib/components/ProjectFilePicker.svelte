@@ -175,7 +175,7 @@
       <div class="mb-2 flex items-start justify-between gap-3">
         <div class="min-w-0">
           <h2 id="project-file-picker-title" class="text-sm font-semibold iris-ink">Add from the project</h2>
-          <p class="truncate font-mono text-[11px] iris-dim" title={root}>{root} · {hostName}</p>
+          <p class="truncate font-mono text-scaled-[11px] iris-dim" title={root}>{root} · {hostName}</p>
         </div>
         <button
           type="button"
@@ -204,7 +204,7 @@
           aria-controls="project-file-picker-list"
           aria-activedescendant={entries[highlight] ? `project-file-entry-${highlight}` : undefined}
         />
-        {#if loading}<span class="shrink-0 text-[10.5px] iris-dim">Searching…</span>{/if}
+        {#if loading}<span class="shrink-0 text-scaled-[10.5px] iris-dim">Searching…</span>{/if}
       </label>
 
       <div
@@ -256,22 +256,22 @@
               </span>
               <SidebarIcon name={entry.kind === 'folder' ? 'folder' : 'file'} size={13} class="iris-dim" />
               <span class="shrink-0 text-xs font-medium iris-ink compact:min-w-0 compact:shrink compact:truncate">{entry.name}</span>
-              <span class="min-w-0 flex-1 truncate font-mono text-[10.5px] iris-dim">{entry.path}</span>
+              <span class="min-w-0 flex-1 truncate font-mono text-scaled-[10.5px] iris-dim">{entry.path}</span>
               {#if isAttached}
-                <span class="shrink-0 text-[10px] iris-dim">attached</span>
+                <span class="shrink-0 text-scaled-[10px] iris-dim">attached</span>
               {:else if entry.kind === 'file' && entry.size !== null}
-                <span class="shrink-0 text-[10px] iris-dim">{formatBytes(entry.size)}</span>
+                <span class="shrink-0 text-scaled-[10px] iris-dim">{formatBytes(entry.size)}</span>
               {/if}
             </button>
           {/each}
           {#if outcome?.truncated}
-            <p class="px-2 py-1.5 text-[10.5px] iris-dim">More match than are listed. Type more to narrow the search.</p>
+            <p class="px-2 py-1.5 text-scaled-[10.5px] iris-dim">More match than are listed. Type more to narrow the search.</p>
           {/if}
         {/if}
       </div>
 
       <div class="iris-hairline-t mt-2 flex items-center justify-between gap-3 pt-2.5">
-        <span class="min-w-0 truncate text-[10.5px] iris-dim compact:whitespace-normal">
+        <span class="min-w-0 truncate text-scaled-[10.5px] iris-dim compact:whitespace-normal">
           {viewport.compact ? 'Tap to choose.' : 'Up/Down to move · Enter to choose · Ctrl+Enter to attach.'} The agent opens these by path; nothing is copied.
         </span>
         <div class="flex shrink-0 items-center gap-2">

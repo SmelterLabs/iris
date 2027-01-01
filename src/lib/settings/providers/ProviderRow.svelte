@@ -365,10 +365,10 @@
   <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
     <div class="min-w-0 flex-1">
       <div class="flex flex-wrap items-center gap-1.5">
-        <LabIcon icon={brand.icon} label={brand.iconLabel} class="text-[13px] iris-ink" />
-        <span class="truncate text-[13px] font-medium iris-ink">{view.name}</span>
+        <LabIcon icon={brand.icon} label={brand.iconLabel} class="text-scaled-[13px] iris-ink" />
+        <span class="truncate text-scaled-[13px] font-medium iris-ink">{view.name}</span>
         {#if view.isCurrent}
-          <span class="iris-pill px-1.5 py-0.5 text-[10px]" title="The gateway's default provider">Default</span>
+          <span class="iris-pill px-1.5 py-0.5 text-scaled-[10px]" title="The gateway's default provider">Default</span>
         {/if}
       </div>
       {#if view.modelCount > 0 || view.hint || view.expiry || view.keyEnv || hiddenPoolIssue}
@@ -401,7 +401,7 @@
     </div>
     <div class="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
       {#if view.state !== 'signed_out' || allHiddenSignedOut}
-        <span class="rounded-full px-2 py-0.5 text-[11px] font-medium {stateClass}">
+        <span class="rounded-full px-2 py-0.5 text-scaled-[11px] font-medium {stateClass}">
           {statusPillLabel}
         </span>
       {/if}
@@ -649,7 +649,7 @@
                 }}
               />
             {:else}
-              <div class="truncate text-[13px] font-medium iris-ink max-md:whitespace-normal max-md:[overflow-wrap:anywhere]">
+              <div class="truncate text-scaled-[13px] font-medium iris-ink max-md:whitespace-normal max-md:[overflow-wrap:anywhere]">
                 {account.label}
               </div>
             {/if}
@@ -691,7 +691,7 @@
                 </button>
               {/if}
               {#if account.active && !isSignedOut(account)}
-                <span class="iris-tint-ok rounded-full px-2.5 py-0.5 text-[11px] font-medium">
+                <span class="iris-tint-ok rounded-full px-2.5 py-0.5 text-scaled-[11px] font-medium">
                   In use
                 </span>
               {:else if onPromoteAccount}

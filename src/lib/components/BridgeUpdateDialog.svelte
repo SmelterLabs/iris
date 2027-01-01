@@ -101,7 +101,7 @@
         Update bridge plugin on {hostName}
       </h2>
       {#if plan}
-        <span class="iris-pill px-2 py-0.5 text-[10.5px] iris-muted">{channelLabel}</span>
+        <span class="iris-pill px-2 py-0.5 text-scaled-[10.5px] iris-muted">{channelLabel}</span>
       {/if}
     </div>
 
@@ -110,13 +110,13 @@
         <p class="iris-muted">Checking running chats and background tasks on {hostName}…</p>
       {:else if plan}
         <div class="iris-card-subtle rounded-lg px-3 py-2" data-bridge-update-versions>
-          <div class="flex flex-wrap items-center gap-1.5 font-mono text-[11.5px] iris-ink">
+          <div class="flex flex-wrap items-center gap-1.5 font-mono text-scaled-[11.5px] iris-ink">
             <span>{fromLabel}</span>
             <span class="iris-dim" aria-hidden="true">→</span>
             <span class="font-medium">{toLabel}</span>
           </div>
           {#if plan.behindAgents.length > 0}
-            <div class="mt-1 text-[11px] iris-muted">
+            <div class="mt-1 text-scaled-[11px] iris-muted">
               Behind on {plan.behindAgents.join(', ')}.
             </div>
           {/if}
@@ -140,45 +140,45 @@
           </p>
         {:else}
           <div class="space-y-1.5" data-bridge-update-work>
-            <div class="text-[11px] font-medium iris-muted">
+            <div class="text-scaled-[11px] font-medium iris-muted">
               Work a restart on {hostName} would interrupt
             </div>
             {#if !hasRunningWork}
-              <p class="iris-dim text-[11.5px]">
+              <p class="iris-dim text-scaled-[11.5px]">
                 No running chats or background tasks detected on this host.
               </p>
             {:else}
               {#if runningChats.length > 0}
                 <ul class="space-y-1" data-bridge-running-chats>
                   {#each runningChats as chat (`${chat.agentId}:${chat.sessionId}`)}
-                    <li class="iris-card-subtle rounded-lg px-2.5 py-1.5 text-[11.5px]">
+                    <li class="iris-card-subtle rounded-lg px-2.5 py-1.5 text-scaled-[11.5px]">
                       <div class="flex items-baseline justify-between gap-2">
                         <span class="min-w-0 truncate font-medium iris-ink">
                           {chat.title?.trim() || chat.sessionId}
                         </span>
-                        <span class="shrink-0 text-[10.5px] iris-dim">Running chat</span>
+                        <span class="shrink-0 text-scaled-[10.5px] iris-dim">Running chat</span>
                       </div>
-                      <div class="truncate text-[10.5px] iris-muted">{chat.agentName}</div>
+                      <div class="truncate text-scaled-[10.5px] iris-muted">{chat.agentName}</div>
                     </li>
                   {/each}
                 </ul>
               {/if}
               {#if extraActiveRuns > 0}
-                <p class="iris-tint-warn rounded-lg px-2.5 py-1.5 text-[11px]">
+                <p class="iris-tint-warn rounded-lg px-2.5 py-1.5 text-scaled-[11px]">
                   {countLabel(extraActiveRuns, 'other active run')} reported by this gateway.
                 </p>
               {/if}
               {#if runningTasks.length > 0}
                 <ul class="space-y-1" data-bridge-running-tasks>
                   {#each runningTasks as task (`${task.agentId}:${task.taskId}`)}
-                    <li class="iris-card-subtle rounded-lg px-2.5 py-1.5 text-[11.5px]">
+                    <li class="iris-card-subtle rounded-lg px-2.5 py-1.5 text-scaled-[11.5px]">
                       <div class="flex items-baseline justify-between gap-2">
                         <span class="min-w-0 truncate font-medium iris-ink">{task.label}</span>
-                        <span class="shrink-0 text-[10.5px] iris-dim">
+                        <span class="shrink-0 text-scaled-[10.5px] iris-dim">
                           Background task · {task.state}
                         </span>
                       </div>
-                      <div class="truncate text-[10.5px] iris-muted">{task.agentName}</div>
+                      <div class="truncate text-scaled-[10.5px] iris-muted">{task.agentName}</div>
                     </li>
                   {/each}
                 </ul>
@@ -187,7 +187,7 @@
           </div>
 
           <div class="iris-hairline-t pt-2.5 space-y-2">
-            <p class="text-[11px] iris-muted">
+            <p class="text-scaled-[11px] iris-muted">
               By default, the restart waits until running chats and background tasks finish. You
               can leave this page or close Iris once it starts.
             </p>
@@ -199,9 +199,9 @@
                 disabled={submitting}
                 bind:checked={interruptNow}
               />
-              <span class="text-[11.5px] leading-snug iris-text">
+              <span class="text-scaled-[11.5px] leading-snug iris-text">
                 Interrupt running work and restart right away
-                <span class="block text-[10.5px] iris-dim">
+                <span class="block text-scaled-[10.5px] iris-dim">
                   Stops live chats and background tasks on {hostName} instead of waiting for idle.
                 </span>
               </span>

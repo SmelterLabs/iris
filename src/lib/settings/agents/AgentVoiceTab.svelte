@@ -348,7 +348,7 @@
               <span class="h-1.5 w-1.5 shrink-0 rounded-full {row.available ? 'iris-dot-ok' : 'iris-dot-warn'}" aria-hidden="true"></span>
               {name}
               {#if engine === defaultEngine}
-                <span class="rounded px-1 text-[10px] iris-tint-info" data-voice-default-mark>Default</span>
+                <span class="rounded px-1 text-scaled-[10px] iris-tint-info" data-voice-default-mark>Default</span>
               {/if}
             </button>
           {/each}
@@ -379,14 +379,14 @@
                   : ' Iris cannot place a call on this engine yet; other Hermes clients can.'}"
               >
                 <span
-                  class="rounded px-1.5 py-0.5 text-[11px] font-medium {row.available ? 'iris-tint-ok' : 'iris-tint-warn'}"
+                  class="rounded px-1.5 py-0.5 text-scaled-[11px] font-medium {row.available ? 'iris-tint-ok' : 'iris-tint-warn'}"
                   data-voice-engine={engine}
                 >
                   {row.available ? 'Ready' : 'Not ready'}
                 </span>
                 {#if row.model}
                   <span
-                    class="max-w-[14rem] truncate rounded px-1.5 py-0.5 text-[11px] iris-tint-info"
+                    class="max-w-[14rem] truncate rounded px-1.5 py-0.5 text-scaled-[11px] iris-tint-info"
                     title="The voice model a call on {name} runs on: {modelTooltip(row.model)}"
                     data-voice-model={engine}
                   >

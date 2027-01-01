@@ -27,6 +27,7 @@
    */
   const anchor = $derived.by(() => {
     void serial;
+    if (region === 'app') return { x: window.innerWidth / 2, y: 56 };
     const root = document.querySelector(`[${ZOOM_REGION_ATTRIBUTE}="${region}"]`);
     const box = root?.querySelector(`[${ZOOM_SCROLL_ATTRIBUTE}]`) ?? root;
     const rect = box && !box.closest('[inert]') ? box.getBoundingClientRect() : null;

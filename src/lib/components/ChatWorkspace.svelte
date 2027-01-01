@@ -4128,7 +4128,7 @@
               <span class="block w-full truncate">{session.title}</span>
               {#if decisionOrigin}
                 <span
-                  class="block w-full truncate text-[11px] font-normal leading-tight iris-muted"
+                  class="block w-full truncate text-scaled-[11px] font-normal leading-tight iris-muted"
                   data-header-compact-origin
                 >
                   {decisionOrigin}
@@ -4145,7 +4145,7 @@
         <!-- On a phone the work beside the chat is counted here instead of at its edge. -->
         <button
           type="button"
-          class="{workHandle.open ? 'iris-pill-active' : 'iris-pill'} iris-focus-ring iris-tap inline-flex h-[36px] min-w-[36px] shrink-0 items-center justify-center gap-1.5 px-2 font-mono text-[11px] tabular-nums {workHandle.active > 0 ? 'iris-ink' : 'iris-muted'}"
+          class="{workHandle.open ? 'iris-pill-active' : 'iris-pill'} iris-focus-ring iris-tap inline-flex h-[36px] min-w-[36px] shrink-0 items-center justify-center gap-1.5 px-2 font-mono text-scaled-[11px] tabular-nums {workHandle.active > 0 ? 'iris-ink' : 'iris-muted'}"
           aria-label={workHandle.label}
           aria-expanded={workHandle.open}
           title={workHandle.label}

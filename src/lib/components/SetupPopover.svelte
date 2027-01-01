@@ -132,7 +132,7 @@
       <div class="min-w-0">
         <h3 class="text-xs font-semibold iris-ink">{title}</h3>
         {#if note}
-          <p class="text-[11px] leading-snug iris-dim">{note}</p>
+          <p class="text-scaled-[11px] leading-snug iris-dim">{note}</p>
         {/if}
       </div>
       <button

@@ -82,7 +82,7 @@
       <div class="mb-2 flex items-start justify-between gap-3">
         <div>
           <h2 id="attach-url-title" class="text-sm font-semibold iris-ink">Attach a web page</h2>
-          <p class="text-[11px] iris-dim">
+          <p class="text-scaled-[11px] iris-dim">
             The agent's gateway reads the page and gives its text to the agent with your message.
           </p>
         </div>
@@ -115,7 +115,7 @@
         />
       </label>
       {#if error}
-        <div id="attach-url-error" class="iris-tint-err mt-2 rounded-lg px-3 py-1.5 text-[11px]" role="alert">{error}</div>
+        <div id="attach-url-error" class="iris-tint-err mt-2 rounded-lg px-3 py-1.5 text-scaled-[11px]" role="alert">{error}</div>
       {/if}
 
       <div class="mt-3 flex items-center justify-end gap-2">

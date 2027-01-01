@@ -181,13 +181,13 @@ select optgroup {
    The selected tab keeps the weight of the others, so selecting never changes a width. */
 .iris-rail-tab {
   display: inline-flex;
-  height: 1.5rem;
+  min-height: calc(1.5rem * min(var(--iris-text-scale, 1), 1.5));
   flex: none;
   align-items: center;
   gap: 3px;
-  padding: 0 5px;
+  padding: 2px 5px;
   border-radius: var(--g-radius-row);
-  font-size: 11px;
+  font-size: calc(11px * min(var(--iris-text-scale, 1), 1.5));
   line-height: 1;
   white-space: nowrap;
   color: var(--text-dim);
@@ -197,11 +197,11 @@ select optgroup {
 
 @media (max-width: 767.98px), (max-height: 499.98px) {
   .iris-rail-tab {
-    height: 2.5rem;
+    min-height: 2.5rem;
     min-width: 2.5rem;
     justify-content: center;
-    padding: 0 9px;
-    font-size: 12.5px;
+    padding: 2px 9px;
+    font-size: calc(12.5px * min(var(--iris-text-scale, 1), 1.5));
   }
 }
 
@@ -243,7 +243,7 @@ select optgroup {
   flex: none;
   align-items: center;
   max-width: 13rem;
-  height: 1.375rem;
+  min-height: calc(1.375rem * min(var(--iris-text-scale, 1), 1.5));
   border-radius: var(--g-radius-pill);
   background: var(--glass-pill);
   box-shadow: inset 0 0 0 1px var(--glass-edge);
@@ -266,9 +266,9 @@ select optgroup {
 .iris-artifact-pill-name {
   min-width: 0;
   overflow: hidden;
-  padding: 0 2px 0 9px;
-  font-size: 11px;
-  line-height: 1.375rem;
+  padding: 2px 2px 2px 9px;
+  font-size: calc(11px * min(var(--iris-text-scale, 1), 1.5));
+  line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: inherit;
@@ -312,10 +312,10 @@ select optgroup {
 }
 
 .iris-artifact-segmented > button {
-  padding: 0 7px;
-  height: 1.25rem;
+  padding: 2px 7px;
+  min-height: calc(1.25rem * min(var(--iris-text-scale, 1), 1.5));
   border-radius: calc(var(--g-radius-row) - 2px);
-  font-size: 10.5px;
+  font-size: calc(10.5px * min(var(--iris-text-scale, 1), 1.5));
   color: var(--text-dim);
   outline: none;
   transition: background var(--g-ease), color var(--g-ease);
@@ -333,12 +333,12 @@ select optgroup {
 }
 
 .iris-artifact-action {
-  height: 1.375rem;
-  padding: 0 7px;
+  min-height: calc(1.375rem * min(var(--iris-text-scale, 1), 1.5));
+  padding: 2px 7px;
   border-radius: var(--g-radius-row);
   background: var(--glass-pill);
   box-shadow: inset 0 0 0 1px var(--glass-edge);
-  font-size: 10.5px;
+  font-size: calc(10.5px * min(var(--iris-text-scale, 1), 1.5));
   color: var(--text);
   outline: none;
   transition: background var(--g-ease), color var(--g-ease);
@@ -367,7 +367,7 @@ select optgroup {
   background: var(--accent-soft);
   box-shadow: inset 0 0 0 1px var(--glass-selected-edge);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: calc(10px * min(var(--iris-text-scale, 1), 1.5));
   color: var(--accent-ink);
   white-space: nowrap;
 }
@@ -401,7 +401,7 @@ select optgroup {
   flex: none;
   width: 1rem;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--iris-text-scale, 1));
   font-weight: 600;
   text-align: center;
 }
@@ -432,7 +432,7 @@ select optgroup {
   padding: 8px 10px;
   resize: none;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--iris-text-scale, 1));
   line-height: 1.55;
 }
 
@@ -593,7 +593,7 @@ select optgroup {
   background: var(--glass-option-bg);
   color: var(--accent-ink);
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: calc(11px * min(var(--iris-text-scale, 1), 1.5));
   line-height: 1.45;
   white-space: nowrap;
   cursor: pointer;
@@ -638,7 +638,7 @@ select optgroup {
 .iris-comment-card {
   padding: 8px 0;
   font-family: var(--font-ui);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--iris-text-scale, 1));
   font-style: normal;
   font-weight: 400;
   line-height: 1.5;
@@ -713,7 +713,7 @@ select optgroup {
 .iris-comment-button {
   padding: 3px 10px;
   border-radius: var(--g-radius-row);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--iris-text-scale, 1));
 }
 
 .iris-comment-button:not(.iris-btn-primary):hover {
@@ -732,7 +732,7 @@ select optgroup {
   background: var(--glass-option-bg);
   box-shadow: inset 0 0 0 1px var(--glass-selected-edge), 0 6px 16px -6px var(--glass-shadow);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: calc(12px * var(--iris-text-scale, 1));
   font-weight: 500;
   line-height: 1.5;
   white-space: nowrap;
@@ -757,7 +757,7 @@ select optgroup {
   border-radius: var(--g-radius-card);
   background: var(--glass-option-bg);
   box-shadow: 0 10px 24px -12px var(--glass-shadow);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--iris-text-scale, 1));
   color: var(--text);
 }
 
@@ -777,7 +777,7 @@ select optgroup {
 
   /* Below 16px a phone zooms the page when the field is tapped. */
   .iris-comment-editor {
-    font-size: 16px;
+    font-size: max(16px, calc(14px * var(--iris-text-scale, 1)));
   }
 
   .iris-diff-row {
@@ -852,7 +852,7 @@ select optgroup {
 .iris-artifact-diagram-note {
   padding: 0.35em 0.7em;
   border-top: 1px solid var(--glass-hairline);
-  font-size: 11px;
+  font-size: calc(11px * var(--iris-text-scale, 1));
   color: var(--warn-ink);
 }
 
@@ -1248,7 +1248,7 @@ select optgroup {
     top: 6px;
     left: 8px;
     color: var(--text-muted);
-    font-size: 10px;
+    font-size: min(calc(10px * var(--iris-text-scale, 1)), 13px);
     line-height: 1.1;
   }
 
@@ -1880,7 +1880,7 @@ select optgroup {
 @media (pointer: coarse) {
   .iris-menu-item {
     padding-block: 11px;
-    font-size: 13px;
+    font-size: calc(13px * min(var(--iris-text-scale, 1), 1.5));
   }
 }
 
@@ -1999,6 +1999,13 @@ select optgroup {
   background: var(--float-scrim);
   -webkit-backdrop-filter: var(--float-scrim-filter);
   backdrop-filter: var(--float-scrim-filter);
+}
+
+/* Keep dialogs reachable and scrollable at larger text sizes and shorter desktop windows. */
+.iris-modal-backdrop:not(button) > :is([role='dialog'], [role='alertdialog']) {
+  max-height: calc(100dvh - 1.5rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 /* Confirmation dialog (ConfirmDialogHost.svelte). */
@@ -2278,12 +2285,13 @@ select optgroup {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  height: 1.625rem;
+  min-height: calc(1.625rem * min(var(--iris-text-scale, 1), 1.5));
+  padding-block: 2px;
   padding-inline: 0.5rem;
   overflow: hidden;
   white-space: nowrap;
-  font-size: 0.71875rem;
-  line-height: 1;
+  font-size: calc(0.71875rem * min(var(--iris-text-scale, 1), 1.5));
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   background: var(--glass-panel-strong);
@@ -2293,7 +2301,7 @@ select optgroup {
 }
 
 .iris-statusbar-compact {
-  height: 1.375rem;
+  min-height: calc(1.375rem * min(var(--iris-text-scale, 1), 1.5));
 }
 
 .iris-statusbar-side {
@@ -2314,7 +2322,7 @@ select optgroup {
   flex-shrink: 0;
   align-items: center;
   gap: 0.3125rem;
-  height: 1.25rem;
+  min-height: calc(1.25rem * min(var(--iris-text-scale, 1), 1.5));
   padding-inline: 0.4375rem;
   border-radius: 0.3125rem;
   cursor: default;
@@ -2376,7 +2384,7 @@ select optgroup {
   min-width: 0;
   align-items: center;
   overflow: hidden;
-  font-size: 11px;
+  font-size: calc(11px * min(var(--iris-text-scale, 1), 1.5));
   white-space: nowrap;
 }
 
@@ -2484,10 +2492,10 @@ button.iris-file-crumb:hover {
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 1.5rem;
+  min-height: calc(1.5rem * var(--iris-text-scale, 1));
   padding-right: 6px;
   border-radius: var(--g-radius-row);
-  font-size: 12px;
+  font-size: calc(12px * var(--iris-text-scale, 1));
   color: var(--text);
   cursor: default;
   outline: none;
@@ -2547,7 +2555,7 @@ button.iris-file-crumb:hover {
   flex: 1 100 0;
   min-width: 0;
   overflow: hidden;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--iris-text-scale, 1));
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-dim);
@@ -2626,9 +2634,9 @@ button.iris-file-crumb:hover {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 1.375rem;
+  min-height: calc(1.375rem * var(--iris-text-scale, 1));
   padding-right: 6px;
-  font-size: 11px;
+  font-size: calc(11px * var(--iris-text-scale, 1));
   font-style: italic;
   color: var(--text-dim);
 }
@@ -2668,10 +2676,10 @@ button.iris-file-crumb:hover {
 /* What an action just did. It keeps its height while empty, so the tree does not jump. */
 .iris-file-status {
   flex: none;
-  min-height: 1.25rem;
+  min-height: calc(1.25rem * var(--iris-text-scale, 1));
   overflow: hidden;
   padding: 2px 10px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--iris-text-scale, 1));
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-dim);
@@ -2715,13 +2723,13 @@ button.iris-file-crumb:hover {
 }
 
 .iris-setting-group-title {
-  font-size: 13px;
+  font-size: calc(13px * var(--iris-text-scale, 1));
   font-weight: 600;
   color: var(--ink);
 }
 
 .iris-setting-group-note {
-  font-size: 12px;
+  font-size: calc(12px * var(--iris-text-scale, 1));
   color: var(--text-dim);
 }
 
@@ -2862,7 +2870,7 @@ button.iris-file-crumb:hover {
 .iris-segmented-btn {
   padding: 4px 12px;
   border-radius: 7px;
-  font-size: 12px;
+  font-size: calc(12px * var(--iris-text-scale, 1));
   line-height: 1.35;
   color: var(--text-muted);
   white-space: nowrap;
@@ -2901,7 +2909,7 @@ button.iris-file-crumb:hover {
   cursor: pointer;
   list-style: none;
   user-select: none;
-  font-size: 13px;
+  font-size: calc(13px * var(--iris-text-scale, 1));
   font-weight: 500;
   color: var(--ink);
   outline: none;
@@ -2960,7 +2968,7 @@ button.iris-file-crumb:hover {
   border: 0;
   background: transparent;
   text-align: center;
-  font-size: 12px;
+  font-size: calc(12px * var(--iris-text-scale, 1));
   color: var(--text-muted);
   cursor: pointer;
   outline: none;

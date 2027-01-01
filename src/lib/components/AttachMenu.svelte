@@ -152,14 +152,14 @@
           <span class="sr-only">{entry.reason}</span>
         {/if}
         {#if entry.hint}
-          <kbd class="ml-auto shrink-0 compact:hidden pl-3 font-sans text-[10.5px] iris-dim">{entry.hint}</kbd>
+          <kbd class="ml-auto shrink-0 compact:hidden pl-3 font-sans text-scaled-[10.5px] iris-dim">{entry.hint}</kbd>
         {/if}
       </button>
     {/each}
 
     {#if recents.length > 0 && onRecent}
       <div class="iris-hairline-t my-1" role="separator"></div>
-      <div class="px-2 pb-0.5 pt-1 text-[10px] font-medium iris-dim">Recent files</div>
+      <div class="px-2 pb-0.5 pt-1 text-scaled-[10px] font-medium iris-dim">Recent files</div>
       {#each recents as file (file.path)}
         <button
           type="button"
@@ -176,7 +176,7 @@
     {/if}
 
     <div class="iris-hairline-t my-1 compact:hidden" role="separator"></div>
-    <div class="px-2 pb-1 pt-0.5 text-[10.5px] leading-snug iris-dim compact:hidden">
+    <div class="px-2 pb-1 pt-0.5 text-scaled-[10.5px] leading-snug iris-dim compact:hidden">
       Drop files anywhere on the chat, or paste them into the message. In the message, type / for
       skills and commands, @ for models and files.
     </div>

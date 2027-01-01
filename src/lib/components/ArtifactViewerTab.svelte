@@ -876,7 +876,7 @@
       <p class="max-w-[17rem] text-xs leading-relaxed iris-muted">
         {viewport.compact ? 'Tap' : 'Click'} a file path or a file link in the chat to read it here, beside the conversation.
       </p>
-      <p class="max-w-[17rem] text-[11px] leading-relaxed iris-dim">
+      <p class="max-w-[17rem] text-scaled-[11px] leading-relaxed iris-dim">
         Markdown, web pages, images, PDF files, code and diffs.
       </p>
       {#if context.offerSandbox}
@@ -923,7 +923,7 @@
           <div class="truncate text-xs font-medium iris-ink" title={shownPath} data-artifact-title>
             {item.name}
           </div>
-          <div class="truncate text-[10.5px] iris-dim" data-artifact-details>
+          <div class="truncate text-scaled-[10.5px] iris-dim" data-artifact-details>
             {details}
           </div>
         </div>
@@ -1028,7 +1028,7 @@
       </div>
       {#if fileActionError}
         <p
-          class="iris-hairline-b shrink-0 px-2.5 py-1.5 text-[11px] leading-relaxed iris-text"
+          class="iris-hairline-b shrink-0 px-2.5 py-1.5 text-scaled-[11px] leading-relaxed iris-text"
           role="alert"
           data-artifact-action-error
         >
@@ -1045,13 +1045,13 @@
           <h2 class="text-sm font-medium iris-ink">{failed.problem.title}</h2>
           <p class="max-w-[19rem] text-xs leading-relaxed iris-muted">{failed.problem.detail}</p>
           {#if shownPath}
-            <p class="max-w-full break-all font-mono text-[10.5px] iris-dim">{shownPath}</p>
+            <p class="max-w-full break-all font-mono text-scaled-[10.5px] iris-dim">{shownPath}</p>
           {/if}
           <div class="mt-1 flex flex-wrap items-center justify-center gap-1.5">
             {#each fileActions as action (action.label)}
               <button
                 type="button"
-                class="iris-pill px-2.5 py-0.5 text-[11px]"
+                class="iris-pill px-2.5 py-0.5 text-scaled-[11px]"
                 disabled={fileActionBusy}
                 onclick={() => runFileAction(action.run)}
               >
@@ -1059,13 +1059,13 @@
               </button>
             {/each}
             {#if failed.problem.retry}
-              <button type="button" class="iris-pill px-2.5 py-0.5 text-[11px]" onclick={reload}>
+              <button type="button" class="iris-pill px-2.5 py-0.5 text-scaled-[11px]" onclick={reload}>
                 Try again
               </button>
             {/if}
             <button
               type="button"
-              class="iris-pill px-2.5 py-0.5 text-[11px]"
+              class="iris-pill px-2.5 py-0.5 text-scaled-[11px]"
               onclick={() => closeArtifact(sessionKey, item.id)}
             >
               Close
@@ -1175,7 +1175,7 @@
                   <!-- svelte-ignore a11y_no_static_element_interactions -->
                   <div
                     bind:this={documentEl}
-                    class="iris-md iris-artifact-doc text-[13px] iris-text"
+                    class="iris-md iris-artifact-doc text-scaled-[13px] iris-text"
                     onclick={handleDocumentClick}
                   ></div>
                 {/key}
@@ -1185,7 +1185,7 @@
                   <!-- svelte-ignore a11y_no_static_element_interactions -->
                   <div
                     bind:this={documentEl}
-                    class="iris-md iris-artifact-doc text-[13px] iris-text"
+                    class="iris-md iris-artifact-doc text-scaled-[13px] iris-text"
                     onclick={handleDocumentClick}
                   >
                     {@html documentHtml}
@@ -1244,7 +1244,7 @@
              On desktop, loading from the local loopback preview origin keeps the artifact's
              scripts isolated from Iris's webview CSP. -->
         {#if usesOtherFiles(ready.text ?? ready.preview?.content ?? '')}
-          <p class="iris-hairline-b shrink-0 px-3 py-1.5 text-[11px] iris-muted" role="note" data-html-alone>
+          <p class="iris-hairline-b shrink-0 px-3 py-1.5 text-scaled-[11px] iris-muted" role="note" data-html-alone>
             This preview shows the page alone: its own style sheets, pictures and links to other files
             are not loaded.{fileActions.some((action) => action.label === 'Open in browser') ? ' Open it in the browser to see all of it.' : ''}
           </p>

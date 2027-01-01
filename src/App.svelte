@@ -421,9 +421,11 @@
   import { appendBlockToDraft, isLocalBaseUrl } from './lib/terminal';
   import {
     TEXT_ZOOM_DEFAULT,
+    applyAppTextSize,
     captureReadingPosition,
     installTextZoomInput,
-    parseTextZoomLevels,
+    parseTextZoom,
+    rememberedAppTextSize,
     resolveTextZoom,
     type TextZoomAction,
     type TextZoomInput,
@@ -561,9 +563,12 @@
   let rightRailSecondaryTab = $state<RightRailTabId>(defaultSecondaryRightRailTab(RIGHT_RAIL_DEFAULT_TAB));
   let rightRailMaximized = $state(false);
   let environmentHiddenSections = $state<string[]>([]);
-  // Text size of the two regions that are sized independently, in percent.
+  // Text size of the three regions that are sized independently, in percent.
+  // App text size starts from what this webview showed last so startup does not jump.
   let chatTextSize = $state(TEXT_ZOOM_DEFAULT);
   let sidebarTextSize = $state(TEXT_ZOOM_DEFAULT);
+  let appTextSize = $state(rememberedAppTextSize());
+  $effect(() => applyAppTextSize(appTextSize));
   let zoomIndicator = $state<{ region: ZoomRegion; percent: number; serial: number } | null>(null);
   let zoomIndicatorTimer: ReturnType<typeof setTimeout> | null = null;
   let zoomSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -703,7 +708,9 @@
     if ('environmentHiddenSections' in ui) {
       environmentHiddenSections = parseHiddenEnvironmentSections(ui.environmentHiddenSections);
     }
-    if ('chatTextSize' in ui) ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(ui));
+    if ('chatTextSize' in ui) chatTextSize = parseTextZoom(ui.chatTextSize);
+    if ('sidebarTextSize' in ui) sidebarTextSize = parseTextZoom(ui.sidebarTextSize);
+    if ('appTextSize' in ui) appTextSize = parseTextZoom(ui.appTextSize);
     if ('statusBarVisible' in ui) statusBarVisible = ui.statusBarVisible !== false;
     if ('statusBarHiddenItems' in ui) statusBarHiddenItems = parseHiddenStatusItems(ui.statusBarHiddenItems);
     if ('usageSource' in ui) usageSource = typeof ui.usageSource === 'string' ? ui.usageSource : '';
@@ -744,6 +751,7 @@
       collapsedGroups,
       chatTextSize,
       sidebarTextSize,
+      appTextSize,
       statusBarVisible,
       statusBarHiddenItems,
       usageSource,
@@ -803,7 +811,8 @@
    * Returns whether the size changed.
    */
   function setTextZoom(region: ZoomRegion, action: TextZoomAction, announce: boolean): boolean {
-    const current = region === 'chat' ? chatTextSize : sidebarTextSize;
+    const current =
+      region === 'chat' ? chatTextSize : region === 'sidebar' ? sidebarTextSize : appTextSize;
     const next = resolveTextZoom(current, action);
     if (announce) {
       // Shown even when the size is already at a limit, so the limit is visible.
@@ -817,7 +826,8 @@
     if (next === current) return false;
     const restoreReadingPosition = captureReadingPosition(document, region);
     if (region === 'chat') chatTextSize = next;
-    else sidebarTextSize = next;
+    else if (region === 'sidebar') sidebarTextSize = next;
+    else appTextSize = next;
     void tick().then(restoreReadingPosition);
     return true;
   }
@@ -4474,6 +4484,9 @@
     if (patch.sidebarTextSize !== undefined) {
       setTextZoom('sidebar', { kind: 'set', percent: patch.sidebarTextSize }, false);
     }
+    if (patch.appTextSize !== undefined) {
+      setTextZoom('app', { kind: 'set', percent: patch.appTextSize }, false);
+    }
     if (patch.activityDetail !== undefined) activityDetail = patch.activityDetail;
     if (patch.showMessageTimestamps !== undefined) showMessageTimestamps = patch.showMessageTimestamps;
     if (patch.showMessageUsage !== undefined) showMessageUsage = patch.showMessageUsage;
@@ -6515,10 +6528,10 @@
 
 <div class="flex h-full w-full flex-col overflow-clip bg-transparent pb-[env(safe-area-inset-bottom)] iris-text">
   <!-- Top Header Bar -->
-  <header class="iris-topbar flex h-11 shrink-0 items-center justify-between gap-2 px-2.5 compact:gap-1 compact:h-12 compact:pl-[max(0.625rem,env(safe-area-inset-left))] compact:pr-[max(0.625rem,env(safe-area-inset-right))] sm:px-3">
-    <!-- In a compact window this side gives way (and clips) before the actions on the right
-         do, so New session and Settings are always in reach. -->
-    <div class="flex min-w-0 shrink-0 items-center gap-2 compact:shrink compact:gap-[5px] sm:gap-3">
+  <header class="iris-topbar flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2.5 py-1 compact:gap-x-1 compact:min-h-12 compact:pl-[max(0.625rem,env(safe-area-inset-left))] compact:pr-[max(0.625rem,env(safe-area-inset-right))] sm:px-3">
+    <!-- Left navigation and pending-approval badge. Wraps cleanly at larger app text sizes
+         so labels stay readable and never overlap or push right-side actions out of view. -->
+    <div class="flex min-w-0 shrink flex-wrap items-center gap-x-2 gap-y-1 compact:gap-x-[5px] sm:gap-x-3">
       <div class="flex shrink-0 items-center gap-2">
         <button
           type="button"
@@ -6555,9 +6568,9 @@
         {/if}
       </div>
 
-      <nav class="flex shrink-0 items-center gap-1 compact:min-w-0 compact:shrink text-xs sm:ml-2">
+      <nav class="flex shrink-0 items-center gap-1 text-xs sm:ml-2">
         <button
-          class="iris-tab rounded-md px-2.5 py-1 compact:min-h-11 compact:min-w-11 compact:truncate compact:px-2 compact:text-[13px] {activeView === 'sessions' ? 'iris-tab-active' : ''}"
+          class="iris-tab rounded-md px-2.5 py-1 whitespace-nowrap compact:min-h-11 compact:min-w-11 compact:px-2 compact:text-scaled-[13px] {activeView === 'sessions' ? 'iris-tab-active' : ''}"
           onclick={() => {
             setSettingsOpen(false);
             activeView = 'sessions';
@@ -6566,7 +6579,7 @@
           Sessions
         </button>
         <button
-          class="iris-tab rounded-md px-2.5 py-1 compact:min-h-11 compact:min-w-11 compact:truncate compact:px-2 compact:text-[13px] {activeView === 'crons' ? 'iris-tab-active' : ''}"
+          class="iris-tab rounded-md px-2.5 py-1 whitespace-nowrap compact:min-h-11 compact:min-w-11 compact:px-2 compact:text-scaled-[13px] {activeView === 'crons' ? 'iris-tab-active' : ''}"
           onclick={() => {
             setSettingsOpen(false);
             activeView = 'crons';
@@ -6580,7 +6593,7 @@
         <button
           type="button"
           bind:this={waitingCountEl}
-          class="iris-tint-warn inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition hover:opacity-90 iris-tap compact:h-9 compact:min-w-9 compact:justify-center compact:px-2.5 compact:text-xs"
+          class="iris-tint-warn inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-scaled-[11px] font-medium transition hover:opacity-90 iris-tap compact:h-9 compact:min-w-9 compact:justify-center compact:px-2.5 compact:text-xs"
           aria-label={waitingForUserLabel}
           aria-haspopup={waitingForUserCount > 1 ? 'dialog' : undefined}
           aria-expanded={waitingForUserCount > 1 ? waitingListOpen : undefined}
@@ -6595,13 +6608,13 @@
     <!-- Live Host Health Strip, on the left after the view tabs. The host pills scroll inside
          their own slot when the window is narrow; All, Accounts and Settings keep their place,
          and the actions on the right always stand clear of the hosts. -->
-    <div class="flex min-w-0 flex-1 items-center pl-1 text-[11px] compact:pl-0 sm:pl-3" data-topbar-hosts>
+    <div class="flex min-w-[min(100%,14rem)] flex-1 items-center pl-1 text-scaled-[11px] compact:hidden sm:pl-3" data-topbar-hosts>
       {#if !isMobileViewport}
         {@render hostStrip()}
       {/if}
     </div>
 
-    <div class="ml-2 flex shrink-0 items-center gap-1.5 text-[11px] compact:ml-1 compact:gap-[9px] sm:ml-5" data-topbar-actions>
+    <div class="ml-2 flex shrink-0 items-center gap-1.5 text-scaled-[11px] compact:ml-auto compact:gap-[9px] sm:ml-5" data-topbar-actions>
       {#if isMobileViewport}
         <!-- A phone has no room for the hosts and accounts here; they are in the drawer. -->
         <button
@@ -6705,19 +6718,19 @@
       <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
         <span class="inline-block h-2 w-2 shrink-0 rounded-full bg-amber-400" aria-hidden="true"></span>
         <span class="font-medium tracking-tight">Couldn't save drafts locally</span>
-        <span class="min-w-0 text-[11px] opacity-85 [overflow-wrap:anywhere]">{persistenceSaveError}</span>
+        <span class="min-w-0 text-scaled-[11px] opacity-85 [overflow-wrap:anywhere]">{persistenceSaveError}</span>
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
         <button
           type="button"
-          class="iris-control px-2 py-0.5 text-[11px] font-medium"
+          class="iris-control px-2 py-0.5 text-scaled-[11px] font-medium"
           onclick={retryLocalPersistence}
         >
           Retry
         </button>
         <button
           type="button"
-          class="rounded px-1.5 py-0.5 text-[11px] opacity-75 transition-opacity hover:opacity-100"
+          class="rounded px-1.5 py-0.5 text-scaled-[11px] opacity-75 transition-opacity hover:opacity-100"
           aria-label="Dismiss save warning"
           title="Dismiss"
           onclick={() => {
@@ -6754,7 +6767,7 @@
       onWidthChange={handleSidebarWidthChange}
     >
     {#snippet drawerFooter()}
-      <div class="iris-hairline-t flex min-w-0 flex-wrap items-center gap-x-2 gap-y-[5px] px-2.5 py-2 text-[11px]" data-drawer-footer>
+      <div class="iris-hairline-t flex min-w-0 flex-wrap items-center gap-x-2 gap-y-[5px] px-2.5 py-2 text-scaled-[11px]" data-drawer-footer>
         <!-- A line of their own: beside the accounts there is room for one host. -->
         <div class="flex min-w-0 basis-full items-center">
           {@render hostStrip()}
@@ -7076,7 +7089,7 @@
                 <h1 class="text-xl font-semibold tracking-tight iris-ink">
                   {noAgents ? 'No agent yet' : 'This chat cannot be shown right now'}
                 </h1>
-                <p class="text-[13px] leading-relaxed iris-muted">
+                <p class="text-scaled-[13px] leading-relaxed iris-muted">
                   {noAgents
                     ? 'Add an agent in Settings to start a chat.'
                     : 'Its host may be offline. It opens by itself when the host lists it again.'}
@@ -7109,6 +7122,7 @@
       showSandboxTab={agentSandboxes?.length !== 0}
       unloadedTabs={railUnloadedTabs}
       reservedWidth={sidebarCollapsed || sidebarIsDrawer ? 0 : shownSidebarWidth}
+      {appTextSize}
       context={{
         session: railSession,
         sessionIsLocal: railSessionIsLocal,
@@ -7179,6 +7193,7 @@
             chatWidth,
             chatTextSize,
             sidebarTextSize,
+            appTextSize,
             activityDetail,
             showMessageTimestamps,
       showMessageUsage,
@@ -7302,6 +7317,7 @@
       gpuAgentId={barSession?.agentId ?? null}
       hostStates={hostHealth}
       {bridgeUpdateBatch}
+      {appTextSize}
       onOpenSection={openSettingsSection}
     />
   {/if}

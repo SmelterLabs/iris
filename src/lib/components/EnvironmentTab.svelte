@@ -285,11 +285,11 @@
             data-customize-popover
           >
             <div class="mb-1 flex items-center justify-between px-1.5 py-0.5">
-              <span class="text-[10.5px] font-semibold uppercase tracking-wider iris-dim">Sections</span>
+              <span class="text-scaled-[10.5px] font-semibold uppercase tracking-wider iris-dim">Sections</span>
               {#if hiddenSections.length > 0}
                 <button
                   type="button"
-                  class="text-[10.5px] iris-accent-ink hover:underline"
+                  class="text-scaled-[10.5px] iris-accent-ink hover:underline"
                   onclick={showAllSections}
                 >
                   Show all
@@ -299,7 +299,7 @@
             {#each ENVIRONMENT_SECTIONS.filter((s) => s.id !== 'sandbox' || context.offerSandbox) as section (section.id)}
               {@const checked = isSectionVisible(section.id)}
               <label
-                class="iris-wash-hover flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-[11.5px] iris-text"
+                class="iris-wash-hover flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-scaled-[11.5px] iris-text"
                 data-section-toggle={section.id}
               >
                 <input
@@ -319,7 +319,7 @@
     {#if !session}
       <div class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
         <p class="text-xs font-medium iris-ink">No session selected</p>
-        <p class="max-w-[16rem] text-[11px] leading-relaxed iris-dim">
+        <p class="max-w-[16rem] text-scaled-[11px] leading-relaxed iris-dim">
           Select a conversation to inspect its gateway environment, context usage, skills and files.
         </p>
       </div>
@@ -328,8 +328,8 @@
         {#if isSectionVisible('environment')}
           <section class="iris-card space-y-2 p-3" data-env-section="environment">
             <div class="flex items-center justify-between gap-2">
-              <h3 class="text-[10.5px] font-semibold uppercase tracking-wider iris-dim">Environment</h3>
-              <span class="inline-flex items-center gap-1.5 text-[11px] {gatewayOnline ? 'iris-ok-ink' : 'iris-dim'}">
+              <h3 class="text-scaled-[10.5px] font-semibold uppercase tracking-wider iris-dim">Environment</h3>
+              <span class="inline-flex items-center gap-1.5 text-scaled-[11px] {gatewayOnline ? 'iris-ok-ink' : 'iris-dim'}">
                 <span
                   class="h-1.5 w-1.5 rounded-full"
                   style="background: {gatewayOnline ? 'var(--ok)' : 'var(--text-dim)'};"
@@ -339,7 +339,7 @@
               </span>
             </div>
 
-            <div class="flex items-center justify-between gap-2 text-[11px]">
+            <div class="flex items-center justify-between gap-2 text-scaled-[11px]">
               <span class="iris-dim">Project folder</span>
               <span class="max-w-[68%] truncate font-mono iris-ink" title={effectiveCwd ?? undefined}>
                 {effectiveCwd ?? 'None'}
@@ -347,13 +347,13 @@
             </div>
 
             {#if instructionDocs.length > 0}
-              <div class="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
+              <div class="flex items-center justify-between gap-2 pt-0.5 text-scaled-[11px]">
                 <span class="iris-dim">Instructions</span>
                 <div class="flex flex-wrap justify-end gap-1">
                   {#each instructionDocs as doc (doc.name)}
                     <button
                       type="button"
-                      class="iris-pill iris-focus-ring px-2 py-0.5 font-mono text-[10.5px] iris-text"
+                      class="iris-pill iris-focus-ring px-2 py-0.5 font-mono text-scaled-[10.5px] iris-text"
                       data-env-doc={doc.name}
                       onclick={() => openDocInArtifacts(doc.path)}
                     >
@@ -365,13 +365,13 @@
             {/if}
 
             {#if memoryDocs.length > 0}
-              <div class="flex items-center justify-between gap-2 text-[11px]">
+              <div class="flex items-center justify-between gap-2 text-scaled-[11px]">
                 <span class="iris-dim">Memory</span>
                 <div class="flex flex-wrap justify-end gap-1">
                   {#each memoryDocs as doc (doc.name)}
                     <button
                       type="button"
-                      class="iris-pill iris-focus-ring px-2 py-0.5 font-mono text-[10.5px] iris-text"
+                      class="iris-pill iris-focus-ring px-2 py-0.5 font-mono text-scaled-[10.5px] iris-text"
                       data-env-doc={doc.name}
                       onclick={() => openDocInArtifacts(doc.path)}
                     >
@@ -391,13 +391,13 @@
         {#if projectPins && isSectionVisible('pinned')}
           <section class="iris-card space-y-1.5 p-3" data-env-section="pinned">
             <div class="flex items-center justify-between gap-2">
-              <h3 class="min-w-0 truncate text-[10.5px] font-semibold uppercase tracking-wider iris-dim">
+              <h3 class="min-w-0 truncate text-scaled-[10.5px] font-semibold uppercase tracking-wider iris-dim">
                 Pinned in {projectPins.project.name}
               </h3>
-              <span class="iris-pill px-1.5 py-0.2 font-mono text-[10px] iris-muted">{projectPins.pins.length}</span>
+              <span class="iris-pill px-1.5 py-0.2 font-mono text-scaled-[10px] iris-muted">{projectPins.pins.length}</span>
             </div>
             {#if projectPins.pins.length === 0}
-              <p class="text-[11px] iris-dim">Pin a document in Artifacts to keep it here for every chat in this project.</p>
+              <p class="text-scaled-[11px] iris-dim">Pin a document in Artifacts to keep it here for every chat in this project.</p>
             {:else}
               <div class="space-y-0.5">
                 {#each projectPins.pins as pin (pin.id)}
@@ -406,18 +406,18 @@
                   <div class="flex items-center gap-1" data-env-pin={pin.path}>
                     <button
                       type="button"
-                      class="iris-wash-hover iris-focus-ring min-w-0 flex-1 rounded-md px-1.5 py-1 text-left text-[11px]"
+                      class="iris-wash-hover iris-focus-ring min-w-0 flex-1 rounded-md px-1.5 py-1 text-left text-scaled-[11px]"
                       title={pin.path}
                       onclick={() => openPin(pin)}
                     >
                       <span class="flex items-center justify-between gap-2">
                         <span class="truncate {gone ? 'iris-muted' : 'iris-text'}">{name}</span>
-                        <span class="max-w-[55%] shrink-0 truncate text-[10px] iris-dim">
+                        <span class="max-w-[55%] shrink-0 truncate text-scaled-[10px] iris-dim">
                           {pinDetails(pin, projectPins.agents)}
                         </span>
                       </span>
                       {#if gone}
-                        <span class="block text-[10.5px] iris-warn-ink">
+                        <span class="block text-scaled-[10.5px] iris-warn-ink">
                           File not found. It was moved, renamed or deleted.
                         </span>
                       {/if}
@@ -436,21 +436,21 @@
               </div>
             {/if}
             {#if pinError}
-              <p class="text-[11px] iris-text" role="alert">{pinError}</p>
+              <p class="text-scaled-[11px] iris-text" role="alert">{pinError}</p>
             {/if}
           </section>
         {/if}
 
         {#if isSectionVisible('connectors')}
           <section class="iris-card space-y-1.5 p-3" data-env-section="connectors">
-            <h3 class="text-[10.5px] font-semibold uppercase tracking-wider iris-dim">Connectors &amp; MCP</h3>
-            <div class="flex items-center justify-between gap-2 text-[11px]">
+            <h3 class="text-scaled-[10.5px] font-semibold uppercase tracking-wider iris-dim">Connectors &amp; MCP</h3>
+            <div class="flex items-center justify-between gap-2 text-scaled-[11px]">
               <span class="iris-dim">Transport</span>
               <span class="iris-ink">
                 {context.sessionLink?.mode === 'session' ? 'Native session link' : 'HTTP API'}
               </span>
             </div>
-            <div class="flex items-center justify-between gap-2 text-[11px]">
+            <div class="flex items-center justify-between gap-2 text-scaled-[11px]">
               <span class="iris-dim">Gateway bridge</span>
               <span class={context.metrics?.bridgeAvailable ? 'iris-ok-ink' : 'iris-dim'}>
                 {context.metrics?.bridgeAvailable ? 'Connected' : 'Optional / absent'}
@@ -468,10 +468,10 @@
               onclick={() => (viewMode = 'usage')}
             >
               <div class="min-w-0 space-y-0.5">
-                <div class="text-[10.5px] font-semibold uppercase tracking-wider iris-dim">
+                <div class="text-scaled-[10.5px] font-semibold uppercase tracking-wider iris-dim">
                   Context &amp; Usage
                 </div>
-                <div class="truncate text-[11.5px] iris-ink">
+                <div class="truncate text-scaled-[11.5px] iris-ink">
                   {contextView.summary}{totalTokensSummary ? ` · ${totalTokensSummary}` : ''}
                 </div>
               </div>
@@ -496,20 +496,20 @@
         {#if isSectionVisible('skills')}
           <section class="iris-card space-y-1.5 p-3" data-env-section="skills">
             <div class="flex items-center justify-between gap-2">
-              <h3 class="text-[10.5px] font-semibold uppercase tracking-wider iris-dim">Skills Used</h3>
-              <span class="iris-pill px-1.5 py-0.2 font-mono text-[10px] iris-muted">{skills.length}</span>
+              <h3 class="text-scaled-[10.5px] font-semibold uppercase tracking-wider iris-dim">Skills Used</h3>
+              <span class="iris-pill px-1.5 py-0.2 font-mono text-scaled-[10px] iris-muted">{skills.length}</span>
             </div>
             {#if skills.length === 0}
-              <p class="text-[11px] iris-dim">No skills reported for this agent.</p>
+              <p class="text-scaled-[11px] iris-dim">No skills reported for this agent.</p>
             {:else}
               <div class="flex flex-wrap gap-1">
                 {#each skills.slice(0, 8) as skill (skill.name)}
-                  <span class="iris-pill px-2 py-0.5 font-mono text-[10.5px] iris-muted" title={skill.description ?? undefined}>
+                  <span class="iris-pill px-2 py-0.5 font-mono text-scaled-[10.5px] iris-muted" title={skill.description ?? undefined}>
                     /{skill.name}
                   </span>
                 {/each}
                 {#if skills.length > 8}
-                  <span class="px-1 py-0.5 text-[10.5px] iris-dim">+{skills.length - 8} more</span>
+                  <span class="px-1 py-0.5 text-scaled-[10.5px] iris-dim">+{skills.length - 8} more</span>
                 {/if}
               </div>
             {/if}
@@ -519,8 +519,8 @@
         {#if isSectionVisible('modifiedFiles')}
           <section class="iris-card space-y-1.5 p-3" data-env-section="modifiedFiles">
             <div class="flex items-center justify-between gap-2">
-              <h3 class="text-[10.5px] font-semibold uppercase tracking-wider iris-dim">Changed in this chat</h3>
-              <div class="flex items-center gap-1.5 font-mono text-[10px]">
+              <h3 class="text-scaled-[10.5px] font-semibold uppercase tracking-wider iris-dim">Changed in this chat</h3>
+              <div class="flex items-center gap-1.5 font-mono text-scaled-[10px]">
                 {#if changedTotals.hasCounts}
                   <span class="iris-ok-ink">+{changedTotals.added}</span>
                   <span class="iris-err-ink">−{changedTotals.deleted}</span>
@@ -529,7 +529,7 @@
               </div>
             </div>
             {#if changedRows.length === 0}
-              <p class="text-[11px] iris-dim">
+              <p class="text-scaled-[11px] iris-dim">
                 {!feed.sessionHistoryKnown && (feed.loading || feed.backfillLoading)
                   ? 'Reading the changes…'
                   : 'No files changed in this chat.'}
@@ -539,12 +539,12 @@
                 {#each changedRows.slice(0, 8) as row (row.path)}
                   <button
                     type="button"
-                    class="iris-wash-hover iris-focus-ring flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-[11px]"
+                    class="iris-wash-hover iris-focus-ring flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-scaled-[11px]"
                     data-env-changed-file={row.path}
                     onclick={() => openChangedFile(row)}
                   >
                     <span class="truncate font-mono iris-text" title={row.path}>{row.path}</span>
-                    <span class="shrink-0 font-mono text-[10px] iris-dim">
+                    <span class="shrink-0 font-mono text-scaled-[10px] iris-dim">
                       {#if !row.inProgress && row.gitFile && (row.gitFile.added !== null || row.gitFile.deleted !== null)}
                         +{row.gitFile.added ?? 0}/−{row.gitFile.deleted ?? 0}
                       {:else}
@@ -556,7 +556,7 @@
                 {#if changedRows.length > 8}
                   <button
                     type="button"
-                    class="px-1.5 py-0.5 text-[10.5px] iris-accent-ink hover:underline"
+                    class="px-1.5 py-0.5 text-scaled-[10.5px] iris-accent-ink hover:underline"
                     data-env-changed-all
                     onclick={() => {
                       railRequests.showSessionChanges();
@@ -569,7 +569,7 @@
               </div>
             {/if}
             {#if feed.historyTruncated}
-              <p class="text-[11px] iris-dim">
+              <p class="text-scaled-[11px] iris-dim">
                 Only the most recent {feed.maxScannedMessagesLabel} messages were checked.
               </p>
             {/if}
@@ -579,21 +579,21 @@
         {#if isSectionVisible('outputs')}
           <section class="iris-card space-y-1.5 p-3" data-env-section="outputs">
             <div class="flex items-center justify-between gap-2">
-              <h3 class="text-[10.5px] font-semibold uppercase tracking-wider iris-dim">Outputs</h3>
-              <span class="iris-pill px-1.5 py-0.2 font-mono text-[10px] iris-muted">{sessionShelf.items.length}</span>
+              <h3 class="text-scaled-[10.5px] font-semibold uppercase tracking-wider iris-dim">Outputs</h3>
+              <span class="iris-pill px-1.5 py-0.2 font-mono text-scaled-[10px] iris-muted">{sessionShelf.items.length}</span>
             </div>
             {#if sessionShelf.items.length === 0}
-              <p class="text-[11px] iris-dim">Opened artifacts and generated files will appear here.</p>
+              <p class="text-scaled-[11px] iris-dim">Opened artifacts and generated files will appear here.</p>
             {:else}
               <div class="space-y-0.5">
                 {#each sessionShelf.items as item (item.id)}
                   <button
                     type="button"
-                    class="iris-wash-hover iris-focus-ring flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-[11px]"
+                    class="iris-wash-hover iris-focus-ring flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-scaled-[11px]"
                     onclick={() => openDocInArtifacts(item.path)}
                   >
                     <span class="truncate font-mono iris-text">{item.name}</span>
-                    <span class="shrink-0 text-[10px] iris-dim">{item.format.label}</span>
+                    <span class="shrink-0 text-scaled-[10px] iris-dim">{item.format.label}</span>
                   </button>
                 {/each}
               </div>
@@ -604,17 +604,17 @@
         {#if isSectionVisible('backgroundTasks')}
           <section class="iris-card space-y-1.5 p-3" data-env-section="backgroundTasks">
             <div class="flex items-center justify-between gap-2">
-              <h3 class="text-[10.5px] font-semibold uppercase tracking-wider iris-dim">Background Tasks</h3>
-              <span class="iris-pill px-1.5 py-0.2 font-mono text-[10px] iris-muted">{tasks.length}</span>
+              <h3 class="text-scaled-[10.5px] font-semibold uppercase tracking-wider iris-dim">Background Tasks</h3>
+              <span class="iris-pill px-1.5 py-0.2 font-mono text-scaled-[10px] iris-muted">{tasks.length}</span>
             </div>
             {#if tasks.length === 0}
-              <p class="text-[11px] iris-dim">No background tasks for this chat.</p>
+              <p class="text-scaled-[11px] iris-dim">No background tasks for this chat.</p>
             {:else}
               <div class="space-y-0.5">
                 {#each tasks.slice(0, 6) as task (`${task.hostId}:${task.id}`)}
                   <button
                     type="button"
-                    class="iris-wash-hover iris-focus-ring flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-[11px]"
+                    class="iris-wash-hover iris-focus-ring flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-scaled-[11px]"
                     onclick={() => {
                       railRequests.showTask({
                         agentId: task.agentId,
@@ -626,7 +626,7 @@
                     }}
                   >
                     <span class="truncate font-mono iris-text">{task.command}</span>
-                    <span class="shrink-0 text-[10px] iris-dim">{task.status || DASH}</span>
+                    <span class="shrink-0 text-scaled-[10px] iris-dim">{task.status || DASH}</span>
                   </button>
                 {/each}
               </div>

@@ -983,7 +983,7 @@
       <div class="flex flex-wrap items-center gap-2">
         <span class="font-medium">{view.title}</span>
         {#if modeLabel}
-          <span class="iris-pill px-1.5 py-0.5 text-[10px] opacity-90" data-connection-test-mode={testResult.transportMode}>
+          <span class="iris-pill px-1.5 py-0.5 text-scaled-[10px] opacity-90" data-connection-test-mode={testResult.transportMode}>
             {modeLabel}
           </span>
         {/if}
@@ -996,7 +996,7 @@
         </div>
       {/if}
       {#if testResult.latencyMs !== null || testResult.version || (testResult.profiles && testResult.profiles.length > 0) || testResult.bridgeInstalled != null}
-        <div class="mt-0.5 font-mono text-[11px] opacity-80">
+        <div class="mt-0.5 font-mono text-scaled-[11px] opacity-80">
           {[
             testResult.latencyMs !== null ? `${testResult.latencyMs} ms` : '',
             testResult.version ? `gateway v${testResult.version}` : '',
@@ -1048,7 +1048,7 @@
         type="text"
         spellcheck="false"
         autocapitalize="off"
-        class="iris-input w-full px-2.5 py-1.5 font-mono text-[11px]"
+        class="iris-input w-full px-2.5 py-1.5 font-mono text-scaled-[11px]"
         placeholder={formUsesRemoteNative ? 'https://gateway.example.com:9120' : 'http://127.0.0.1:8642'}
         aria-invalid={effectiveBaseUrlError ? 'true' : undefined}
         bind:value={form.baseUrl}
@@ -1254,7 +1254,7 @@
         void saveHost();
       }}
     >
-      <div class="text-[13px] font-medium iris-ink">New gateway</div>
+      <div class="text-scaled-[13px] font-medium iris-ink">New gateway</div>
       {@render hostFields('host-new')}
       <WorkspaceField
         label={formUsesRemoteNative ? 'Session token' : 'Gateway key (optional)'}
@@ -1306,17 +1306,17 @@
         <div class="min-w-0 flex-1 max-md:basis-full">
           <div class="flex items-center gap-2">
             <span class="h-2 w-2 shrink-0 rounded-full {DOT[status.tone]}" aria-hidden="true"></span>
-            <span class="truncate text-[13px] font-medium iris-ink">{host.name}</span>
+            <span class="truncate text-scaled-[13px] font-medium iris-ink">{host.name}</span>
             {#if host.isLocal}
-              <span class="iris-pill px-1.5 py-0.5 text-[10px] iris-dim">this computer</span>
+              <span class="iris-pill px-1.5 py-0.5 text-scaled-[10px] iris-dim">this computer</span>
             {:else if host.sessionConnection === 'native'}
-              <span class="iris-pill px-1.5 py-0.5 text-[10px] iris-dim" data-host-remote-native-pill={host.id}>
+              <span class="iris-pill px-1.5 py-0.5 text-scaled-[10px] iris-dim" data-host-remote-native-pill={host.id}>
                 HTTPS native
               </span>
             {/if}
           </div>
-          <div class="mt-1 select-text break-all font-mono text-[11px] iris-muted">{host.baseUrl}</div>
-          <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+          <div class="mt-1 select-text break-all font-mono text-scaled-[11px] iris-muted">{host.baseUrl}</div>
+          <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-scaled-[11px]">
             <span class="iris-text">{status.label}</span>
             {#if status.detail && status.tone !== 'err'}
               <span class="font-mono iris-dim">{status.detail}</span>
@@ -1330,19 +1330,19 @@
             <span class="iris-dim">{countLabel(dependents.length, 'agent')}</span>
           </div>
           {#if status.tone === 'err' && status.detail}
-            <div class="mt-1 break-words text-[11px] leading-relaxed iris-dim">{status.detail}</div>
+            <div class="mt-1 break-words text-scaled-[11px] leading-relaxed iris-dim">{status.detail}</div>
           {/if}
           {#if link}
-            <div class="mt-1 flex items-center gap-1.5 text-[11px] iris-muted" data-session-link>
+            <div class="mt-1 flex items-center gap-1.5 text-scaled-[11px] iris-muted" data-session-link>
               <span class="h-1.5 w-1.5 shrink-0 rounded-full {DOT[link.tone]}" aria-hidden="true"></span>
               <span>{link.text}</span>
             </div>
             {#if link.detail}
-              <div class="mt-0.5 break-words text-[11px] leading-relaxed iris-dim">{link.detail}</div>
+              <div class="mt-0.5 break-words text-scaled-[11px] leading-relaxed iris-dim">{link.detail}</div>
             {/if}
             {#if link.contractWarning}
               <div
-                class="iris-tint-warn mt-1.5 rounded-md px-2.5 py-1.5 text-[11px] leading-relaxed"
+                class="iris-tint-warn mt-1.5 rounded-md px-2.5 py-1.5 text-scaled-[11px] leading-relaxed"
                 role="status"
                 data-contract-warning
               >
@@ -1361,7 +1361,7 @@
             {@const canOneClickInstall =
               bridge.state === 'not_installed' && host.isLocal && bridge.bundledAvailable}
             <div
-              class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] iris-muted"
+              class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-scaled-[11px] iris-muted"
               data-bridge-plugin
               data-bridge-state={bridge.state}
             >
@@ -1372,7 +1372,7 @@
               {#if canOneClickInstall}
                 <button
                   type="button"
-                  class="iris-btn-primary px-2.5 py-0.5 text-[11px] font-medium disabled:opacity-50"
+                  class="iris-btn-primary px-2.5 py-0.5 text-scaled-[11px] font-medium disabled:opacity-50"
                   data-bridge-install-btn={host.id}
                   disabled={installingBridgeHostId !== null}
                   onclick={() => void installLocalBridge(host)}
@@ -1382,7 +1382,7 @@
               {:else if bridge.state === 'not_installed'}
                 <button
                   type="button"
-                  class="iris-control px-2 py-0.5 text-[11px] disabled:opacity-50"
+                  class="iris-control px-2 py-0.5 text-scaled-[11px] disabled:opacity-50"
                   data-bridge-recheck-btn={host.id}
                   disabled={recheckingBridgeHostId === host.id}
                   onclick={() => void recheckBridge(host)}
@@ -1392,7 +1392,7 @@
               {:else if bridge.state === 'behind' && bridge.selfUpdateSupported && !updateActive}
                 <button
                   type="button"
-                  class="iris-control px-2 py-0.5 text-[11px] font-medium"
+                  class="iris-control px-2 py-0.5 text-scaled-[11px] font-medium"
                   data-bridge-update-btn={host.id}
                   onclick={() => void openBridgeUpdate(host)}
                 >
@@ -1402,14 +1402,14 @@
             </div>
             {#if bridge.state === 'not_installed'}
               <div
-                class="mt-1 break-words text-[11px] leading-relaxed iris-dim"
+                class="mt-1 break-words text-scaled-[11px] leading-relaxed iris-dim"
                 data-bridge-install-info={host.id}
               >
                 {BRIDGE_PLUGIN_INSTALL_SUMMARY}
               </div>
               {#if installNotice}
                 <div
-                  class="iris-tint-ok mt-1.5 rounded-lg px-2.5 py-1.5 text-[11px] leading-relaxed"
+                  class="iris-tint-ok mt-1.5 rounded-lg px-2.5 py-1.5 text-scaled-[11px] leading-relaxed"
                   role="status"
                   data-bridge-install-notice={host.id}
                 >
@@ -1418,7 +1418,7 @@
               {/if}
               {#if installErr}
                 <div
-                  class="iris-tint-err mt-1.5 rounded-lg px-2.5 py-1.5 text-[11px] leading-relaxed"
+                  class="iris-tint-err mt-1.5 rounded-lg px-2.5 py-1.5 text-scaled-[11px] leading-relaxed"
                   role="alert"
                   data-bridge-install-error={host.id}
                 >
@@ -1430,19 +1430,19 @@
                   class="iris-card-subtle mt-1.5 rounded-lg text-xs"
                   data-bridge-install-instructions={host.id}
                 >
-                  <summary class="cursor-pointer select-none px-2.5 py-1.5 text-[11px] font-medium iris-text">
+                  <summary class="cursor-pointer select-none px-2.5 py-1.5 text-scaled-[11px] font-medium iris-text">
                     Install instructions
                   </summary>
                   <div class="iris-hairline-t space-y-2 px-2.5 py-2">
-                    <p class="text-[11px] leading-relaxed iris-muted">
+                    <p class="text-scaled-[11px] leading-relaxed iris-muted">
                       Run on this gateway host to download the official release archive, verify its
                       SHA-256 checksum, enable the plugin, and restart Hermes:
                     </p>
-                    <pre class="iris-input overflow-x-auto whitespace-pre-wrap break-all rounded-md px-2.5 py-2 font-mono text-[10.5px] leading-relaxed iris-text select-text"><code data-bridge-install-cmd={host.id}>{REMOTE_BRIDGE_INSTALL_COMMAND}</code></pre>
+                    <pre class="iris-input overflow-x-auto whitespace-pre-wrap break-all rounded-md px-2.5 py-2 font-mono text-scaled-[10.5px] leading-relaxed iris-text select-text"><code data-bridge-install-cmd={host.id}>{REMOTE_BRIDGE_INSTALL_COMMAND}</code></pre>
                     <div class="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        class="iris-control px-2.5 py-1 text-[11px] font-medium"
+                        class="iris-control px-2.5 py-1 text-scaled-[11px] font-medium"
                         data-bridge-copy-cmd={host.id}
                         onclick={() => void copyRemoteInstallCommand(host)}
                       >
@@ -1450,7 +1450,7 @@
                       </button>
                       <button
                         type="button"
-                        class="iris-control px-2.5 py-1 text-[11px] disabled:opacity-50"
+                        class="iris-control px-2.5 py-1 text-scaled-[11px] disabled:opacity-50"
                         data-bridge-recheck-inline-btn={host.id}
                         disabled={recheckingBridgeHostId === host.id}
                         onclick={() => void recheckBridge(host)}
@@ -1459,11 +1459,11 @@
                       </button>
                     </div>
                     {#if copyErr}
-                      <div class="iris-tint-err rounded-md px-2 py-1 text-[11px]" role="alert">
+                      <div class="iris-tint-err rounded-md px-2 py-1 text-scaled-[11px]" role="alert">
                         {copyErr}
                       </div>
                     {/if}
-                    <p class="text-[11px] leading-relaxed iris-dim">
+                    <p class="text-scaled-[11px] leading-relaxed iris-dim">
                       For named profiles, also run
                       <span class="font-mono iris-muted">hermes -p &lt;profile&gt; plugins enable iris-gateway-bridge</span>
                       before restarting.
@@ -1473,13 +1473,13 @@
               {/if}
             {/if}
             {#if bridge.detail}
-              <div class="mt-0.5 break-words text-[11px] leading-relaxed iris-dim" data-bridge-detail>
+              <div class="mt-0.5 break-words text-scaled-[11px] leading-relaxed iris-dim" data-bridge-detail>
                 {bridge.detail}
               </div>
             {/if}
             {#if updateView}
               <div
-                class="{TINT[updateView.tone]} mt-1.5 rounded-lg px-2.5 py-2 text-[11px] leading-relaxed"
+                class="{TINT[updateView.tone]} mt-1.5 rounded-lg px-2.5 py-2 text-scaled-[11px] leading-relaxed"
                 role={updateView.tone === 'err' ? 'alert' : 'status'}
                 data-bridge-update-status={updateView.status}
               >
@@ -1490,7 +1490,7 @@
                       {#if updateView.canCancel}
                         <button
                           type="button"
-                          class="iris-control px-2 py-0.5 text-[11px] disabled:opacity-50"
+                          class="iris-control px-2 py-0.5 text-scaled-[11px] disabled:opacity-50"
                           data-bridge-cancel-btn={host.id}
                           disabled={cancellingHostId === host.id || interruptingHostId === host.id}
                           onclick={() => void cancelBridgeUpdate(host)}
@@ -1501,7 +1501,7 @@
                       {#if updateView.canInterrupt}
                         <button
                           type="button"
-                          class="iris-control px-2 py-0.5 text-[11px] disabled:opacity-50"
+                          class="iris-control px-2 py-0.5 text-scaled-[11px] disabled:opacity-50"
                           data-bridge-interrupt-btn={host.id}
                           disabled={interruptingHostId === host.id || cancellingHostId === host.id}
                           onclick={() => (confirmingInterruptHostId = host.id)}
@@ -1521,7 +1521,7 @@
                     <span class="flex items-center gap-1.5">
                       <button
                         type="button"
-                        class="iris-control px-2 py-0.5 text-[11px]"
+                        class="iris-control px-2 py-0.5 text-scaled-[11px]"
                         disabled={interruptingHostId === host.id}
                         onclick={() => (confirmingInterruptHostId = null)}
                       >
@@ -1529,7 +1529,7 @@
                       </button>
                       <button
                         type="button"
-                        class="iris-btn-danger px-2 py-0.5 text-[11px] disabled:opacity-50"
+                        class="iris-btn-danger px-2 py-0.5 text-scaled-[11px] disabled:opacity-50"
                         data-bridge-interrupt-confirm={host.id}
                         disabled={interruptingHostId === host.id}
                         onclick={() => void confirmInterruptBridgeUpdate(host)}
@@ -1542,7 +1542,7 @@
               </div>
             {/if}
             {#if hostErr}
-              <div class="iris-tint-err mt-1.5 rounded-lg px-2.5 py-1.5 text-[11px]" role="alert">
+              <div class="iris-tint-err mt-1.5 rounded-lg px-2.5 py-1.5 text-scaled-[11px]" role="alert">
                 {hostErr}
               </div>
             {/if}
@@ -1566,7 +1566,7 @@
           {/if}
           {#if attachNotices[host.id]}
             <div
-              class="iris-tint-ok mt-2 rounded-lg px-2.5 py-1.5 text-[11px]"
+              class="iris-tint-ok mt-2 rounded-lg px-2.5 py-1.5 text-scaled-[11px]"
               role="status"
               data-host-attach-notice={host.id}
             >
@@ -1588,7 +1588,7 @@
                     ? 'Gateway added, but it does not answer yet'
                     : 'No agents attached to this gateway yet'}
               </div>
-              <p class="mt-0.5 text-[11px] leading-relaxed iris-muted">
+              <p class="mt-0.5 text-scaled-[11px] leading-relaxed iris-muted">
                 Attach the gateway's default profile with one click, or pick a named Hermes profile.
                 {#if foundProfiles.length > 0}
                   <span class="block mt-0.5 iris-dim" data-host-discovered-profiles={host.id}>
@@ -1599,7 +1599,7 @@
               <div class="mt-2 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  class="iris-btn-primary px-2.5 py-1 text-[11px] font-medium disabled:opacity-50"
+                  class="iris-btn-primary px-2.5 py-1 text-scaled-[11px] font-medium disabled:opacity-50"
                   data-host-attach-default={host.id}
                   disabled={attachingHostId !== null}
                   onclick={() => void attachDefaultProfile(host)}
@@ -1608,7 +1608,7 @@
                 </button>
                 <button
                   type="button"
-                  class="iris-control px-2.5 py-1 text-[11px]"
+                  class="iris-control px-2.5 py-1 text-scaled-[11px]"
                   data-host-attach-named={host.id}
                   disabled={attachingHostId !== null}
                   onclick={() => openAddNamedProfile(host)}
@@ -1617,7 +1617,7 @@
                 </button>
               </div>
               {#if attachErrors[host.id]}
-                <div class="iris-tint-err mt-2 rounded-md px-2 py-1 text-[11px]" role="alert">
+                <div class="iris-tint-err mt-2 rounded-md px-2 py-1 text-scaled-[11px]" role="alert">
                   {attachErrors[host.id]}
                 </div>
               {/if}
@@ -1664,17 +1664,17 @@
                 {/if}
               </label>
               {#if !moved && token}
-                <span class="{TINT[token.tone]} rounded-full px-2 py-0.5 text-[11px]">
+                <span class="{TINT[token.tone]} rounded-full px-2 py-0.5 text-scaled-[11px]">
                   {host.tokenSet ? 'Set' : 'Not set'}
                 </span>
               {:else if !moved && host.isLocal && host.sessionConnection !== 'api'}
-                <span class="iris-card-subtle rounded-full px-2 py-0.5 text-[11px] iris-dim">
+                <span class="iris-card-subtle rounded-full px-2 py-0.5 text-scaled-[11px] iris-dim">
                   Not needed in Native mode
                 </span>
               {/if}
             </div>
             {#if formUsesRemoteNative && !moved}
-              <p class="text-[11px] leading-relaxed iris-dim">
+              <p class="text-scaled-[11px] leading-relaxed iris-dim">
                 From <span class="font-mono iris-muted">~/.hermes/webapp/session-token</span> on the remote gateway host.
               </p>
             {/if}

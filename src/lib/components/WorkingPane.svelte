@@ -434,7 +434,7 @@
     .iris-agent-pane-handle-count {
       color: var(--ink);
       font-family: var(--font-mono);
-      font-size: 11px;
+      font-size: calc(11px * min(var(--iris-text-scale, 1), 1.5));
       font-variant-numeric: tabular-nums;
       line-height: 1;
     }
