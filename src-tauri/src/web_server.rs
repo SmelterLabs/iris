@@ -1370,14 +1370,6 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         )),
 
         // --- Attachments, send_turn & inline media ---
-        "attachments_stage_paths" => map_cmd(
-            attachment_commands::attachments_stage_paths(
-                ctx.attachment_state(),
-                req_arg(&args, "paths")?,
-                req_arg(&args, "source")?,
-            )
-            .await,
-        ),
         "attachments_stage_text" => map_cmd(
             attachment_commands::attachments_stage_text(
                 ctx.attachment_state(),
@@ -1674,6 +1666,7 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         | "terminal_write"
         | "terminal_resize"
         | "terminal_kill"
+        | "attachments_stage_paths"
         | "attachments_read_clipboard"
         | "attachments_capture_targets"
         | "attachments_capture"
@@ -1784,6 +1777,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+
+        // Browser clients cannot stage server filesystem paths; they upload via /api/attachments/upload.
+        let sample_file = dir.path().join("notes.txt");
+        std::fs::write(&sample_file, "hello").unwrap();
+        let stage_refused = client
+            .post(format!("{base}/api/cmd/attachments_stage_paths"))
+            .json(&json!({ "paths": [sample_file.display().to_string()], "source": "drop" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stage_refused.status(), reqwest::StatusCode::NOT_IMPLEMENTED);
+        assert!(
+            stage_refused.json::<Value>().await.unwrap()["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("attachments_stage_paths")
+        );
+        assert!(
+            std::fs::read_dir(cfg_path.with_file_name("attachments"))
+                .map_or(0, |entries| entries.count())
+                == 0
+        );
 
         // A browser can ask for the sessions of one host, as the desktop window does.
         let one_host = client
@@ -2464,6 +2479,7 @@ mod tests {
             ("POST", "/api/cmd/list_running_sessions", 200),
             ("POST", "/api/cmd/reset_microphone_permission", 200),
             ("POST", "/api/cmd/voice_live", 400),
+            ("POST", "/api/cmd/attachments_stage_paths", 501),
             ("POST", "/api/cmd/attachments_read_clipboard", 501),
             ("POST", "/api/cmd/attachments_capture_targets", 501),
             ("POST", "/api/cmd/attachments_capture", 501),
@@ -3144,8 +3160,8 @@ mod frontend_tests {
         assert!(message.contains(&format!("only be changed {place}")), "{message}");
     }
 
-    /// In the desktop build the clipboard and capture commands are the real ones, so the
-    /// dispatcher must name them only in the desktop-only group and never call them.
+    /// In the desktop build the path-staging, clipboard, and capture commands are the real ones,
+    /// so the dispatcher must name them only in the desktop-only group and never call them.
     #[test]
     fn a_browser_cannot_read_the_clipboard_or_the_screen_of_the_computer() {
         let source = include_str!("web_server.rs");
@@ -3155,7 +3171,12 @@ mod frontend_tests {
         let (names, answer) = group.split_once("=>").unwrap();
         assert!(answer.trim_start().starts_with("Err(("));
         assert!(answer[..answer.find("format!").unwrap()].contains("StatusCode::NOT_IMPLEMENTED"));
-        for command in ["attachments_read_clipboard", "attachments_capture_targets", "attachments_capture"] {
+        for command in [
+            "attachments_stage_paths",
+            "attachments_read_clipboard",
+            "attachments_capture_targets",
+            "attachments_capture",
+        ] {
             let quoted = format!("\"{command}\"");
             assert!(names.contains(&quoted), "{command}");
             assert_eq!(dispatcher.matches(&quoted).count(), 1, "{command}");

@@ -155,7 +155,7 @@ pub async fn attachments_lookup(
     blocking(move || {
         ids.iter()
             .filter_map(|id| store.get(id))
-            .filter(|staged| Path::new(&staged.path).is_file())
+            .filter(|staged| crate::secret_files::open_attached(Path::new(&staged.path)).is_ok())
             .collect()
     })
     .await

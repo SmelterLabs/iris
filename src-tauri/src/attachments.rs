@@ -17,13 +17,13 @@
 
 use crate::local_links;
 use crate::private_files;
-use crate::secret_files::{open_attached, read_attached};
+use crate::secret_files::{is_direct_network_path, open_attached, SecretRule};
 use base64::Engine;
 use image::{DynamicImage, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -290,17 +290,24 @@ pub fn encode_picture(image: &DynamicImage, jpeg_quality: u8) -> Result<(Vec<u8>
     }
 }
 
-/// Decode a picture file. Refuses files too large to decode safely.
-pub fn decode_picture(path: &Path) -> Result<DynamicImage, String> {
-    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+fn decode_picture_file(mut file: fs::File, size: u64) -> Result<DynamicImage, String> {
     if size > MAX_DECODE_BYTES {
         return Err("The picture is too large to open.".to_string());
     }
-    ImageReader::open(path)
-        .and_then(|r| r.with_guessed_format())
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| format!("Could not open the picture: {e}"))?;
+    ImageReader::new(BufReader::new(file))
+        .with_guessed_format()
         .map_err(|e| format!("Could not open the picture: {e}"))?
         .decode()
         .map_err(|e| format!("Could not read the picture: {e}"))
+}
+
+/// Decode a picture file. Refuses secret/network files and files too large to decode safely.
+pub fn decode_picture(path: &Path) -> Result<DynamicImage, String> {
+    let file = open_attached(path).map_err(|e| format!("Could not open the picture: {e}"))?;
+    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    decode_picture_file(file, size)
 }
 
 fn thumbnail_of(image: &DynamicImage) -> Option<String> {
@@ -392,21 +399,23 @@ impl AttachmentStore {
         owned: bool,
         source: &str,
     ) -> Result<StagedAttachment, StageError> {
-        let meta = fs::metadata(path).map_err(|e| {
+        let mut file = open_attached(path).map_err(|e| {
             let code = if e.kind() == std::io::ErrorKind::NotFound { "not_found" } else { "unreadable" };
             StageError::new(&name, Some(path), code, format!("\"{name}\" could not be read: {e}"))
         })?;
-        let size = meta.len();
+        let size = file.metadata().map(|m| m.len()).map_err(|e| {
+            StageError::new(&name, Some(path), "unreadable", format!("\"{name}\" could not be read: {e}"))
+        })?;
         let mut head = vec![0u8; SNIFF_BYTES];
-        let read = open_attached(path)
-            .and_then(|mut f| f.read(&mut head))
+        let read = file
+            .read(&mut head)
             .map_err(|e| StageError::new(&name, Some(path), "unreadable", format!("\"{name}\" could not be read: {e}")))?;
         head.truncate(read);
         let (mut kind, mime_type) = classify(&name, size, &head);
 
         let (mut width, mut height, mut thumbnail) = (None, None, None);
         if kind == AttachmentKind::Image {
-            match decode_picture(path) {
+            match decode_picture_file(file, size) {
                 Ok(image) => {
                     width = Some(image.width());
                     height = Some(image.height());
@@ -434,14 +443,25 @@ impl AttachmentStore {
 
     /// Stage a file that stays where it is. Folders are reported back, not staged.
     pub fn stage_path(&self, raw: &str, source: &str) -> Result<Result<StagedAttachment, String>, StageError> {
-        let path = Path::new(raw.trim());
-        let name = clean_file_name(raw.trim(), "file");
-        if raw.trim().is_empty() || !path.is_absolute() {
+        let trimmed = raw.trim();
+        let path = Path::new(trimmed);
+        let name = clean_file_name(trimmed, "file");
+        if trimmed.is_empty() {
             return Err(StageError::new(&name, None, "invalid_path", format!("\"{name}\" is not a full path.")));
         }
-        // The file can be on another computer, but only when the person chose it there.
+        if is_direct_network_path(path) {
+            let message = format!("\"{name}\" is on a network share and cannot be attached.");
+            return Err(StageError::new(&name, Some(path), "invalid_path", message));
+        }
+        if !path.is_absolute() {
+            return Err(StageError::new(&name, None, "invalid_path", format!("\"{name}\" is not a full path.")));
+        }
         if local_links::check(path).is_err_and(|e| local_links::leads_away(&e)) {
-            let message = format!("\"{name}\" is a link to a file on another computer. Attach that file itself.");
+            let message = format!("\"{name}\" is a link to a file on another computer and cannot be attached.");
+            return Err(StageError::new(&name, Some(path), "unreadable", message));
+        }
+        if SecretRule::new().refuses(path) {
+            let message = format!("\"{name}\" could not be read: Iris does not attach files that usually hold passwords or keys.");
             return Err(StageError::new(&name, Some(path), "unreadable", message));
         }
         match fs::metadata(path) {
@@ -620,13 +640,17 @@ impl AttachmentStore {
     pub fn preview(&self, id: &str) -> Result<AttachmentPreview, String> {
         let meta = self.get(id).ok_or_else(|| "This attachment is no longer available.".to_string())?;
         let path = Path::new(&meta.path);
+        let mut file = open_attached(path).map_err(|e| format!("Could not read \"{}\": {e}", meta.name))?;
         match meta.kind {
             AttachmentKind::Image => {
-                if meta.size <= PREVIEW_PASSTHROUGH_BYTES {
-                    let bytes = read_attached(path).map_err(|e| format!("Could not read \"{}\": {e}", meta.name))?;
+                let size = file.metadata().map(|m| m.len()).unwrap_or(meta.size);
+                if size <= PREVIEW_PASSTHROUGH_BYTES {
+                    let mut bytes = Vec::new();
+                    file.read_to_end(&mut bytes)
+                        .map_err(|e| format!("Could not read \"{}\": {e}", meta.name))?;
                     return Ok(AttachmentPreview::Image { data_url: data_url(&meta.mime_type, &bytes) });
                 }
-                let image = decode_picture(path)?;
+                let image = decode_picture_file(file, size)?;
                 let fitted = if image.width().max(image.height()) > PREVIEW_EDGE {
                     image.thumbnail(PREVIEW_EDGE, PREVIEW_EDGE)
                 } else {
@@ -637,8 +661,8 @@ impl AttachmentStore {
             }
             AttachmentKind::Text => {
                 let mut buf = Vec::new();
-                open_attached(path)
-                    .and_then(|f| f.take(PREVIEW_TEXT_BYTES as u64 + 1).read_to_end(&mut buf))
+                file.take(PREVIEW_TEXT_BYTES as u64 + 1)
+                    .read_to_end(&mut buf)
                     .map_err(|e| format!("Could not read \"{}\": {e}", meta.name))?;
                 let truncated = buf.len() > PREVIEW_TEXT_BYTES;
                 buf.truncate(PREVIEW_TEXT_BYTES);
@@ -855,24 +879,83 @@ mod tests {
     }
 
     #[test]
-    fn the_files_that_let_someone_into_iris_are_not_attached() {
+    fn secret_files_cannot_be_staged_previewed_or_loaded() {
         let dir = tempdir().unwrap();
         let store = AttachmentStore::new(dir.path().join("attachments"));
-        let stage = |name: &str, text: &str| {
-            let path = dir.path().join(name);
+        let write_and_stage = |rel: &str, text: &str| {
+            let path = dir.path().join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, text).unwrap();
             store.stage_path(path.to_str().unwrap(), "file")
         };
-        assert_eq!(stage("secrets.json", r#"{"iris:host:host-local": "invented"}"#).unwrap_err().code, "unreadable");
-        assert_eq!(stage("web-devices.json", "[]").unwrap_err().code, "unreadable");
-        // Anything else is the person's own choice, and it is checked again when it is read.
-        let staged = stage(".env", "TOKEN=demo").unwrap().unwrap();
-        assert!(store.preview(&staged.id).is_ok());
-        let own = stage("secrets.json", "{}").unwrap().unwrap();
+
+        // Full SecretRule enforcement on stage_path: SSH keys, AWS credentials, .env, auth stores,
+        // private keys, and Iris's own access files are all rejected.
+        for (rel, content) in [
+            (".env", "TOKEN=demo"),
+            (".env.local", "API_KEY=demo"),
+            (".ssh/id_rsa", "invented-ssh-key"),
+            (".aws/credentials", "[default]\naws_secret_access_key=demo"),
+            (".codex/auth.json", r#"{"token":"demo"}"#),
+            (".claude/.credentials.json", r#"{"token":"demo"}"#),
+            ("server.key", "-----BEGIN PRIVATE KEY-----"),
+            ("secrets.json", r#"{"iris:host:host-local": "invented"}"#),
+            ("web-devices.json", "[]"),
+        ] {
+            let err = write_and_stage(rel, content).unwrap_err();
+            assert_eq!(err.code, "unreadable", "{rel}");
+        }
+
+        // Normal non-secret files stage and preview cleanly.
+        let notes = write_and_stage("demo-app/notes.md", "# Demo\nhello").unwrap().unwrap();
+        assert!(store.preview(&notes.id).is_ok());
+        let own = write_and_stage("demo-app/secrets.json", "{}").unwrap().unwrap();
         assert!(store.preview(&own.id).is_ok());
-        stage("secrets.json", r#"{"iris:host:host-local": "invented"}"#).unwrap_err();
+
+        // Post-staging change to a secret file is rejected on preview and load_item.
+        write_and_stage("demo-app/secrets.json", r#"{"iris:host:host-local": "invented"}"#).unwrap_err();
         assert!(store.preview(&own.id).is_err());
         assert!(crate::attachment_send::load_item(&own, true, "agent-alpha").is_err());
+
+        // Even if a staged record directly points at a secret file (e.g. from an older record),
+        // preview and load_item enforce SecretRule.
+        let mut tampered = notes.clone();
+        tampered.id = "att-tampered-env".to_string();
+        tampered.name = ".env".to_string();
+        tampered.path = dir.path().join(".env").display().to_string();
+        store.save_meta(&tampered).unwrap();
+        assert!(store.preview(&tampered.id).is_err());
+        assert!(crate::attachment_send::load_item(&tampered, true, "agent-alpha").is_err());
+
+        let mut tampered_ssh = notes.clone();
+        tampered_ssh.id = "att-tampered-ssh".to_string();
+        tampered_ssh.name = "id_rsa".to_string();
+        tampered_ssh.path = dir.path().join(".ssh/id_rsa").display().to_string();
+        store.save_meta(&tampered_ssh).unwrap();
+        assert!(store.preview(&tampered_ssh.id).is_err());
+        assert!(crate::attachment_send::load_item(&tampered_ssh, true, "agent-alpha").is_err());
+    }
+
+    #[test]
+    fn direct_unc_and_network_share_paths_are_rejected_without_touching_disk() {
+        let dir = tempdir().unwrap();
+        let store = AttachmentStore::new(dir.path().join("attachments"));
+        for unc in [
+            r"\\fileserver\share\notes.txt",
+            "//fileserver/share/notes.txt",
+            r"\/fileserver/share/notes.txt",
+            r"/\fileserver\share\notes.txt",
+            r"\\?\UNC\fileserver\share\notes.txt",
+            r"\\?\unc\fileserver\share\notes.txt",
+            "//?/UNC/fileserver/share/notes.txt",
+            r"\\.\UNC\fileserver\share\notes.txt",
+            r"\\?\GLOBALROOT\Device\Mup\fileserver\share\notes.txt",
+            r"\??\UNC\fileserver\share\notes.txt",
+        ] {
+            let err = store.stage_path(unc, "drop").unwrap_err();
+            assert_eq!(err.code, "invalid_path", "{unc}");
+            assert!(err.message.contains("network share"), "{unc}: {}", err.message);
+        }
     }
 
     #[test]

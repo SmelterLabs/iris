@@ -189,10 +189,17 @@ fn filename_of(path: &str) -> String {
 /// A path as it is shown: Windows extended-length prefixes removed.
 pub(crate) fn display_path(path: &Path) -> String {
     let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{rest}");
+    if text
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(br"\\?\UNC\"))
+    {
+        return format!(r"\\{}", &text[8..]);
     }
-    let shown = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    let shown = match text.strip_prefix(r"\\?\") {
+        Some(rest) if matches!(rest.as_bytes(), [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\', ..]) => rest,
+        _ => &text,
+    };
     // A path that was never made canonical (a missing file) can mix both separators on Windows.
     if cfg!(windows) {
         shown.replace('/', "\\")

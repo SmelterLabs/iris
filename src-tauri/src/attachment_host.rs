@@ -532,6 +532,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn secret_and_network_files_are_refused_before_uploading() {
+        let dir = tempdir().unwrap();
+        let store = AttachmentStore::new(dir.path().join("attachments"));
+        let template = store.stage_bytes("notes.txt", b"hello", "upload").unwrap();
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let (client, cfg) = setup(&spawn_gateway("bridge", Arc::clone(&seen)).await, TOKEN);
+
+        for (rel, content) in [
+            (".env", "TOKEN=demo"),
+            (".ssh/id_rsa", "invented-ssh-key"),
+            (".aws/credentials", "[default]\naws_secret_access_key=demo"),
+            (".codex/auth.json", r#"{"token":"demo"}"#),
+        ] {
+            let file = dir.path().join(rel);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, content).unwrap();
+            let mut staged = template.clone();
+            staged.name = file.file_name().unwrap().to_string_lossy().into_owned();
+            staged.path = file.display().to_string();
+            let err = upload_file(&client, &cfg, "agent-alpha", &staged, |_| {}).await.unwrap_err();
+            assert!(err.contains("could not be read"), "{rel}: {err}");
+        }
+
+        let mut unc = template.clone();
+        unc.path = r"\\fileserver\share\notes.txt".to_string();
+        let err = upload_file(&client, &cfg, "agent-alpha", &unc, |_| {}).await.unwrap_err();
+        assert!(err.contains("could not be read"), "{err}");
+
+        // None of the refused uploads contacted the gateway.
+        assert!(seen.lock().unwrap().target.is_empty());
+
+        // Normal non-secret files still upload cleanly.
+        let path = upload_file(&client, &cfg, "agent-alpha", &template, |_| {}).await.unwrap();
+        assert_eq!(path, "/srv/hermes/attachments/iris_0123456789ab_report.pdf");
+    }
+
+    #[tokio::test]
     async fn an_unsent_upload_is_removed_from_the_host() {
         let seen = Arc::new(Mutex::new(Seen::default()));
         let (client, cfg) = setup(&spawn_gateway("bridge", Arc::clone(&seen)).await, TOKEN);
