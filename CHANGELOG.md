@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.0] - 2027-01-01
+
 ### Added
 
 - **App text size:** **Settings → Appearance** now has an **App text size** control (70%–200%, kept per device and applied before the first paint) for the top bar, status bar, workspace rail, Settings, dialogs and menus, reachable by `Ctrl`+wheel and keyboard zoom alongside **Chat text size** and **Sidebar text size**. Code views, terminal output and HTML previews keep their own sizing rules, and bars shorten or scroll cleanly at larger sizes.

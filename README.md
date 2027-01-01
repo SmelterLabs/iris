@@ -27,13 +27,13 @@ Iris is a client, not a bundled model or agent server. Your Hermes gateways run 
 - **Guided first setup:** A new chat lists what is still missing, from a stopped gateway to a provider sign-in, with a button for each step; the optional bridge plugin installs on a local gateway with one click.
 - **Gateways kept up to date:** See which connected gateways run an older bridge plugin and update them from Iris, after their running work is done and with the previous version restored if the update fails.
 - **Search everything (`Ctrl+K`):** Search inside message text across every connected host — including chats too old for the sidebar — alongside session titles, actions, and settings.
-- **Built to stay light:** Native OS webview and Rust backend instead of Electron, no per-profile backend spawning, long chats and session lists that load progressively, working animations that pause while the window is minimized or in the tray, bundled Inter and IBM Plex Mono fonts, and **Dusk** (dark) and **Morning** (light) themes.
+- **Built to stay light:** Native OS webview and Rust backend instead of Electron, no per-profile backend spawning, long chats and session lists that load progressively, working animations that pause while the window is minimized or in the tray, bundled Inter and IBM Plex Mono fonts, and **Dusk** (dark) and **Morning** (light) themes, with separate text sizes for the chat, the sidebar, and the rest of the app.
 
 ### Stay in control of live conversations
 
-- **Readable chats and quiet activity:** Content-sized bubbles, a collapsible tool and live reasoning stream in a capped window, automatic LLM session naming, a `/` palette for built-in commands and installed agent skills, **Fork from here** message branching, saved requests and starter ideas for new chats, code blocks with line numbers and one-click copy, and right-click menus throughout the app.
+- **Readable chats and quiet activity:** Content-sized bubbles, a collapsible tool and live reasoning stream in a capped window, finished steps that open as readable changes, automatic LLM session naming, a `/` palette for built-in commands and installed agent skills, **Fork from here** message branching, saved requests and starter ideas for new chats, code blocks with line numbers and one-click copy, and right-click menus throughout the app.
 - **Steer, queue, or stop mid-turn:** Send mid-turn steering (including pasted screenshots and files), queue your next message with **Send when done**, or stop a run at any time. Text you have not sent yet is still there after a restart.
-- **Approvals, questions, and alerts across every host:** Track every waiting tool approval (with timeout countdowns) and mid-turn agent question in one **waiting list** when several items need you — approve or deny tool calls right from the list or inline, answer agent questions in the chat, read what the agent wants to change and what it said before asking, reply to it with **Deny & send** or **Send after I answer**, jump to the next waiting session with `Ctrl+Shift+A`, and get desktop notifications when approvals wait, long work finishes, or a run fails.
+- **Approvals, questions, and alerts across every host:** See how far each permission reaches before you choose. Track every waiting tool approval (with timeout countdowns) and mid-turn agent question in one **waiting list** when several items need you — approve or deny tool calls right from the list or inline, answer agent questions in the chat, read what the agent wants to change and what it said before asking, reply to it with **Deny & send** or **Send after I answer**, jump to the next waiting session with `Ctrl+Shift+A`, and get desktop notifications when approvals wait, long work finishes, or a run fails.
 - **Talk to a chat by voice:** Start live voice calls on local gateways using Hermes's **GPT-Live**, **Grok Voice**, or **Gemini Live** engines — speak requests, correct a running turn aloud, and preview voices in Settings.
 - **Rich attachments and inline media:** Attach local or remote files, screenshots, web pages, and `@` project file references; inspect inline images fullscreen and stream audio and video of any length right in the reply.
 
@@ -60,15 +60,18 @@ Iris is a client, not a bundled model or agent server. Your Hermes gateways run 
 - **Made for touch:** Every screen fits a phone, with thumb-sized controls, long-press and **⋮** menus, large approval buttons, dialogs that stay above the keyboard, and a **Status** page for gateways, GPUs, account usage, and versions.
 - **Security by default:** Gateway bearer tokens stay in your OS credential store, are tied to the host address you saved them for, and never touch browser `localStorage` or the frontend webview; paired browsers authenticate with device-bound keys; external media in replies waits for a click; and sensitive files (`.env`, SSH/cloud keys, Hermes and Iris secrets, `.git`, and links to network shares) are refused across previews, diffs, downloads, and file listings.
 
-## What's new in v0.8.1
+## What's new in v0.9.0
 
-- **Linux works from the applications menu:** installing the bridge plugin, restarting the gateway, desktop alerts, and pasting a copied file now work there.
-- **A restarted gateway is noticed right away,** instead of a long "Stopping gateway" followed by a false error.
-- **Files and Changes keep up with the agent:** the file list refreshes after each turn, and files a command changed or deleted are pointed out.
-- **Copied replies keep their formatting** in mail and documents.
-- **Report a problem** in **Updates & about** takes you to the right place.
+- **Finished steps show what changed:** click a finished file edit to see the lines removed and added, with buttons to open the file, instead of raw data.
+- **Approval cards say how far a permission reaches,** so you know what **Allow Session** and **Always Allow** cover before you choose.
+- **Sub-agents show what each one is for,** so two workers on the same model no longer look identical.
+- **Larger text everywhere:** **App text size** covers Settings, the bars, the side panel, dialogs, and menus.
+- **Lettered lists** continue with `Shift+Enter`, as numbered lists do.
+- **A newly paired phone opens your latest chat** instead of an empty one.
+- **Safer phone and web access,** with stricter file checks, limits on bursts of requests, and checked addresses.
+- **Hermes updates and new voice models** are pointed out quietly.
 
-See the [changelog](CHANGELOG.md) and [Releases](https://github.com/SmelterLabs/iris/releases) for full v0.8.1 notes and earlier releases, including Iris for Mac and Linux in v0.8.0.
+See the [changelog](CHANGELOG.md) and [Releases](https://github.com/SmelterLabs/iris/releases) for full v0.9.0 notes and earlier releases.
 
 ## Install and first steps
 
@@ -77,7 +80,7 @@ See the [changelog](CHANGELOG.md) and [Releases](https://github.com/SmelterLabs/
 Want to click around first? **[Try the live demo](https://smelterlabs.github.io/iris/)** in your browser — it runs on sample data with no install, gateway, or account required. Ready to install? The [1-page Quickstart](docs/quickstart.md) takes about five minutes.
 
 1. Have a running local [Hermes Agent](https://hermes-agent.nousresearch.com/docs) gateway (native connection works out of the box), a remote HTTPS Hermes gateway (`webapp.enabled: true` on port `9120` or an HTTPS reverse proxy, plus its `~/.hermes/webapp/session-token`), or an older remote `:8642` gateway's address and API key. A model must be available on the gateway to get a reply.
-2. Download Iris from [Releases](https://github.com/SmelterLabs/iris/releases) — **Iris_0.8.1_x64-setup.exe** for Windows, **Iris_0.8.1_aarch64.dmg** for Mac, or **Iris_0.8.1_amd64.deb** / **Iris_0.8.1_amd64.AppImage** for Linux — and follow the [install steps](docs/quickstart.md#1-install-iris); Windows and macOS ask you to confirm the first start. Already have Iris? Click **Update available** inside it. Want Iris on your phone too? Once it runs on your computer, see [Use your own Iris from a phone or tablet](USER-GUIDE.md#use-your-own-iris-from-a-phone-or-tablet). Using someone else's `iris-web` server instead? Open the private address its operator gave you.
+2. Download Iris from [Releases](https://github.com/SmelterLabs/iris/releases) — **Iris_0.9.0_x64-setup.exe** for Windows, **Iris_0.9.0_aarch64.dmg** for Mac, or **Iris_0.9.0_amd64.deb** / **Iris_0.9.0_amd64.AppImage** for Linux — and follow the [install steps](docs/quickstart.md#1-install-iris); Windows and macOS ask you to confirm the first start. Already have Iris? Click **Update available** inside it. Want Iris on your phone too? Once it runs on your computer, see [Use your own Iris from a phone or tablet](USER-GUIDE.md#use-your-own-iris-from-a-phone-or-tablet). Using someone else's `iris-web` server instead? Open the private address its operator gave you.
 3. In **Settings → Gateways**, review **Local Gateway** or add a remote gateway, test the connection, and save it. In **Agents** and **Projects**, verify your agents and project folders.
 4. Start in the new chat (or choose **Sessions → + New**), pick the agent, folder, model, and effort level, and send a message. See the [Quickstart](docs/quickstart.md) or [First conversation](USER-GUIDE.md#first-conversation) for the full setup.
 
@@ -102,6 +105,6 @@ For an installable build, a web-only server, or an isolated test instance, see t
 - [Security policy](SECURITY.md) — vulnerability reporting and security architecture
 - [Changelog](CHANGELOG.md) — release history
 
-The guides on this branch describe current development; browse a release tag (such as [`v0.8.1`](https://github.com/SmelterLabs/iris/tree/v0.8.1)) for an exact match to a published installer.
+The guides on this branch describe current development; browse a release tag (such as [`v0.9.0`](https://github.com/SmelterLabs/iris/tree/v0.9.0)) for an exact match to a published installer.
 
 Licensed under the [MIT License](LICENSE).
