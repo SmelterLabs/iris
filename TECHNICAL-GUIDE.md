@@ -57,7 +57,7 @@ To publish a release:
 
 **macOS and Linux are beta.** What differs from Windows:
 
-- **macOS** builds are for Apple Silicon and macOS 13.3 or later (`minimumSystemVersion`, the first system webview with the CSS the interface uses). `signingIdentity` is `-`, an ad-hoc signature: it needs no Apple account, and it is what makes macOS ask for approval instead of calling the download damaged. Apple does not know the signer, so each user approves the app once in **Privacy & Security**. The signature changes with every build, so macOS can ask again for the keychain and the microphone after an update.
+- **macOS** builds are for Apple Silicon and macOS 13.3 or later (`minimumSystemVersion`, the first system webview with the CSS the interface uses). `signingIdentity` is `-`, an ad-hoc signature: it needs no Apple account, and it is what makes macOS ask for approval instead of calling the download damaged. Apple does not know the signer, so the first open says that Apple could not verify Iris, and each user approves it once with **Open Anyway** in **Privacy & Security**. The signature changes with every build, so macOS can ask again for the keychain and the microphone after an update.
 - **Linux** packages need glibc 2.39 (Ubuntu 24.04, Debian 13 or later). Ubuntu 22.04 cannot build the screen capture dependency: its PipeWire headers are too old.
 - **Updates:** only the Windows installer is applied in the app. On the other systems `check_stable` returns `external_link`, and **Update available** opens the release page.
 
