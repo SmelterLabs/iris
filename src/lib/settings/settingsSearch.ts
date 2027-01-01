@@ -103,6 +103,7 @@ export const SETTING_ENTRIES: readonly SettingEntry[] = [
   },
   { section: 'agents', label: 'Engine', words: 'voice calls gpt-live grok gemini automatic chained', where: 'Agent voice' },
   { section: 'agents', label: 'Credential', words: 'voice subscription api key sign-in', where: 'Agent voice' },
+  { section: 'agents', label: 'Model', words: 'voice gemini live newer', where: 'Agent voice' },
   { section: 'agents', label: 'Voice', words: 'calls speech preview', where: 'Agent voice' },
 
   { section: 'projects', label: 'Default agent', where: 'Edit a project' },

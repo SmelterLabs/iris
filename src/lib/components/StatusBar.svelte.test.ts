@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { hermesUpdates } from '../hermesUpdates.svelte';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import StatusBar from './StatusBar.svelte';
@@ -299,5 +300,25 @@ describe('the status bar as a page of Settings', () => {
     });
     flushSync();
     expect(document.querySelector('[data-segment="bridge-update"]')).toBeNull();
+  });
+
+  it('opens Gateways from the Hermes update note, on the bar and on the phone page', () => {
+    const onOpenSection = vi.fn();
+    const hostStates = [{ hostId: 'host-remote', name: 'Studio Server', online: true, version: '1.0.0', issues: [] }];
+    hermesUpdates.byHost = { 'host-remote': { behind: 12, version: null, command: 'hermes update' } };
+    for (const asPage of [false, true]) {
+      component = mount(StatusBar, { target: document.body, props: { ...props, asPage, hostStates, onOpenSection } as never });
+      flushSync();
+      const notes = document.querySelectorAll<HTMLButtonElement>('button[data-segment="hermes-update"]');
+      expect(notes).toHaveLength(1);
+      expect(notes[0].textContent).toContain('Hermes update available');
+      notes[0].click();
+      expect(onOpenSection).toHaveBeenLastCalledWith('hosts');
+      void unmount(component);
+      component = undefined;
+      document.body.innerHTML = '';
+    }
+    expect(onOpenSection).toHaveBeenCalledTimes(2);
+    hermesUpdates.byHost = {};
   });
 });

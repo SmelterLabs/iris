@@ -42,7 +42,8 @@ fn refusal(status: u16, body: &str) -> String {
 
 /// The body of `PUT /api/config` for one `voice` setting: `{ key, value }` from the webview becomes
 /// the nested key alone, which the gateway merges over the profile's file. Only the engine, an
-/// engine's voice and an engine's credential preference can be set, each to a value Hermes knows.
+/// engine's voice, an engine's credential preference and the Gemini Live model can be set, each to a
+/// value Hermes knows. An empty Gemini Live model is Hermes's own choice, now and after its updates.
 fn config_update(request: Option<&Value>) -> Result<Value, String> {
     let field = |name| request.and_then(|r| r.get(name)).and_then(Value::as_str).unwrap_or("");
     let (key, value) = (field("key"), field("value"));
@@ -56,6 +57,10 @@ fn config_update(request: Option<&Value>) -> Result<Value, String> {
             (1..=64).contains(&value.len())
                 && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         }
+        "voice.gemini_live.model" => {
+            value.len() <= 80
+                && value.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.')
+        }
         _ => false,
     };
     if !accepted {
@@ -65,8 +70,8 @@ fn config_update(request: Option<&Value>) -> Result<Value, String> {
     Ok(json!({ "config": config }))
 }
 
-/// One live-voice request for an agent's profile. `action` is `status`, `session`, `release` or
-/// `configure`.
+/// One live-voice request for an agent's profile. `action` is `status`, `session`, `release`,
+/// `configure` or `gemini-models` (the Live models Google offers the profile's key).
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn voice_live(
     state: State<'_, AppState>,
@@ -85,6 +90,7 @@ pub(crate) async fn voice_live_inner(
 ) -> Result<Value, String> {
     let (method, route, body, timeout) = match action {
         "status" => (Method::GET, format!("{ROUTE_PREFIX}/status"), body, TIMEOUT),
+        "gemini-models" => (Method::GET, format!("{ROUTE_PREFIX}/gemini/models"), None, TIMEOUT),
         "session" => (Method::POST, format!("{ROUTE_PREFIX}/session"), body, SESSION_TIMEOUT),
         "release" => (Method::POST, format!("{ROUTE_PREFIX}/release"), body, TIMEOUT),
         "configure" => (Method::PUT, "/api/config".to_string(), Some(config_update(body.as_ref())?), TIMEOUT),
@@ -139,6 +145,12 @@ mod tests {
             config_update(Some(&json!({ "key": "voice.voice_chat_mode", "value": "gpt-live" }))).unwrap(),
             json!({ "config": { "voice": { "voice_chat_mode": "gpt-live" } } })
         );
+        for model in ["gemini-4.0-live", ""] {
+            assert_eq!(
+                config_update(Some(&json!({ "key": "voice.gemini_live.model", "value": model }))).unwrap(),
+                json!({ "config": { "voice": { "gemini_live": { "model": model } } } })
+            );
+        }
     }
 
     #[test]
@@ -151,6 +163,8 @@ mod tests {
             ("voice.gemini_live.auth", "auto"),
             ("voice.gpt_live.voice", ""),
             ("voice.gpt_live.voice", "two words"),
+            ("voice.gemini_live.model", "models/Other"),
+            ("voice.grok_live.model", "grok-voice-latest"),
         ] {
             assert!(config_update(Some(&json!({ "key": key, "value": value }))).is_err(), "{key}={value}");
         }

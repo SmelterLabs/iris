@@ -2462,13 +2462,20 @@ const handlers: Record<string, Handler> = {
   // A browser keeps its own answer to the microphone prompt: nothing to reset.
   reset_microphone_permission: () => null,
   // Live voice as Settings → Voice and the voice button read it: a profile with a ChatGPT
-  // sign-in and no API key. The stored choices are kept; a call cannot be placed.
+  // sign-in and a Gemini API key. The stored choices are kept; a call cannot be placed.
   voice_live: ({ agentId, action, body }) => {
     const stored = state.voiceSettings.get(String(agentId)) ?? {};
     if (action === 'configure') {
       const { key, value } = body as { key: string; value: string };
       state.voiceSettings.set(String(agentId), { ...stored, [key]: value });
       return { ok: true };
+    }
+    if (action === 'gemini-models') {
+      return {
+        ok: true,
+        default: 'gemini-3.8-live',
+        models: [{ id: 'gemini-3.8-live', label: 'Gemini 3.8 Live' }, { id: 'gemini-3.9-live', label: 'Gemini 3.9 Live' }],
+      };
     }
     if (action !== 'status') unavailable('voice_live');
     const selected = stored['voice.voice_chat_mode'] ?? 'auto';
@@ -2493,13 +2500,13 @@ const handlers: Record<string, Handler> = {
         credentials: { subscription: false, api_key: false },
       },
       'gemini-live': {
-        available: false,
-        reason: 'no Gemini API key',
-        source: null,
-        model: 'gemini-3.8-live',
+        available: true,
+        reason: null,
+        source: 'Gemini API key',
+        model: stored['voice.gemini_live.model'] || 'gemini-3.8-live',
         voice: stored['voice.gemini_live.voice'] ?? 'Kore',
         auth: 'api_key',
-        credentials: { subscription: false, api_key: false },
+        credentials: { subscription: false, api_key: true },
       },
     };
     const mode = selected === 'auto' ? (engines['gpt-live'].available ? 'gpt-live' : 'chained') : selected;
@@ -2649,6 +2656,9 @@ const handlers: Record<string, Handler> = {
   get_account_pool: ({ agentId }) => clone(accountPool(agentId)),
   get_account_usage: () => previewAccountUsage(),
   check_usage_source: () => 3,
+  // One sample gateway is a few commits behind, so the note can be seen.
+  get_hermes_update: ({ hostId }) =>
+    hostId === 'host-studio' ? { behind: 12, version: null, command: 'hermes update' } : null,
   get_host_gpus: ({ hostId }) => {
     if (!state.config.hosts.some((host) => host.id === hostId)) return [];
     const gb = 1024 ** 3;

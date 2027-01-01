@@ -10,13 +10,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **App text size:** **Settings → Appearance** now has an **App text size** control (70%–200%, kept per device and applied before the first paint) for the top bar, status bar, workspace rail, Settings, dialogs and menus, reachable by `Ctrl`+wheel and keyboard zoom alongside **Chat text size** and **Sidebar text size**. Code views, terminal output and HTML previews keep their own sizing rules, and bars shorten or scroll cleanly at larger sizes.
 - **Lettered lists in the message box:** `Shift+Enter` now continues lettered items (`a. `, `A) `) keeping case, punctuation and indentation, rolling over from `z` to `aa` (`Z` to `AA`) and renumbering following items when you insert in the middle, while ignoring ordinary words such as `ok. ` or `No) `.
+- **Hermes update note:** a quiet **Hermes update available** appears in the status bar when a connected gateway's Hermes has an update, and **Settings → Gateways** names the command that installs it. Gateways on the HTTP API need the bridge plugin `0.17.0`. Hide it with a right-click on the bar.
+- **New voice model note:** when Hermes moves a voice engine to another model, a line such as **GPT Live now uses 1.2** says so once, by the voice button and in the agent's **Voice** settings.
+- **Gemini Live model:** choose any Live model Google offers your key in the agent's **Voice** settings, or keep following Hermes.
 
 ### Changed
 
 - **Sub-agents show what each one is for:** pills under a reply show the model name followed by the worker's task (`Fable 5.2 · Audit theme colors for contrast`), while rows in the work pane, the **Agents** tab and the opened worker header show the task on the first line with the model name and status underneath, falling back to the model name when no task is known.
 - **Approval cards say how far each permission reaches:** before you choose, the card explains in plain words what **Allow Session** and **Always Allow** cover for the request on screen (wired to the buttons for screen readers), keeping **Approve Once** prominent and **Always Allow** quiet.
 - **Newly paired phones and browsers open straight into your latest chat:** the first time a newly paired device opens Iris, it opens the most recently active ordinary chat (skipping archived, sub-agent and scheduled-job chats, while letting a link or notification that names a chat win, and leaving later openings and the computer untouched).
-- **Opened tool steps show readable changes instead of raw JSON:** clicking a finished file edit (`patch`) opens a diff of what that step changed with file name, `−`/`+` signs and colours (reusing Iris's diff viewer, as text only), new files (`write_file`) show added lines capped with a count of lines left out, and failed or refused edits are clearly marked as not made. File steps offer **Open file** and, when the file is in the chat's list of changes, **See in Changes**; commands, reads and searches show plain output, unknown tools show a tidy list of names and values, raw data stays behind **Show raw data**, and sub-agent steps use the same view.
+- **Opened tool steps show readable changes instead of raw JSON:** clicking a finished file edit (`patch`) opens a diff of what that step changed with file name, `−`/`+` signs and colours (reusing Iris's diff viewer, as text only), file writes (`write_file`) show written lines capped with a count of lines left out, and failed or refused edits are clearly marked as not made. File steps offer **Open file** and, when the file is in the chat's list of changes, **See in Changes**; commands, reads and searches show plain output, unknown tools show a tidy list of names and values, raw data stays behind **Show raw data**, and sub-agent steps use the same view.
+
+### Fixed
+
+- **Voice settings** listed the wrong voices for GPT-Live on a ChatGPT sign-in when Hermes used a model newer than 1.1.
 
 ## [0.8.1] - 2027-01-01
 

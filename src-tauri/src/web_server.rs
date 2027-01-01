@@ -1135,6 +1135,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         "get_host_gpus" => {
             map_cmd(crate::gpu::get_host_gpus(state, req_arg(&args, "hostId")?).await)
         }
+        "get_hermes_update" => {
+            map_cmd(crate::hermes_update::get_hermes_update(state, req_arg(&args, "hostId")?).await)
+        }
         "set_account_pool_priority" => map_cmd(
             account_pool::set_account_pool_priority(
                 state,

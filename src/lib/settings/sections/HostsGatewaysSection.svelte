@@ -13,6 +13,7 @@
     interruptHostBridgeUpdate,
     startHostBridgeUpdate,
   } from '../../ipc';
+  import { hermesUpdateDetail, hermesUpdates } from '../../hermesUpdates.svelte';
   import { confirmGatewayRestart } from '../../gatewayRestartGuard.svelte';
   import { evaluateBridgeUpdateBatch } from '../../statusBar';
   import { isWebBackendRuntime, onEventsMissed } from '../../transport';
@@ -1298,6 +1299,7 @@
     {@const dependents = agentsOnHost(agents, host.id)}
     {@const link = describeHostSessionLink(host, agents, sessionLinks)}
     {@const bridge = describeHostBridgePlugin(health[host.id])}
+    {@const hermesUpdate = health[host.id]?.online ? hermesUpdates.byHost[host.id] : null}
     {@const editing = mode.kind === 'edit' && mode.id === host.id}
     {@const moved = editing && !isSameAddress(form.baseUrl, host.baseUrl)}
     {@const removingThis = mode.kind === 'remove' && mode.id === host.id}
@@ -1331,6 +1333,15 @@
           </div>
           {#if status.tone === 'err' && status.detail}
             <div class="mt-1 break-words text-scaled-[11px] leading-relaxed iris-dim">{status.detail}</div>
+          {/if}
+          {#if hermesUpdate}
+            {@const detail = hermesUpdateDetail(hermesUpdate)}
+            <div class="mt-1 select-text break-words text-[11px] leading-relaxed iris-muted" data-hermes-update={host.id}>
+              Hermes update available{detail ? ` (${detail})` : ''}.
+              {#if hermesUpdate.command}
+                Update it there with <span class="font-mono iris-text">{hermesUpdate.command}</span>
+              {/if}
+            </div>
           {/if}
           {#if link}
             <div class="mt-1 flex items-center gap-1.5 text-scaled-[11px] iris-muted" data-session-link>

@@ -269,6 +269,7 @@ const BACKGROUND_READ_COMMANDS = new Set([
   'attachments_model_vision',
   'get_delegation_routing',
   'get_host_gpus',
+  'get_hermes_update',
   'get_title_capabilities',
   'get_deploy_status',
   'get_connection_readiness',
