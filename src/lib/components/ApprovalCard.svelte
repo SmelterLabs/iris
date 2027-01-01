@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import type { RunApprovalExpiry, RunApprovalRequest } from '../types';
   import { approvalLabel } from '../approvalText';
+  import { approvalScopeNotes, type WideApprovalChoice } from '../approvalScope';
   import { approvalSummary } from '../approvalSummary';
   import { viewport } from '../compactViewport.svelte';
   import ApprovalText from './ApprovalText.svelte';
@@ -116,7 +117,8 @@
     return reasoningShown ? { label: 'What the agent was thinking', text: words.reasoning } : null;
   });
 
-  const restHintId = $props.id();
+  const cardId = $props.id();
+  const restHintId = `${cardId}-rest`;
 
   let copied = $state(false);
   let activeChoice = $state<string | null>(null);
@@ -133,6 +135,16 @@
       (!stale && pastDeadline && !submitting && deadline !== null ? { reason: 'timeout', at: deadline } : null),
   );
   const copy = $derived(expiry ? expiredApprovalCopy(approval, expiry) : null);
+  const scopeNotes = $derived(expiry ? [] : approvalScopeNotes(approval));
+
+  function scopeId(choice: WideApprovalChoice): string {
+    return `${cardId}-scope-${choice}`;
+  }
+
+  function scopeIdForChoice(choice: string): string | undefined {
+    if (choice !== 'session' && choice !== 'always') return undefined;
+    return scopeNotes.some((note) => note.choice === choice) ? scopeId(choice) : undefined;
+  }
   const countdown = $derived(
     !stale && !expiry && deadline !== null && showsCountdown(approval) ? formatTimeLeft(deadline - now) : null,
   );
@@ -179,6 +191,9 @@
     }
     if (choice === 'once') {
       return 'iris-btn-warn-solid';
+    }
+    if (choice === 'always') {
+      return 'iris-btn-quiet';
     }
     return 'iris-btn-warn';
   }
@@ -412,6 +427,23 @@
     </div>
   {/if}
 
+  <!-- How far the wider choices reach (shown only for choices offered on this card). -->
+  {#if scopeNotes.length > 0}
+    <ul
+      class="text-scaled-[11px] leading-snug iris-muted {viewport.short
+        ? 'mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5'
+        : 'mt-2.5 space-y-0.5'}"
+      aria-label="Permission scope"
+      data-approval-scope
+    >
+      {#each scopeNotes as note (note.choice)}
+        <li id={scopeId(note.choice)} data-approval-scope-choice={note.choice}>
+          <span class="font-medium iris-text">{note.label}:</span>{' '}{note.detail}
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
   <!-- Actions -->
   <!-- On a phone held upright: Deny and Approve Once share the first line, the wider scopes the
        second. A phone on its side has the width for one line, and no height for two. -->
@@ -420,7 +452,7 @@
     tabindex="-1"
     role="group"
     aria-label="Your answer"
-    class="mt-3 gap-2 focus:outline-none {expiry
+    class="{viewport.short ? 'mt-2' : 'mt-3'} gap-2 focus:outline-none {expiry
       ? 'flex justify-end'
       : 'flex flex-wrap items-center justify-end max-md:grid max-md:grid-cols-[3fr_5fr]'}"
     data-approval-actions
@@ -440,6 +472,7 @@
         <button
           type="button"
           disabled={submitting || stale}
+          aria-describedby={scopeIdForChoice(choice)}
           class="px-3.5 py-1.5 text-xs disabled:opacity-50 compact:flex-1 compact:px-2 compact:text-sm max-md:last:odd:col-span-2 {choice === 'deny' || choice === 'once'
             ? 'compact:min-h-12.5'
             : 'compact:min-h-11'} {choice === 'deny' ? 'mr-auto compact:mr-0' : ''} {buttonStyle(choice)}"

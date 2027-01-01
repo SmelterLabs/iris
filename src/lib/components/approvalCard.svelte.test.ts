@@ -541,3 +541,89 @@ describe('what the user reads on the card', () => {
     expect(bottom).toBeGreaterThanOrEqual(20 * LINE);
   });
 });
+
+describe('ApprovalCard — permission scope notes and prominence', () => {
+  it('explains Allow Session and Always Allow visibly and links each button with aria-describedby', () => {
+    const { target, onRespond } = render({
+      approval: approval({
+        tool: 'terminal',
+        command: 'rm -rf ./dist',
+        description: 'Recursive delete of a folder',
+        choices: ['once', 'session', 'always', 'deny'],
+      }),
+    });
+
+    const scope = target.querySelector('[data-approval-scope]');
+    expect(scope).not.toBeNull();
+    const sessionItem = target.querySelector('[data-approval-scope-choice="session"]');
+    const alwaysItem = target.querySelector('[data-approval-scope-choice="always"]');
+    expect(sessionItem?.textContent?.trim()).toBe(
+      'Allow Session: this kind of command, in this chat.',
+    );
+    expect(alwaysItem?.textContent?.trim()).toBe(
+      'Always Allow: this kind of command, in every chat with this agent, from now on.',
+    );
+
+    const buttons = [...target.querySelectorAll<HTMLButtonElement>('[data-approval-actions] button')];
+    const byText = (label: string) => buttons.find((b) => b.textContent?.trim() === label)!;
+
+    expect(byText('Allow Session').getAttribute('aria-describedby')).toBe(sessionItem?.id);
+    expect(byText('Always Allow').getAttribute('aria-describedby')).toBe(alwaysItem?.id);
+    expect(byText('Approve Once').getAttribute('aria-describedby')).toBeNull();
+    expect(byText('Deny').getAttribute('aria-describedby')).toBeNull();
+
+    // Approve Once stays prominent; Always Allow is quiet and never styled as primary.
+    expect(byText('Approve Once').classList.contains('iris-btn-warn-solid')).toBe(true);
+    expect(byText('Always Allow').classList.contains('iris-btn-quiet')).toBe(true);
+    expect(byText('Always Allow').classList.contains('iris-btn-warn-solid')).toBe(false);
+
+    // No extra confirmation step and unchanged gateway payload.
+    vi.advanceTimersByTime(CARD_GUARD_MS);
+    byText('Always Allow').click();
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    expect(onRespond).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'req-1' }), 'always');
+  });
+
+  it('shows scope notes only for the wider choices offered and omits them when expired', () => {
+    const onceOnly = render({
+      approval: approval({
+        tool: 'terminal',
+        choices: ['once', 'deny'],
+      }),
+    });
+    expect(onceOnly.target.querySelector('[data-approval-scope]')).toBeNull();
+
+    const sessionOnly = render({
+      approval: approval({
+        tool: 'terminal',
+        choices: ['once', 'session', 'deny'],
+      }),
+    });
+    expect(sessionOnly.target.querySelector('[data-approval-scope-choice="session"]')).not.toBeNull();
+    expect(sessionOnly.target.querySelector('[data-approval-scope-choice="always"]')).toBeNull();
+
+    const expired = render({
+      approval: approval({
+        tool: 'terminal',
+        choices: ['once', 'session', 'always', 'deny'],
+        expired: { reason: 'timeout', at: Date.now() },
+      }),
+    });
+    expect(expired.target.querySelector('[data-approval-scope]')).toBeNull();
+  });
+
+  it('keeps general wording when the payload does not prove the approval category', () => {
+    const { target } = render({
+      approval: approval({
+        tool: null,
+        command: '<connectors__mail__SEND_EMAIL> (plugin approval rule)',
+        description: 'Send email',
+        why: null,
+        choices: ['once', 'session', 'always', 'deny'],
+      }),
+    });
+    expect(target.querySelector('[data-approval-scope-choice="always"]')?.textContent?.trim()).toBe(
+      'Always Allow: matching requests like this, in every chat with this agent, from now on.',
+    );
+  });
+});

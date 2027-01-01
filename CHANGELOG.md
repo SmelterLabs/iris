@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - **Sub-agents show what each one is for:** pills under a reply show the model name followed by the worker's task (`Fable 5.2 · Audit theme colors for contrast`), while rows in the work pane, the **Agents** tab and the opened worker header show the task on the first line with the model name and status underneath (`Fable 5.2 · Returned · 2 steps`). Two workers on the same model can now be told apart without hovering or clicking, and workers with no known task fall back to the model name as before.
+- **Approval cards say how far each permission reaches:** before you choose, the card explains in plain words what **Allow Session** and **Always Allow** cover for the request on screen (shown only for the choices offered, wired to the buttons for screen readers, and kept general when the gateway does not specify how wide a rule is). **Always Allow** uses a quiet button style while **Approve Once** stays the prominent choice.
 
 ## [0.8.1] - 2027-01-01
 

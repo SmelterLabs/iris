@@ -376,3 +376,23 @@ it('puts Approve Once beside Deny on a phone, and the wider scopes after them', 
   setWindow(1280, 800);
   expect(answers()).toEqual(['Deny', 'Always Allow', 'Allow Session', 'Approve Once']);
 });
+
+it('keeps approval scope notes visible on portrait and compact inline on a phone on its side', () => {
+  const approval: RunApprovalRequest = {
+    runId: 'run-1', requestId: 'req-1', executionGeneration: 1, tool: 'terminal', command: 'rm -rf build',
+    description: 'Recursive delete of a folder', reason: null, choices: ['once', 'session', 'always', 'deny'],
+    timeoutSeconds: 300, requestedAt: Date.now(), expiresAt: Date.now() + 300_000, exactStart: true, expired: null,
+  };
+  mounted.push(mount(ApprovalCard, {
+    target: document.body,
+    props: { approval, submitting: false, onRespond: vi.fn(async () => {}) },
+  }));
+  flushSync();
+  const scope = q('[data-approval-scope]')!;
+  expect(scope).not.toBeNull();
+  expect(scope.classList.contains('flex-wrap')).toBe(false);
+
+  // Landscape phone: short height uses the horizontal wrapping strip so buttons stay in view.
+  setWindow(844, 390);
+  expect(scope.classList.contains('flex-wrap')).toBe(true);
+});

@@ -301,7 +301,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/conversation.md#approvals)
 
-- **Approval card** — Approve Once, Allow Session, Always Allow and Deny on a card above the composer, with one line that says what a file write changes and the agent's own words before it asked. [Details](docs/conversation.md#approvals)
+- **Approval card** — Approve Once (prominent), Allow Session, Always Allow (quiet) and Deny on a card above the composer, with a plain-language scope note for the wider choices offered, one line that says what a file write changes, and the agent's own words before it asked. [Details](docs/conversation.md#approvals)
 - **Reply during an approval** — **Deny & send** denies the open request and gives the agent the message at once; **Send after I answer** lets it wait, and its bubble says so. [Details](docs/conversation.md#a-message-while-an-approval-waits)
 - **Show the rest** — one button opens the unread part of a long request; the allow buttons take its place once the end was on screen. [Details](docs/conversation.md#approvals)
 - **Approval countdown and expiry** — time left while the agent waits; an approval that ran out turns into an **Approval expired** notice with only Dismiss and stops counting as waiting. [Details](docs/conversation.md#approval-expiry)
