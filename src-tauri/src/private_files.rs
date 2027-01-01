@@ -273,9 +273,10 @@ mod unix_tests {
         cfg.ui.startup_agent_id = Some("agent-alpha".to_string());
         crate::config::save_config(&config_path, &cfg).unwrap();
 
-        let store = crate::attachments::AttachmentStore::beside_config(&config_path);
+        let store = std::sync::Arc::new(crate::attachments::AttachmentStore::beside_config(&config_path));
         store.stage_bytes("note.txt", b"pasted text", "paste").unwrap();
-        let (_, upload) = store.begin_upload(None).unwrap();
+        let reservation = store.begin_upload(None).unwrap();
+        let upload = reservation.path().to_path_buf();
         write_options().open(&upload).unwrap();
         let mut png = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(8, 6).write_to(&mut png, image::ImageFormat::Png).unwrap();

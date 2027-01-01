@@ -403,7 +403,7 @@ The **+** button at the left of the controls under the message box (tooltip **At
 - **Sessions without a project folder:** the two project entries are shown but disabled, with the reason in their tooltip.
 - **Web pages:** only `http` and `https` addresses, without a user name or password. If the gateway cannot read a page, the agent still gets the address and can open it with its own web tools.
 
-Keep the original of anything you want to use later. Iris cleans up unused temporary attachments at startup. Files it created and handed to a local agent by path can expire after 30 days; that is not a permanent file library. Removing a chip does not delete your original file.
+Keep the original of anything you want to use later. Iris cleans up unused temporary attachments at startup. Files it created and handed to a local agent by path can expire after 30 days, or be removed earlier (oldest first, after a short grace period) if attachment storage reaches its 1 GiB / 500-file limit; that is not a permanent file library. Removing a chip does not delete your original file.
 
 ### Reading the conversation
 

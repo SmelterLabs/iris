@@ -344,6 +344,9 @@ pub fn clean_file_name(raw: &str, fallback: &str) -> String {
     }
 }
 
+/// Minimum age before a file handed over to a local agent by path may be evicted early under
+/// storage pressure, so an agent actively reading a just-sent attachment does not lose it mid-turn.
+const HANDED_OVER_GRACE: Duration = Duration::from_secs(5 * 60);
 /// Minimum step when advancing streaming upload byte reservations so large chunked uploads do
 /// not rescan the attachments directory for every chunk.
 const UPLOAD_RESERVE_STEP_BYTES: u64 = 8 * 1024 * 1024;
@@ -547,8 +550,14 @@ impl AttachmentStore {
             return;
         }
 
-        // Phase 2: evict remaining handed-over `.bin` files oldest-first until space fits.
-        for (id, _) in remaining {
+        // Phase 2: evict remaining handed-over `.bin` files oldest-first until space fits,
+        // sparing files handed over within `HANDED_OVER_GRACE` so a local agent actively reading
+        // a just-sent path does not lose it mid-turn.
+        for (id, mtime) in remaining {
+            let elapsed = now.duration_since(mtime).unwrap_or(Duration::ZERO);
+            if elapsed < HANDED_OVER_GRACE {
+                continue;
+            }
             let _ = fs::remove_file(self.data_path(&id));
             if fits() {
                 break;
@@ -877,14 +886,21 @@ impl AttachmentStore {
     }
 
     /// Forget a staged attachment after its message was sent. A file Iris made that the agent was
-    /// pointed at by path stays on disk (see `HANDED_OVER_AGE`); everything else goes.
+    /// pointed at by path stays on disk (see `HANDED_OVER_AGE`) with its modified time refreshed
+    /// to now so quota eviction orders by hand-over time and spares just-sent copies; everything
+    /// else goes.
     pub fn release(&self, id: &str, handed_over_by_path: bool) {
         if !is_safe_id(id) {
             return;
         }
         let _ = fs::remove_file(self.meta_path(id));
-        if !handed_over_by_path {
-            let _ = fs::remove_file(self.data_path(id));
+        let data = self.data_path(id);
+        if handed_over_by_path {
+            if let Ok(file) = fs::OpenOptions::new().write(true).open(&data) {
+                let _ = file.set_modified(SystemTime::now());
+            }
+        } else {
+            let _ = fs::remove_file(data);
         }
     }
 
@@ -1618,5 +1634,41 @@ mod tests {
         fs::write(res2.path(), &[b'z'; 65]).unwrap();
         let staged = res2.finish("fresh.bin", "device").unwrap();
         assert_eq!(staged.size, 65);
+    }
+
+    #[test]
+    fn old_draft_sent_just_before_quota_pressure_survives_grace_period_and_evicts_older_sent_copy_first() {
+        let dir = tempdir().unwrap();
+        let store = Arc::new(AttachmentStore::with_limits(dir.path().join("attachments"), 100, 3));
+
+        // An attachment that sat in a draft for 5 days before being sent.
+        let old_draft = store.stage_bytes("draft.pdf", &[b'd'; 50], "upload").unwrap();
+        let five_days = Duration::from_secs(5 * 24 * 60 * 60);
+        age_file(&store.meta_path(&old_draft.id), five_days);
+        age_file(&store.data_path(&old_draft.id), five_days);
+
+        // Another attachment already sent to a local agent an hour ago.
+        let sent_earlier = store.stage_bytes("earlier.pdf", &[b'e'; 40], "upload").unwrap();
+        store.release(&sent_earlier.id, true);
+        age_file(&store.data_path(&sent_earlier.id), Duration::from_secs(3600));
+
+        // Send the 5-day-old draft right now: release refreshes its mtime so it is newest and
+        // within HANDED_OVER_GRACE.
+        store.release(&old_draft.id, true);
+
+        // A 45-byte upload (90 + 45 > 100) must evict the copy sent an hour ago, NOT the old
+        // draft that was just handed to a local agent.
+        let res = store.begin_upload(Some(45)).unwrap();
+        assert!(!store.data_path(&sent_earlier.id).exists(), "copy sent earlier should be evicted first");
+        assert!(store.data_path(&old_draft.id).exists(), "just-sent draft must survive quota pressure");
+        drop(res);
+
+        // Even if only the just-sent copy remains (50 bytes), requesting 60 bytes must spare it
+        // during HANDED_OVER_GRACE instead of deleting it out from under a running agent.
+        assert_eq!(
+            store.begin_upload(Some(60)).err().unwrap().code,
+            STORAGE_QUOTA_EXCEEDED_CODE
+        );
+        assert!(store.data_path(&old_draft.id).exists(), "just-sent copy must be spared during grace period");
     }
 }
