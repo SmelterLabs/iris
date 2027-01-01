@@ -32,7 +32,7 @@
       ></span>
       <span class="font-medium tracking-tight">{notice.headline}</span>
       {#if notice.detail}
-        <span class="text-[11px] opacity-85">{notice.detail}</span>
+        <span class="text-scaled-[11px] opacity-85">{notice.detail}</span>
       {/if}
     </div>
 
@@ -40,7 +40,7 @@
       {#if firstWaiting && onOpenSession}
         <button
           type="button"
-          class="iris-control px-2 py-0.5 text-[11px] font-medium"
+          class="iris-control px-2 py-0.5 text-scaled-[11px] font-medium"
           onclick={() => onOpenSession(firstWaiting)}
         >
           {notice.waitingSessions.length === 1 ? 'Open waiting chat' : 'Open first waiting chat'}
@@ -48,7 +48,7 @@
       {/if}
       <button
         type="button"
-        class="rounded px-1.5 py-0.5 text-[11px] opacity-75 transition-opacity hover:opacity-100"
+        class="rounded px-1.5 py-0.5 text-scaled-[11px] opacity-75 transition-opacity hover:opacity-100"
         aria-label="Dismiss restart resume notice"
         title="Dismiss"
         onclick={onDismiss}

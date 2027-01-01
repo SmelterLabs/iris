@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   deepLinkCandidateAgentIds,
   matchDeepLinkSession,
+  parseBrowserSessionLink,
   resolveDeepLinkTarget,
 } from './deepLink';
 import type { AgentConfig, SessionSummary } from './types';
@@ -127,5 +128,67 @@ describe('resolveDeepLinkTarget', () => {
     );
 
     expect(res).toEqual({ session: null, fetchedDirectly: false });
+  });
+});
+
+describe('parseBrowserSessionLink', () => {
+  it('parses /session/<id> and query parameters', () => {
+    expect(
+      parseBrowserSessionLink({
+        pathname: '/session/sess-42',
+        search: '?agent=agent-beta&host=host-local&profile=work',
+      }),
+    ).toEqual({
+      sessionId: 'sess-42',
+      agentId: 'agent-beta',
+      host: 'host-local',
+      profile: 'work',
+    });
+
+    expect(
+      parseBrowserSessionLink({
+        pathname: '/sessions/sess%20encoded',
+        search: '',
+      }),
+    ).toEqual({
+      sessionId: 'sess encoded',
+      agentId: null,
+      host: null,
+      profile: null,
+    });
+  });
+
+  it('parses ?session=<id> on root or prefixed web paths', () => {
+    expect(
+      parseBrowserSessionLink({
+        pathname: '/',
+        search: '?session=sess-9&agent=agent-alpha',
+      }),
+    ).toEqual({
+      sessionId: 'sess-9',
+      agentId: 'agent-alpha',
+      host: null,
+      profile: null,
+    });
+
+    expect(
+      parseBrowserSessionLink({
+        pathname: '/iris/',
+        search: '?session=sess-preview',
+      }),
+    ).toEqual({
+      sessionId: 'sess-preview',
+      agentId: null,
+      host: null,
+      profile: null,
+    });
+  });
+
+  it('returns null when the address does not name a chat', () => {
+    expect(parseBrowserSessionLink({ pathname: '/', search: '' })).toBeNull();
+    expect(parseBrowserSessionLink({ pathname: '/iris/', search: '' })).toBeNull();
+    expect(parseBrowserSessionLink({ pathname: '/pair', search: '' })).toBeNull();
+    expect(parseBrowserSessionLink({ pathname: '/session/', search: '' })).toBeNull();
+    expect(parseBrowserSessionLink({ pathname: '/', search: '?session=   ' })).toBeNull();
   });
 });

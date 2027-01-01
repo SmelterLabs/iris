@@ -193,7 +193,7 @@
     onpointerleave={leave}
   >
    <div class="context-ring-body" style="max-height: {place.maxHeight}px;">
-    <p class="text-[11px] iris-dim">Context window</p>
+    <p class="text-scaled-[11px] iris-dim">Context window</p>
     <p class="context-ring-headline iris-ink" data-context-headline>
       <span class="context-ring-dot" aria-hidden="true"></span>{view.headline}
     </p>
@@ -211,7 +211,7 @@
     {#if onOpenUsage}
       <button
         type="button"
-        class="iris-wash-hover iris-focus-ring mt-2 flex w-full items-center justify-between rounded-md px-2 py-1 text-[11px] font-medium iris-accent-ink"
+        class="iris-wash-hover iris-focus-ring mt-2 flex w-full items-center justify-between rounded-md px-2 py-1 text-scaled-[11px] font-medium iris-accent-ink"
         data-context-open-details
         onclick={() => {
           pinned = false;

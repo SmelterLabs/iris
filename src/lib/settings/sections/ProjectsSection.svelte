@@ -389,7 +389,7 @@
     <div class="relative min-w-[12rem] flex-1">
       <input
         type="search"
-        class="iris-input w-full py-1.5 pl-8 pr-2.5 text-xs compact:text-[16px]"
+        class="iris-input w-full py-1.5 pl-8 pr-2.5 text-xs"
         placeholder="Filter projects"
         aria-label="Filter projects"
         autocomplete="off"
@@ -452,9 +452,9 @@
         >
           <span class="min-w-0 flex-1">
             <span class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span class="truncate text-[13px] font-medium leading-[1.3] iris-ink">{project.name}</span>
+              <span class="truncate text-scaled-[13px] font-medium leading-[1.3] iris-ink">{project.name}</span>
               {#if defaultAgent}
-                <span class="iris-pill px-1.5 py-0.5 text-[11px] iris-muted">
+                <span class="iris-pill px-1.5 py-0.5 text-scaled-[11px] iris-muted">
                   Starts on {defaultAgent.name}
                 </span>
               {/if}
@@ -600,7 +600,7 @@
           data-hidden-project={entry.path}
         >
           <div class="min-w-0 flex-1">
-            <div class="truncate text-[13px] font-medium iris-ink">{entry.name}</div>
+            <div class="truncate text-scaled-[13px] font-medium iris-ink">{entry.name}</div>
             <div class="mt-0.5 select-text break-all font-mono text-xs iris-muted">{entry.path}</div>
             {#if entry.hostId && hosts.length > 1}
               <div class="mt-0.5 text-xs iris-dim">On {hostName(entry.hostId)}</div>

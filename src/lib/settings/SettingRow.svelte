@@ -41,9 +41,9 @@
 >
   <div class="iris-setting-row-text">
     {#if controlId}
-      <label for={controlId} class="block text-[13px] font-medium iris-ink">{label}</label>
+      <label for={controlId} class="block text-scaled-[13px] font-medium iris-ink">{label}</label>
     {:else}
-      <div class="text-[13px] font-medium iris-ink">{label}</div>
+      <div class="text-scaled-[13px] font-medium iris-ink">{label}</div>
     {/if}
     {#if description}
       <p class="mt-0.5 text-xs leading-relaxed iris-muted">{description}</p>

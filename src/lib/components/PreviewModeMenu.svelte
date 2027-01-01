@@ -104,7 +104,7 @@
 <button
   bind:this={triggerEl}
   type="button"
-  class="iris-tint-info iris-tap iris-focus-ring inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium transition hover:opacity-90"
+  class="iris-tint-info iris-tap iris-focus-ring inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-scaled-[10.5px] font-medium transition hover:opacity-90"
   data-testid="preview-mode-badge"
   aria-haspopup="dialog"
   aria-expanded={open}
@@ -142,7 +142,7 @@
     <div class="iris-hairline-b flex shrink-0 items-start justify-between gap-2 px-3.5 py-2.5">
       <div class="min-w-0">
         <h3 class="text-xs font-semibold iris-ink">Preview mode</h3>
-        <p class="mt-0.5 text-[11px] leading-snug iris-muted">
+        <p class="mt-0.5 text-scaled-[11px] leading-snug iris-muted">
           Interactive sample workspace running in your browser. Nothing reaches a gateway, and reloading resets changes.
         </p>
       </div>
@@ -158,7 +158,7 @@
     </div>
 
     <div class="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
-      <p class="px-2 pb-0.5 pt-0.5 text-[10.5px] font-medium uppercase tracking-wide iris-dim">
+      <p class="px-2 pb-0.5 pt-0.5 text-scaled-[10.5px] font-medium uppercase tracking-wide iris-dim">
         Try in this demo
       </p>
 
@@ -171,7 +171,7 @@
         <span class="iris-dot-warn-glow mt-1.5 h-2 w-2 shrink-0 rounded-full" aria-hidden="true"></span>
         <span class="min-w-0 flex-1">
           <span class="block text-xs font-medium iris-ink">Multi-host Waiting List &amp; live countdown</span>
-          <span class="mt-0.5 block text-[11px] leading-snug iris-muted">
+          <span class="mt-0.5 block text-scaled-[11px] leading-snug iris-muted">
             Start a 20s approval countdown alongside pending approvals from both hosts.
           </span>
         </span>
@@ -199,8 +199,8 @@
         </svg>
         <span class="min-w-0 flex-1">
           <span class="block text-xs font-medium iris-ink">Inspect a diff &amp; comment in Artifacts</span>
-          <span class="mt-0.5 block text-[11px] leading-snug iris-muted">
-            Open <code class="font-mono text-[10.5px]">src/theme.ts</code> diff and click any line to attach an inline review comment.
+          <span class="mt-0.5 block text-scaled-[11px] leading-snug iris-muted">
+            Open <code class="font-mono text-scaled-[10.5px]">src/theme.ts</code> diff and click any line to attach an inline review comment.
           </span>
         </span>
       </button>
@@ -224,13 +224,13 @@
           </svg>
           <div class="min-w-0 flex-1">
             <div class="text-xs font-medium iris-ink">Trigger live chat events</div>
-            <p class="mt-0.5 text-[11px] leading-snug iris-muted">
+            <p class="mt-0.5 text-scaled-[11px] leading-snug iris-muted">
               Click a trigger or type these words in chat:
             </p>
             <div class="mt-2 flex flex-wrap gap-1.5">
               <button
                 type="button"
-                class="iris-control iris-focus-ring px-2 py-0.5 font-mono text-[11px]"
+                class="iris-control iris-focus-ring px-2 py-0.5 font-mono text-scaled-[11px]"
                 data-preview-demo="trigger-approval"
                 title="Stream a turn that asks to approve a command with a 20s countdown"
                 onclick={() => choose('trigger-approval')}
@@ -239,7 +239,7 @@
               </button>
               <button
                 type="button"
-                class="iris-control iris-focus-ring px-2 py-0.5 font-mono text-[11px]"
+                class="iris-control iris-focus-ring px-2 py-0.5 font-mono text-scaled-[11px]"
                 data-preview-demo="trigger-fallback"
                 title="Stream a reply answered by a backup model with fallback markers"
                 onclick={() => choose('trigger-fallback')}
@@ -248,7 +248,7 @@
               </button>
               <button
                 type="button"
-                class="iris-control iris-focus-ring px-2 py-0.5 font-mono text-[11px]"
+                class="iris-control iris-focus-ring px-2 py-0.5 font-mono text-scaled-[11px]"
                 data-preview-demo="trigger-compact"
                 title="Run a 20s context compaction meter before answering"
                 onclick={() => choose('trigger-compact')}
@@ -272,7 +272,7 @@
       >
         <span class="min-w-0">
           <span class="block text-xs font-semibold iris-ink">Download Iris</span>
-          <span class="block text-[11px] iris-muted">Desktop app · GitHub Releases</span>
+          <span class="block text-scaled-[11px] iris-muted">Desktop app · GitHub Releases</span>
         </span>
         <svg
           viewBox="0 0 16 16"

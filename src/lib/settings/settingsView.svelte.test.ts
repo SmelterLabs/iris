@@ -10,7 +10,7 @@ const onClose = vi.fn();
 
 const ui = {
   theme: 'dusk' as const,
-  chatWidth: 'comfortable', chatTextSize: 100, sidebarTextSize: 100, activityDetail: 'compact',
+  chatWidth: 'comfortable', chatTextSize: 100, sidebarTextSize: 100, appTextSize: 100, activityDetail: 'compact',
   showMessageTimestamps: true, showMessageUsage: true, density: 'comfortable', groupBy: 'updated',
   orderBy: 'updated', orderDirection: 'desc', projectOrder: [], projectOrderMode: 'recent',
   smartFolders: [], favoriteModels: [], startupAgentId: null, statusBarVisible: true,

@@ -26,6 +26,7 @@
     type SessionMetricsView,
     type StatusSegment,
   } from '../statusBar';
+  import { clampTextZoom } from '../textZoom';
   import type { ProviderUsageSummary } from '../accountUsage';
   import { describeHostBridgePlugin } from '../settings/workspace';
   import type {
@@ -103,6 +104,8 @@
     gpuAgents?: readonly { id: string; hostId: string }[];
     /** The profile of the chat in view, preferred when several profiles share one model server. */
     gpuAgentId?: string | null;
+    /** App text size in percent; scales the segment collapse width so enlarged text stays readable. */
+    appTextSize?: number;
   }
 
   let {
@@ -141,6 +144,7 @@
     gpuFocused = true,
     gpuAgents = [],
     gpuAgentId = null,
+    appTextSize = 100,
   }: Props = $props();
 
   const accountUsageVisible = $derived(
@@ -309,7 +313,17 @@
     );
   }
 
-  const modes = $derived(resolveSegmentModes(segments, barWidth));
+  // The status bar scales up to 150% with app text size; divide available width by the active
+  // scale factor (and reserve space for the optional account usage strip when scaled) so
+  // `resolveSegmentModes` shortens or hides secondary segments before anything clips.
+  const barScale = $derived(Math.min(1.5, clampTextZoom(appTextSize) / 100));
+  const usageReservePx = $derived(
+    accountUsageVisible && barScale > 1 ? Math.round((accountUsage.length * 58 + 56) * barScale) : 0,
+  );
+  const effectiveBarWidth = $derived(
+    barWidth > 0 ? Math.max(0, Math.round((barWidth - usageReservePx) / barScale)) : barWidth,
+  );
+  const modes = $derived(resolveSegmentModes(segments, effectiveBarWidth));
   const gpuFits = $derived(asPage || modes.gpu !== 'hidden');
   const visible = $derived(segments.filter((segment) => (modes[segment.id] ?? 'full') !== 'hidden'));
   const leftSegments = $derived(visible.filter((segment) => segment.side === 'left'));
@@ -443,8 +457,8 @@
   {@const detail = (lines[0] === segment.label ? lines.slice(1) : lines).join('\n')}
   <div class="py-2.5" data-segment={segment.id}>
     <div class="flex flex-wrap items-baseline justify-between gap-x-3">
-      <span class="text-[13px] iris-ink">{segment.label}</span>
-      <span class="text-[13px] {TONE_CLASS[segment.tone]}">{segment.text.trim()}</span>
+      <span class="text-scaled-[13px] iris-ink">{segment.label}</span>
+      <span class="text-scaled-[13px] {TONE_CLASS[segment.tone]}">{segment.text.trim()}</span>
     </div>
     <p class="mt-0.5 whitespace-pre-line text-xs leading-relaxed iris-muted [overflow-wrap:anywhere]">{detail}</p>
   </div>
@@ -453,7 +467,7 @@
 {#snippet card(title: string, body: Snippet, action: string | null = null, section: string | null = null)}
   <section class="iris-card px-4 py-3" aria-label={title}>
     <div class="flex items-center justify-between gap-3">
-      <h2 class="text-[13px] font-medium iris-ink">{title}</h2>
+      <h2 class="text-scaled-[13px] font-medium iris-ink">{title}</h2>
       {#if action && section && onOpenSection}
         <button type="button" class="iris-control px-3" onclick={() => onOpenSection(section)}>{action}</button>
       {/if}
@@ -508,7 +522,7 @@
         {@const bridge = describeHostBridgePlugin(host)}
         <div class="flex items-baseline gap-2 py-2" data-status-host={host.hostId}>
           <span class="h-2 w-2 shrink-0 rounded-full {host.online ? 'iris-dot-ok' : 'iris-dot-err'}" aria-hidden="true"></span>
-          <div class="min-w-0 flex-1 text-[13px] [overflow-wrap:anywhere]">
+          <div class="min-w-0 flex-1 text-scaled-[13px] [overflow-wrap:anywhere]">
             <span class="iris-ink">{host.name}</span>
             <span class="iris-muted">{host.online ? 'Online' : 'Offline'}{host.version ? ` · Hermes ${host.version}` : ''}</span>
             {#each [...(host.error ? [host.error] : []), ...(host.issues ?? [])] as line (line)}
@@ -564,7 +578,7 @@
     {#snippet usage()}
       {#each accountUsage as item (item.provider)}
         <div class="py-2" data-account-usage-provider={item.provider}>
-          <div class="flex items-center gap-2 text-[13px]">
+          <div class="flex items-center gap-2 text-scaled-[13px]">
             <LabIcon icon={item.icon} label={item.name} />
             <span class="min-w-0 flex-1 iris-ink">{item.name}</span>
             <span class="iris-text">{item.percent !== null ? `${item.percent}% used` : (item.statusLabel ?? DASH)}</span>
@@ -633,7 +647,7 @@
             onclick={(event) => toggleUsage(item.provider, event.currentTarget)}
           >
             <LabIcon icon={item.icon} label={item.name} />
-            <span class="font-mono text-[10.5px] {item.tone && item.tone !== 'normal' ? TONE_CLASS[item.tone] : ''}">
+            <span class="font-mono text-scaled-[10.5px] {item.tone && item.tone !== 'normal' ? TONE_CLASS[item.tone] : ''}">
               {item.percent !== null ? `${item.percent}%` : (item.statusLabel ?? DASH)}
             </span>
           </button>

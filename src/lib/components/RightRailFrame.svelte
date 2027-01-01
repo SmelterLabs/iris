@@ -24,6 +24,7 @@
   import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
   import { railTabActions, railTabMenuItems } from '../contextMenus/rightRail';
   import { matchesShortcut, shortcutLabel } from '../shortcuts';
+  import { clampTextZoom } from '../textZoom';
   import RightRailIcon from './RightRailIcon.svelte';
   import { viewport } from '../compactViewport.svelte';
 
@@ -52,6 +53,8 @@
     showSandboxTab?: boolean;
     /** Width of the other fixed panes beside the chat (the sidebar), kept free of the rail. */
     reservedWidth?: number;
+    /** App text size in percent; scales the tab label threshold so labels hide before clipping. */
+    appTextSize?: number;
     context?: RightRailContext;
     bodies?: RightRailTabBodies;
     /**
@@ -85,6 +88,7 @@
     showTerminalTab = true,
     showSandboxTab = true,
     reservedWidth = 0,
+    appTextSize = 100,
     context = { session: null },
     bodies = RIGHT_RAIL_TAB_BODIES,
     unloadedTabs = [],
@@ -121,7 +125,10 @@
   );
   const paneWidth = $derived(isSplit ? Math.floor(effectiveRailWidth / 2) : effectiveRailWidth);
   // Over the whole phone the strip scrolls, so every tab can carry its name.
-  const showLabels = $derived(overlay || rightRailShowsLabels(paneWidth));
+  // Scale the desktop threshold by the rail strip's text scale (capped at 1.5x) so enlarged
+  // labels fold to icon-only + active name instead of crowding or clipping the strip.
+  const railLabelScale = $derived(Math.min(1.5, clampTextZoom(appTextSize) / 100));
+  const showLabels = $derived(overlay || rightRailShowsLabels(Math.round(paneWidth / railLabelScale)));
   const nextPreset = $derived(nextRightRailPreset(shownWidth, viewportWidth, reservedWidth));
   const stripTabs = $derived(
     visibleRightRailTabs({
@@ -560,8 +567,8 @@
   showControls: boolean,
 )}
   {@const idPrefix = pane === 'primary' ? 'right-rail' : 'right-rail-pane2'}
-  <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-rail-pane={pane}>
-    <div class="iris-hairline-b flex h-9 shrink-0 items-center gap-1 px-1.5 compact:h-12">
+  <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-rail-pane={pane}>
+    <div class="iris-rail-strip iris-hairline-b flex min-h-9 shrink-0 items-center gap-1 px-1.5 py-1 compact:min-h-12">
       <div
         class="flex min-w-0 flex-1 items-center gap-px overflow-hidden compact:overflow-x-auto compact:[scrollbar-width:none]"
         role="tablist"
@@ -635,28 +642,30 @@
           role="tabpanel"
           id="{idPrefix}-panel-{item.id}"
           aria-labelledby="{idPrefix}-tab-{item.id}"
-          class="min-h-0 min-w-0 flex-1 flex-col {selected ? 'flex' : 'hidden'}"
+          class="min-h-0 min-w-0 flex-1 flex-col overflow-hidden {selected ? 'flex' : 'hidden'}"
         >
           {#if item.id === 'terminal' && !showTerminalTab}
             <div
-              class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
+              class="flex min-h-0 flex-1 flex-col overflow-y-auto p-6 text-center"
               data-terminal-desktop-only
             >
-              <span class="iris-dim"><RightRailIcon name="terminal" class="h-6 w-6" /></span>
-              <h2 class="text-sm font-medium iris-ink">Terminal</h2>
-              <p class="max-w-[18rem] text-xs leading-relaxed iris-muted">
-                The built-in terminal runs local shells and is only available in the native Iris desktop app.
-              </p>
-              <button
-                type="button"
-                class="iris-pill px-2.5 py-0.5 text-[11px]"
-                onclick={() => {
-                  if (pane === 'primary') onTabChange('files');
-                  else onSecondaryTabChange?.('files');
-                }}
-              >
-                Open Files
-              </button>
+              <div class="my-auto flex flex-col items-center gap-2">
+                <span class="iris-dim"><RightRailIcon name="terminal" class="h-6 w-6" /></span>
+                <h2 class="text-sm font-medium iris-ink">Terminal</h2>
+                <p class="max-w-[18rem] text-xs leading-relaxed iris-muted">
+                  The built-in terminal runs local shells and is only available in the native Iris desktop app.
+                </p>
+                <button
+                  type="button"
+                  class="iris-pill px-2.5 py-0.5 text-scaled-[11px]"
+                  onclick={() => {
+                    if (pane === 'primary') onTabChange('files');
+                    else onSecondaryTabChange?.('files');
+                  }}
+                >
+                  Open Files
+                </button>
+              </div>
             </div>
           {:else if Body}
             <Body
@@ -671,28 +680,30 @@
             />
           {:else}
             <div
-              class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
+              class="flex min-h-0 flex-1 flex-col overflow-y-auto p-6 text-center"
               data-empty-state={item.id}
             >
-              <span class="iris-dim"><RightRailIcon name={item.id} class="h-6 w-6" /></span>
-              <h2 class="text-sm font-medium iris-ink">{item.label}</h2>
-              {#if loadFailed.includes(item.id)}
-                <p class="max-w-[16rem] text-xs leading-relaxed iris-muted">
-                  This tab could not be loaded.
-                </p>
-                <button
-                  type="button"
-                  class="iris-pill px-2.5 py-0.5 text-[11px]"
-                  onclick={() => loadBody(item.id)}
-                >
-                  Try again
-                </button>
-              {:else if bodies[item.id]}
-                <p class="text-xs iris-dim" role="status">Loading…</p>
-              {:else}
-                <p class="max-w-[16rem] text-xs leading-relaxed iris-muted">{item.emptyText}</p>
-                <p class="text-[11px] iris-dim">Not available in this version yet.</p>
-              {/if}
+              <div class="my-auto flex flex-col items-center gap-2">
+                <span class="iris-dim"><RightRailIcon name={item.id} class="h-6 w-6" /></span>
+                <h2 class="text-sm font-medium iris-ink">{item.label}</h2>
+                {#if loadFailed.includes(item.id)}
+                  <p class="max-w-[16rem] text-xs leading-relaxed iris-muted">
+                    This tab could not be loaded.
+                  </p>
+                  <button
+                    type="button"
+                    class="iris-pill px-2.5 py-0.5 text-scaled-[11px]"
+                    onclick={() => loadBody(item.id)}
+                  >
+                    Try again
+                  </button>
+                {:else if bodies[item.id]}
+                  <p class="text-xs iris-dim" role="status">Loading…</p>
+                {:else}
+                  <p class="max-w-[16rem] text-xs leading-relaxed iris-muted">{item.emptyText}</p>
+                  <p class="text-scaled-[11px] iris-dim">Not available in this version yet.</p>
+                {/if}
+              </div>
             </div>
           {/if}
         </div>
@@ -715,7 +726,7 @@
     data-split={isSplit ? 'true' : undefined}
     data-maximized={isMaximized ? 'true' : undefined}
   >
-    <aside class="iris-right-rail flex w-full min-w-0 flex-row" aria-label="Workspace rail">
+    <aside class="iris-right-rail flex min-h-0 w-full min-w-0 flex-row overflow-hidden" aria-label="Workspace rail">
       {#each visiblePanes as entry, index (entry.key)}
         {#if index > 0}
           <div

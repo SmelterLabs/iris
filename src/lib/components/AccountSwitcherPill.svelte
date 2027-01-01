@@ -195,7 +195,7 @@
   <div class="relative shrink-0" bind:this={rootEl}>
     <button
       type="button"
-      class="iris-pill inline-flex h-6 items-center gap-1.5 px-2.5 text-[11px] iris-tap compact:h-9"
+      class="iris-pill inline-flex h-6 items-center gap-1.5 px-2.5 text-scaled-[11px] iris-tap compact:h-9"
       aria-haspopup="menu"
       aria-expanded={open}
       title={pillTooltip}
@@ -203,7 +203,7 @@
     >
       <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400"></span>
       <span>Accounts</span>
-      <span class="iris-muted text-[9px]">▾</span>
+      <span class="iris-muted text-scaled-[9px]">▾</span>
     </button>
 
     {#if open}
@@ -219,13 +219,13 @@
         <div class="flex items-center justify-between gap-2 pb-2">
           <div>
             <div class="text-xs font-semibold iris-ink">Accounts</div>
-            <div class="text-[11px] iris-muted">
+            <div class="text-scaled-[11px] iris-muted">
               {snapshot?.hostName ? `${snapshot.hostName} · ` : ''}{viewport.touch ? 'Tap' : 'Click'} an account to use it first
             </div>
           </div>
           <button
             type="button"
-            class="iris-control px-2 py-1 text-[11px] disabled:opacity-50"
+            class="iris-control px-2 py-1 text-scaled-[11px] disabled:opacity-50"
             disabled={loading}
             onclick={() => refresh(false)}
           >
@@ -234,15 +234,15 @@
         </div>
 
         {#if error}
-          <p class="iris-tint-err mb-2 rounded-lg px-2.5 py-1.5 text-[11px]" role="alert">{error}</p>
+          <p class="iris-tint-err mb-2 rounded-lg px-2.5 py-1.5 text-scaled-[11px]" role="alert">{error}</p>
         {/if}
 
         {#if snapshot && !snapshot.bridgeAvailable}
-          <p class="iris-card-subtle rounded-lg px-2.5 py-2 text-[11px] iris-muted">
+          <p class="iris-card-subtle rounded-lg px-2.5 py-2 text-scaled-[11px] iris-muted">
             Update <code class="font-mono">iris-gateway-bridge</code> on this host to switch Hermes pooled accounts here.
           </p>
         {:else if multiAccountProviders.length === 0}
-          <p class="iris-card-subtle rounded-lg px-2.5 py-2 text-[11px] iris-muted">
+          <p class="iris-card-subtle rounded-lg px-2.5 py-2 text-scaled-[11px] iris-muted">
             No providers with multiple accounts on this host. Add accounts with <code class="font-mono">hermes auth add</code>.
           </p>
         {:else}
@@ -252,7 +252,7 @@
               {@const hasIssues = group.accounts.some((a) => a.status !== 'ready')}
               <div class="space-y-1">
                 <div class="flex items-center justify-between gap-2 px-1">
-                  <div class="flex items-center gap-1.5 text-[11px] font-medium iris-muted">
+                  <div class="flex items-center gap-1.5 text-scaled-[11px] font-medium iris-muted">
                     {#if lab}
                       <LabIcon icon={lab} />
                     {/if}
@@ -261,7 +261,7 @@
                   {#if hasIssues}
                     <button
                       type="button"
-                      class="text-[10px] iris-muted underline-offset-2 hover:underline disabled:opacity-50"
+                      class="text-scaled-[10px] iris-muted underline-offset-2 hover:underline disabled:opacity-50"
                       disabled={resettingProvider === group.provider}
                       onclick={() => handleResetCooldowns(group.provider)}
                     >
@@ -284,7 +284,7 @@
                       onclick={() => handleSelectAccount(group.provider, account.id)}
                     >
                       <span class="min-w-0 flex-1 truncate compact:min-w-24 compact:whitespace-normal compact:text-left">{account.label}</span>
-                      <span class="flex shrink-0 items-center compact:min-w-0 compact:shrink compact:text-left gap-1.5 text-[10px]">
+                      <span class="flex shrink-0 items-center compact:min-w-0 compact:shrink compact:text-left gap-1.5 text-scaled-[10px]">
                         {#if account.status !== 'ready'}
                           <span class="iris-tint-warn rounded px-1.5 py-0.5">
                             {accountStatusText(account)}

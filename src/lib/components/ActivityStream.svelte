@@ -53,9 +53,26 @@
     onToggle: (open: boolean) => void;
     /** Show or hide the details of a line; without `open` the current choice is flipped. */
     onToggleItem: (id: string, open?: boolean) => void;
+    /** Opens a file referenced by an expanded tool step in the Artifacts viewer. */
+    onOpenFile?: ((path: string) => void) | null;
+    /** Opens the Changes tab on this chat's changes (revealing `path`). */
+    onSeeInChanges?: ((path: string) => void) | null;
+    /** True when `path` is listed in this chat's changes. */
+    isFileInChanges?: ((path: string) => boolean) | null;
   }
 
-  let { block, mode, choice, expandedItems, live, onToggle, onToggleItem }: Props = $props();
+  let {
+    block,
+    mode,
+    choice,
+    expandedItems,
+    live,
+    onToggle,
+    onToggleItem,
+    onOpenFile = null,
+    onSeeInChanges = null,
+    isFileInChanges = null,
+  }: Props = $props();
 
   const running = $derived(block.state === 'running');
   const open = $derived(isActivityOpen(block, mode, choice));
@@ -344,6 +361,9 @@
               expanded={isItemExpanded(item.id)}
               active={item.id === liveReasoningId}
               onToggle={() => toggleItem(item.id)}
+              {onOpenFile}
+              {onSeeInChanges}
+              {isFileInChanges}
             />
           {/each}
           {#if hiddenCount > 0 && !running}
@@ -387,6 +407,9 @@
       {item}
       expanded={Boolean(expandedItems[item.id])}
       onToggle={() => onToggleItem(item.id)}
+      {onOpenFile}
+      {onSeeInChanges}
+      {isFileInChanges}
     />
   {/each}
 

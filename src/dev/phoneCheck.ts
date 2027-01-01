@@ -331,6 +331,7 @@ await backend.handlePreviewCommand('save_ui_preferences', {
   ui: {
     chatTextSize: text,
     sidebarTextSize: text,
+    appTextSize: text,
     theme: query.get('theme') === 'morning' ? 'morning' : 'dusk',
     smartFolders: [
       { id: 'folder-nightly', name: 'Nightly runs', titlePrefix: 'Nightly', alsoShowInRegular: true, open: false },

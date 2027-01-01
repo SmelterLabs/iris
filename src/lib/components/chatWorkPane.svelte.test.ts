@@ -406,27 +406,83 @@ describe('ChatWorkPane', () => {
     expect(document.querySelector('[data-agent-pane-compare]')).toBeNull();
   });
 
-  it('draws each sub-agent as a row: logo, model, elapsed time and one clean status line', () => {
+  it('draws each sub-agent as a row: logo, task first with elapsed time, then model and status line', () => {
     render([running(), returned()]);
 
     const live = row('sub-a');
     expect(live.dataset.subagentState).toBe('working');
     expect(live.querySelector('[data-model-logo]')?.getAttribute('data-working')).toBe('true');
+    expect(live.querySelector('[data-subagent-task]')?.textContent).toBe('Audit transport reconnect logic');
     expect(live.querySelector('[data-subagent-model]')?.textContent).toBe('Opus 5.5');
     expect(live.querySelector('[data-subagent-elapsed]')?.textContent).toBe('8s');
-    expect(live.querySelector('[data-subagent-line]')?.textContent?.trim()).toBe(
-      'Reading transport.ts',
+    expect(live.querySelector('[data-subagent-line]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Opus 5.5 · Reading transport.ts',
     );
 
     const done = row('sub-b');
     expect(done.dataset.subagentState).toBe('returned');
     expect(done.querySelector('[data-model-logo]')?.getAttribute('data-working')).toBe('false');
+    expect(done.querySelector('[data-subagent-task]')?.textContent).toBe('#88 Check test coverage');
+    expect(done.querySelector('[data-subagent-model]')?.textContent).toBe('Gemini 4 Neon');
     expect(done.querySelector('[data-subagent-elapsed]')?.textContent).toBe('12s');
-    expect(done.querySelector('[data-subagent-line]')?.textContent?.trim()).toBe('Returned · 3 steps');
+    expect(done.querySelector('[data-subagent-line]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Gemini 4 Neon · Returned · 3 steps',
+    );
     // The task, without the prompt's labels or markdown, is the row's tooltip and name.
     expect(done.title).toContain('#88 Check test coverage');
     expect(done.title).not.toContain('**');
     expect(done.getAttribute('aria-label')).toContain('#88 Check test coverage');
+  });
+
+  it('tells two workers on one model apart in the panel, and falls back to model name when no task is known', () => {
+    render([
+      returned({
+        subagentId: 'sub-1',
+        model: 'claude-fable-5-2',
+        provider: 'anthropic',
+        goal: 'Audit theme colors for contrast',
+        toolCount: 2,
+        durationSeconds: 18,
+      }),
+      returned({
+        subagentId: 'sub-2',
+        model: 'claude-fable-5-2',
+        provider: 'anthropic',
+        goal: 'Check for a white flash at start',
+        toolCount: 2,
+        durationSeconds: 11,
+      }),
+      returned({
+        subagentId: 'sub-3',
+        model: 'claude-fable-5-2',
+        provider: 'anthropic',
+        goal: 'Subagent: CONTEXT: #88',
+        toolCount: 2,
+        durationSeconds: 9,
+      }),
+    ]);
+
+    expect(row('sub-1').querySelector('[data-subagent-task]')?.textContent).toBe(
+      'Audit theme colors for contrast',
+    );
+    expect(row('sub-1').querySelector('[data-subagent-line]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Fable 5.2 · Returned · 2 steps',
+    );
+    expect(row('sub-2').querySelector('[data-subagent-task]')?.textContent).toBe(
+      'Check for a white flash at start',
+    );
+    expect(row('sub-2').querySelector('[data-subagent-line]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Fable 5.2 · Returned · 2 steps',
+    );
+
+    const unknown = row('sub-3');
+    expect(unknown.querySelector('[data-subagent-task]')).toBeNull();
+    expect(unknown.querySelector('.iris-subagent-row-top [data-subagent-model]')?.textContent).toBe(
+      'Fable 5.2',
+    );
+    expect(unknown.querySelector('[data-subagent-line]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Returned · 2 steps',
+    );
   });
 
   it('keeps a running timer current without a timer of its own once nothing runs', () => {
@@ -642,6 +698,9 @@ describe('how compact the agent pane is', () => {
     // The status line needs no indent of its own to line up with the name.
     expect(rule(rowSource, '.iris-subagent-row-line')).not.toMatch(/padding-left/);
     expect(rule(rowSource, '.iris-subagent-row-body')).toMatch(/min-width:\s*0;/);
+    expect(rule(rowSource, '.iris-subagent-row-name')).toMatch(/min-width:\s*0;/);
+    expect(rule(rowSource, '.iris-subagent-row-name')).toMatch(/text-overflow:\s*ellipsis;/);
+    expect(rule(rowSource, '.iris-subagent-row-meta')).toMatch(/flex:\s*none;/);
   });
 
   it('packs the list and the header tightly enough for four workers and more', () => {

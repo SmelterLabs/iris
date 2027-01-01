@@ -146,7 +146,7 @@
       {#if notice.tone === 'success' && notice.path}
         <button
           type="button"
-          class="iris-control shrink-0 px-2 py-0.5 text-[11px] font-medium"
+          class="iris-control shrink-0 px-2 py-0.5 text-scaled-[11px] font-medium"
           onclick={showInFolder}
         >
           Show in folder
@@ -154,7 +154,7 @@
       {/if}
       <button
         type="button"
-        class="shrink-0 rounded px-1.5 py-0.5 text-[11px] opacity-60 transition-opacity hover:opacity-100"
+        class="shrink-0 rounded px-1.5 py-0.5 text-scaled-[11px] opacity-60 transition-opacity hover:opacity-100"
         aria-label="Dismiss download notice"
         title="Dismiss"
         onclick={dismiss}

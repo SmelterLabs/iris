@@ -149,7 +149,7 @@
   }
 
   .iris-sidebar-tip-header {
-    font-size: 11.5px;
+    font-size: calc(11.5px * var(--iris-text-scale, 1));
     font-weight: 500;
     line-height: 1.25;
     color: var(--ink);
@@ -166,7 +166,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 11px;
+    font-size: calc(11px * var(--iris-text-scale, 1));
     line-height: 1.3;
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;

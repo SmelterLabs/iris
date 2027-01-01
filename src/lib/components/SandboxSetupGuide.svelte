@@ -55,8 +55,8 @@
 
 <ol class="space-y-4" data-sandbox-setup aria-label="Connect a browser sandbox">
   <li class="space-y-1.5" data-setup-step="1">
-    <h3 class="flex items-center gap-2 text-[13px] font-medium iris-ink">
-      <span class="iris-pill px-1.5 py-0.5 text-[10px] iris-muted" aria-hidden="true">1</span>
+    <h3 class="flex items-center gap-2 text-scaled-[13px] font-medium iris-ink">
+      <span class="iris-pill px-1.5 py-0.5 text-scaled-[10px] iris-muted" aria-hidden="true">1</span>
       Why connect a sandbox?
     </h3>
     <p class="text-xs leading-relaxed iris-muted" data-setup-intro>
@@ -67,8 +67,8 @@
   </li>
 
   <li class="space-y-2" data-setup-step="2">
-    <h3 class="flex items-center gap-2 text-[13px] font-medium iris-ink">
-      <span class="iris-pill px-1.5 py-0.5 text-[10px] iris-muted" aria-hidden="true">2</span>
+    <h3 class="flex items-center gap-2 text-scaled-[13px] font-medium iris-ink">
+      <span class="iris-pill px-1.5 py-0.5 text-scaled-[10px] iris-muted" aria-hidden="true">2</span>
       Pick a starting point
     </h3>
     <div class="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-2">
@@ -84,9 +84,9 @@
           onclick={() => (template = item)}
         >
           <span class="text-xs font-medium iris-ink">{item.title}</span>
-          <span class="text-[11px] leading-snug iris-muted">{item.summary}</span>
+          <span class="text-scaled-[11px] leading-snug iris-muted">{item.summary}</span>
           {#if item.id === 'local-docker'}
-            <span class="break-all font-mono text-[10px] iris-dim">{item.url}</span>
+            <span class="break-all font-mono text-scaled-[10px] iris-dim">{item.url}</span>
           {/if}
         </button>
       {/each}
@@ -94,18 +94,18 @@
 
     <details class="iris-card-subtle px-3 py-2" data-sandbox-docker>
       <summary class="cursor-pointer text-xs iris-text">Don't have one yet?</summary>
-      <div class="mt-2 space-y-2 text-[11px] leading-relaxed iris-muted">
+      <div class="mt-2 space-y-2 text-scaled-[11px] leading-relaxed iris-muted">
         <p>
           With <span class="iris-text">Docker</span> installed, this one command starts a Chromium
           browser on this computer that keeps its logins between restarts:
         </p>
         <div class="flex items-start gap-2">
           <pre
-            class="iris-input min-w-0 flex-1 select-text whitespace-pre-wrap [overflow-wrap:anywhere] px-2.5 py-2 font-mono text-[10.5px] leading-relaxed iris-text"
+            class="iris-input min-w-0 flex-1 select-text whitespace-pre-wrap [overflow-wrap:anywhere] px-2.5 py-2 font-mono text-scaled-[10.5px] leading-relaxed iris-text"
             data-sandbox-docker-command>{DOCKER_EXAMPLE_COMMAND}</pre>
           <button
             type="button"
-            class="iris-control flex shrink-0 items-center gap-1 px-2 py-1 text-[11px]"
+            class="iris-control flex shrink-0 items-center gap-1 px-2 py-1 text-scaled-[11px]"
             aria-label="Copy the command"
             onclick={() => void copyCommand()}
           >
@@ -133,8 +133,8 @@
   </li>
 
   <li class="space-y-2" data-setup-step="3">
-    <h3 class="flex items-center gap-2 text-[13px] font-medium iris-ink">
-      <span class="iris-pill px-1.5 py-0.5 text-[10px] iris-muted" aria-hidden="true">3</span>
+    <h3 class="flex items-center gap-2 text-scaled-[13px] font-medium iris-ink">
+      <span class="iris-pill px-1.5 py-0.5 text-scaled-[10px] iris-muted" aria-hidden="true">3</span>
       Test the connection and save
     </h3>
     {#if template}

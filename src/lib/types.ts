@@ -194,6 +194,8 @@ export interface UiPreferences {
   chatTextSize?: number;
   /** Text size of the session sidebar in percent; 100 when missing. */
   sidebarTextSize?: number;
+  /** Text size of the rest of the app (bars, workspace rail, Settings, dialogs, menus) in percent; 100 when missing. */
+  appTextSize?: number;
   /** Whether the bottom status bar is shown; missing means shown. */
   statusBarVisible?: boolean;
   /** Ids of the status bar items the user hid; missing means none (see `statusBar.ts`). */

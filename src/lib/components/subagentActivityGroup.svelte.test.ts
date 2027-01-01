@@ -134,12 +134,13 @@ describe('SubagentActivityGroup', () => {
     expect(all).not.toContain('Hide');
   });
 
-  it('shows a running worker with its model, an orbiting logo, a live verb and a live timer', () => {
+  it('shows a running worker with its model, task, orbiting logo, live verb and live timer', () => {
     render([running()]);
     const el = pill('sub-a');
 
     expect(el.getAttribute('data-subagent-state')).toBe('working');
     expect(text(el, '[data-subagent-model]')).toBe('Opus 5.5');
+    expect(text(el, '[data-subagent-task]')).toBe('· Audit transport reconnect logic');
     expect(el.querySelector('[data-model-logo]')?.getAttribute('data-working')).toBe('true');
     expect(el.querySelector('[data-model-tint]')?.getAttribute('data-model-tint')).toBe('claude');
     expect(el.style.getPropertyValue('--model-tint-bg')).toBe('var(--model-tint-claude-bg)');
@@ -152,12 +153,13 @@ describe('SubagentActivityGroup', () => {
     expect(text(el, '[data-subagent-elapsed]')).toBe('11s');
   });
 
-  it('shows a returned worker with a completion dot, its final duration and a still logo', () => {
+  it('shows a returned worker with its model, task, completion dot, final duration and still logo', () => {
     render([returned()]);
     const el = pill('sub-b');
 
     expect(el.getAttribute('data-subagent-state')).toBe('returned');
     expect(text(el, '[data-subagent-model]')).toBe('GPT-5.4');
+    expect(text(el, '[data-subagent-task]')).toBe('· Check test coverage');
     expect(el.querySelector('[data-model-logo]')?.getAttribute('data-working')).toBe('false');
     expect(el.querySelector('[data-subagent-dot]')?.getAttribute('data-subagent-dot')).toBe('returned');
     expect(el.querySelector('[data-subagent-verb]')).toBeNull();
@@ -166,6 +168,42 @@ describe('SubagentActivityGroup', () => {
     vi.advanceTimersByTime(5000);
     flushSync();
     expect(text(el, '[data-subagent-elapsed]')).toBe('12s');
+  });
+
+  it('tells two workers on the same model apart by showing model then task, and omits unknown tasks', () => {
+    render([
+      returned({
+        subagentId: 'sub-1',
+        model: 'claude-fable-5-2',
+        provider: 'anthropic',
+        goal: 'Audit theme colors for contrast',
+        durationSeconds: 18,
+      }),
+      returned({
+        subagentId: 'sub-2',
+        model: 'claude-fable-5-2',
+        provider: 'anthropic',
+        goal: 'Check for a white flash at start',
+        durationSeconds: 11,
+      }),
+      returned({
+        subagentId: 'sub-3',
+        model: 'claude-fable-5-2',
+        provider: 'anthropic',
+        goal: 'Subagent: CONTEXT: #88',
+        durationSeconds: 7,
+      }),
+    ]);
+
+    expect(text(pill('sub-1'), '[data-subagent-model]')).toBe('Fable 5.2');
+    expect(text(pill('sub-1'), '[data-subagent-task]')).toBe('· Audit theme colors for contrast');
+    expect(text(pill('sub-2'), '[data-subagent-model]')).toBe('Fable 5.2');
+    expect(text(pill('sub-2'), '[data-subagent-task]')).toBe('· Check for a white flash at start');
+
+    const unknown = pill('sub-3');
+    expect(text(unknown, '[data-subagent-model]')).toBe('Fable 5.2');
+    expect(unknown.querySelector('[data-subagent-task]')).toBeNull();
+    expect(unknown.textContent).not.toContain('·');
   });
 
   it('runs the clock only while a worker is running', () => {
@@ -360,13 +398,25 @@ describe('how light a cluster of sub-agent pills is', () => {
     expect(name).toMatch(/text-overflow:\s*ellipsis;/);
     expect(name).toMatch(/white-space:\s*nowrap;/);
 
-    // The verb gives way long before the name does.
+    // The verb gives way first, then the task, long before the model name does.
+    const task = rule(source, '.iris-subagent-pill-task');
+    expect(task).toMatch(/flex:\s*0 20 auto;/);
+    expect(task).toMatch(/min-width:\s*0;/);
+    expect(task).toMatch(/overflow:\s*hidden;/);
+    expect(task).toMatch(/text-overflow:\s*ellipsis;/);
+    expect(task).toMatch(/white-space:\s*nowrap;/);
+
     const verb = rule(source, '.iris-subagent-pill-verb');
     expect(verb).toMatch(/flex:\s*0 100 auto;/);
     expect(verb).toMatch(/min-width:\s*0;/);
 
     // What must stay readable keeps its width.
-    for (const fixed of ['.iris-subagent-pill-time', '.iris-subagent-pill-dot', '.iris-subagent-pill-outcome']) {
+    for (const fixed of [
+      '.iris-subagent-pill-time',
+      '.iris-subagent-pill-dot',
+      '.iris-subagent-pill-outcome',
+      '.iris-subagent-compare',
+    ]) {
       expect([fixed, /flex:\s*none;/.test(rule(source, fixed))]).toEqual([fixed, true]);
     }
   });

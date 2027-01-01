@@ -59,6 +59,7 @@ function makeUi(overrides: Partial<SettingsUiState> = {}): SettingsUiState {
     chatWidth: 'comfortable',
     chatTextSize: 100,
     sidebarTextSize: 100,
+    appTextSize: 100,
     activityDetail: 'compact',
     showMessageTimestamps: true,
     showMessageUsage: true,
@@ -126,6 +127,24 @@ describe('Appearance theme cards and per-device note', () => {
     // Per-device scope is stated once under the Appearance title, not repeated on Theme.
     expect(document.querySelector('header p')?.textContent).toBe('How Iris looks on this device.');
     expect(document.body.textContent).not.toContain('Each device keeps its own choice');
+
+    // App text size sits beside Chat and Sidebar text size and uses the same step/reset controls.
+    const appGroup = document.querySelector<HTMLElement>('[role="group"][aria-label="App text size"]');
+    expect(appGroup).not.toBeNull();
+    expect(appGroup?.querySelector('output')?.textContent?.trim()).toBe('100%');
+    appGroup?.querySelector<HTMLButtonElement>('button[aria-label="Larger"]')?.click();
+    flushSync();
+    expect(onUiChange).toHaveBeenCalledWith({ appTextSize: 110 });
+    expect(props.ui.appTextSize).toBe(110);
+    expect(props.ui.chatTextSize).toBe(100);
+    expect(props.ui.sidebarTextSize).toBe(100);
+    const resetBtn = Array.from(appGroup?.querySelectorAll('button') ?? []).find(
+      (b) => b.textContent?.trim() === 'Reset',
+    );
+    resetBtn?.click();
+    flushSync();
+    expect(onUiChange).toHaveBeenCalledWith({ appTextSize: 100 });
+    expect(props.ui.appTextSize).toBe(100);
 
     const group = document.querySelector<HTMLElement>('[data-theme-picker][role="radiogroup"]')!;
     const cards = [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')];

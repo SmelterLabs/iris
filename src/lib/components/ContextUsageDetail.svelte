@@ -158,7 +158,7 @@
     <div class="flex min-w-0 items-center gap-1.5">
       <button
         type="button"
-        class="iris-wash-hover iris-focus-ring inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] iris-muted"
+        class="iris-wash-hover iris-focus-ring inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-scaled-[11px] iris-muted"
         data-context-usage-back
         onclick={onBack}
       >
@@ -173,7 +173,7 @@
     <div class="flex shrink-0 items-center gap-1.5">
       <button
         type="button"
-        class="iris-pill iris-focus-ring inline-flex items-center gap-1 px-2 py-0.5 text-[11px] iris-text"
+        class="iris-pill iris-focus-ring inline-flex items-center gap-1 px-2 py-0.5 text-scaled-[11px] iris-text"
         data-export-session
         aria-disabled={exportRun?.state === 'busy'}
         onclick={() => void handleExport()}
@@ -188,7 +188,7 @@
 
   {#if shownExport}
     <p
-      class="iris-hairline-b shrink-0 break-words px-3 py-1.5 text-[11px] iris-muted"
+      class="iris-hairline-b shrink-0 break-words px-3 py-1.5 text-scaled-[11px] iris-muted"
       style:color={shownExport.state === 'failed'
         ? 'var(--err-ink)'
         : shownExport.state === 'done'
@@ -205,31 +205,31 @@
     <!-- Context headline -->
     <div class="iris-card space-y-1 p-3">
       <div class="flex items-center justify-between gap-2">
-        <span class="text-[10.5px] font-medium uppercase tracking-wider iris-dim">Context Window</span>
-        <span class="font-mono text-[11px] iris-ink">{contextView.summary}</span>
+        <span class="text-scaled-[10.5px] font-medium uppercase tracking-wider iris-dim">Context Window</span>
+        <span class="font-mono text-scaled-[11px] iris-ink">{contextView.summary}</span>
       </div>
-      <p class="text-[11px] iris-muted">{contextView.headline}</p>
+      <p class="text-scaled-[11px] iris-muted">{contextView.headline}</p>
     </div>
 
     <!-- Stats grid -->
     <div class="grid grid-cols-2 gap-2" data-usage-stats-grid>
       <div class="iris-card p-2.5">
-        <div class="text-[10px] uppercase tracking-wider iris-dim">Session</div>
+        <div class="text-scaled-[10px] uppercase tracking-wider iris-dim">Session</div>
         <div class="mt-0.5 truncate font-medium iris-ink" title={session.title}>{session.title || 'Untitled'}</div>
       </div>
       <div class="iris-card p-2.5">
-        <div class="text-[10px] uppercase tracking-wider iris-dim">Messages</div>
+        <div class="text-scaled-[10px] uppercase tracking-wider iris-dim">Messages</div>
         <div class="mt-0.5 font-mono iris-ink">
           {roleCounts ? `${roleCounts.total} (${roleCounts.user}u / ${roleCounts.assistant}a)` : session.messageCount}
         </div>
       </div>
       <div class="iris-card p-2.5">
-        <div class="text-[10px] uppercase tracking-wider iris-dim">Provider</div>
+        <div class="text-scaled-[10px] uppercase tracking-wider iris-dim">Provider</div>
         <div class="mt-0.5 truncate iris-ink">{metrics?.provider ?? session.provider ?? DASH}</div>
       </div>
       <div class="iris-card p-2.5">
-        <div class="text-[10px] uppercase tracking-wider iris-dim">Model</div>
-        <div class="mt-0.5 truncate text-[11px] iris-ink">
+        <div class="text-scaled-[10px] uppercase tracking-wider iris-dim">Model</div>
+        <div class="mt-0.5 truncate text-scaled-[11px] iris-ink">
           {#if metrics?.model ?? session.model}
             <ModelLabel
               model={(metrics?.model ?? session.model) as string}
@@ -241,38 +241,38 @@
         </div>
       </div>
       <div class="iris-card p-2.5">
-        <div class="text-[10px] uppercase tracking-wider iris-dim">Context Limit</div>
+        <div class="text-scaled-[10px] uppercase tracking-wider iris-dim">Context Limit</div>
         <div class="mt-0.5 font-mono iris-ink">
           {metrics?.context ? `${fmtCompact(metrics.context.used)} / ${fmtCompact(metrics.context.max)}` : DASH}
         </div>
       </div>
       <div class="iris-card p-2.5">
-        <div class="text-[10px] uppercase tracking-wider iris-dim">Total Tokens</div>
+        <div class="text-scaled-[10px] uppercase tracking-wider iris-dim">Total Tokens</div>
         <div class="mt-0.5 font-mono iris-ink">{fmtTok(totalTokens)}</div>
       </div>
       <div class="iris-card p-2.5">
-        <div class="text-[10px] uppercase tracking-wider iris-dim">Input Tokens</div>
+        <div class="text-scaled-[10px] uppercase tracking-wider iris-dim">Input Tokens</div>
         <div class="mt-0.5 font-mono iris-ink">{fmtTok(inputTokens)}</div>
       </div>
       <div class="iris-card p-2.5">
-        <div class="text-[10px] uppercase tracking-wider iris-dim">Output Tokens</div>
+        <div class="text-scaled-[10px] uppercase tracking-wider iris-dim">Output Tokens</div>
         <div class="mt-0.5 font-mono iris-ink">{fmtTok(outputTokens)}</div>
       </div>
       <div class="iris-card p-2.5">
-        <div class="text-[10px] uppercase tracking-wider iris-dim">Reasoning Tokens</div>
+        <div class="text-scaled-[10px] uppercase tracking-wider iris-dim">Reasoning Tokens</div>
         <div class="mt-0.5 font-mono iris-ink">{fmtTok(reasoningTokens)}</div>
       </div>
       <div class="iris-card p-2.5">
-        <div class="text-[10px] uppercase tracking-wider iris-dim">Cache Read / Write</div>
+        <div class="text-scaled-[10px] uppercase tracking-wider iris-dim">Cache Read / Write</div>
         <div class="mt-0.5 font-mono iris-ink">{fmtCompact(cacheReadTokens)} / {fmtCompact(cacheWriteTokens)}</div>
       </div>
       <div class="iris-card p-2.5">
-        <div class="text-[10px] uppercase tracking-wider iris-dim">Created</div>
-        <div class="mt-0.5 text-[11px] iris-muted">{createdLabel}</div>
+        <div class="text-scaled-[10px] uppercase tracking-wider iris-dim">Created</div>
+        <div class="mt-0.5 text-scaled-[11px] iris-muted">{createdLabel}</div>
       </div>
       <div class="iris-card p-2.5">
-        <div class="text-[10px] uppercase tracking-wider iris-dim">Last Activity</div>
-        <div class="mt-0.5 text-[11px] iris-muted">{updatedLabel}</div>
+        <div class="text-scaled-[10px] uppercase tracking-wider iris-dim">Last Activity</div>
+        <div class="mt-0.5 text-scaled-[11px] iris-muted">{updatedLabel}</div>
       </div>
     </div>
 
@@ -286,7 +286,7 @@
         onclick={() => void toggleRawMessages()}
       >
         <span class="font-medium iris-ink">Raw messages</span>
-        <span class="inline-flex items-center gap-1.5 text-[11px] iris-dim">
+        <span class="inline-flex items-center gap-1.5 text-scaled-[11px] iris-dim">
           <span>{loadedSessionKey === sessionKey ? messages.length : session.messageCount}</span>
           <svg
             width="12"
@@ -308,22 +308,22 @@
       {#if rawExpanded}
         <div class="iris-hairline-t max-h-72 space-y-1.5 overflow-y-auto p-2.5" data-raw-messages-list>
           {#if loadingMessages}
-            <p class="text-[11px] iris-dim" role="status">Loading messages…</p>
+            <p class="text-scaled-[11px] iris-dim" role="status">Loading messages…</p>
           {:else if loadError}
-            <p class="text-[11px] iris-err-ink" role="alert">{loadError}</p>
+            <p class="text-scaled-[11px] iris-err-ink" role="alert">{loadError}</p>
           {:else if messages.length === 0}
-            <p class="text-[11px] iris-dim">No stored messages for this session.</p>
+            <p class="text-scaled-[11px] iris-dim">No stored messages for this session.</p>
           {:else}
             {#each messages as msg, index (msg.id ?? index)}
               {@const preview = rawMessagePreview(msg.display_content ?? msg.content)}
               <div class="raw-message-card rounded-md p-2" data-raw-message-card>
-                <div class="flex items-center justify-between gap-2 text-[10px]">
+                <div class="flex items-center justify-between gap-2 text-scaled-[10px]">
                   <span class="font-mono font-semibold uppercase iris-accent-ink">{msg.role}</span>
                   {#if typeof msg.token_count === 'number' && msg.token_count > 0}
                     <span class="font-mono iris-dim">{formatCompactTokens(msg.token_count)} tok</span>
                   {/if}
                 </div>
-                <p class="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-[11px] iris-muted">
+                <p class="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-scaled-[11px] iris-muted">
                   {preview || '(no text content)'}
                 </p>
               </div>

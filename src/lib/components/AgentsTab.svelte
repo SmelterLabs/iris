@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { artifactSessionKey, openInArtifacts } from '../artifacts';
   import type { BackgroundTaskApi } from '../backgroundTasks';
   import { provideRailTabActions } from '../contextMenus/rightRail';
   import { chatSubagentMenu } from '../contextMenus/subagents';
@@ -9,8 +10,15 @@
     requiredWindowLimit,
     sliceInitialListWindow,
   } from '../initialListWindow';
+  import { railRequests } from '../railRequests.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
   import { holdSecondTick, secondTick } from '../secondTick.svelte';
+  import {
+    extractSessionFilesFromRun,
+    isPathInSessionChanges,
+    mergeSessionTouchedFiles,
+    sessionChangedFileKeys,
+  } from '../sessionChanges';
   import { subagentInspection } from '../subagentInspection.svelte';
   import { isSubagentActive, subagentSessionKey, type SubagentApi } from '../subagents';
   import { subagentTitle, summarizeSubagentBatch } from '../subagentView';
@@ -28,6 +36,43 @@
   let tasksPanel = $state<{ reload: () => Promise<void> } | null>(null);
 
   const session = $derived(context.session);
+  const sessionKey = $derived(artifactSessionKey(session));
+  const sessionBaseDir = $derived(
+    session?.cwd?.trim() || session?.gitRepoRoot?.trim() || context.projectRoot?.trim() || null,
+  );
+  const sessionChangedKeys = $derived.by(() => {
+    const history =
+      context.sessionHistoryFiles && context.sessionHistoryFiles.sessionKey === sessionKey
+        ? context.sessionHistoryFiles
+        : null;
+    const live = extractSessionFilesFromRun(context.activeRun ?? null, sessionBaseDir, history?.callIds);
+    const merged = mergeSessionTouchedFiles(history?.files ?? [], live, sessionBaseDir);
+    return sessionChangedFileKeys(merged, sessionBaseDir);
+  });
+
+  function openStepFile(path: string) {
+    if (!session) return;
+    openInArtifacts({
+      path,
+      agentId: session.agentId,
+      base: sessionBaseDir,
+      sessionKey,
+    });
+  }
+
+  const seeStepFileInChanges = $derived(
+    context.openRailTab
+      ? (path: string) => {
+          railRequests.showSessionChanges(path);
+          context.openRailTab?.('changes');
+        }
+      : null,
+  );
+
+  function isStepFileInChanges(path: string): boolean {
+    return isPathInSessionChanges(path, sessionBaseDir, sessionChangedKeys);
+  }
+
   const sessionIdentity = $derived(
     session ? `${session.hostId}::${subagentSessionKey(session.agentId, session.id)}` : null,
   );
@@ -113,6 +158,9 @@
         sessionId={session.id}
         onRefresh={context.onRefreshSubagents}
         onPreview={(subject) => (preview = subject)}
+        onOpenFile={openStepFile}
+        onSeeInChanges={seeStepFileInChanges}
+        isFileInChanges={isStepFileInChanges}
       />
       <AttachmentPreviewDialog subject={preview} onClose={() => (preview = null)} />
     {/key}

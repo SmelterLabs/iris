@@ -914,7 +914,7 @@
           bind:this={filterEl}
           bind:value={filter}
           type="text"
-          class="iris-input h-6 w-full pl-2 pr-6 text-[11.5px]"
+          class="iris-input h-6 w-full pl-2 pr-6 text-scaled-[11.5px]"
           placeholder="Filter files by name"
           aria-label="Filter files by name"
           autocomplete="off"
@@ -996,12 +996,12 @@
       <div class="iris-file-empty" role="alert" data-files-error={rootNode.status}>
         <h2 class="text-sm font-medium iris-ink">{rootNode.problem.title}</h2>
         <p class="max-w-[19rem] text-xs leading-relaxed iris-muted">{rootNode.problem.detail}</p>
-        <p class="max-w-full break-all font-mono text-[10.5px] iris-dim">{shownRoot}</p>
+        <p class="max-w-full break-all font-mono text-scaled-[10.5px] iris-dim">{shownRoot}</p>
         <div class="mt-1 flex items-center gap-1.5">
           {#if rootNode.problem.retry}
             <button
               type="button"
-              class="iris-pill px-2.5 py-0.5 text-[11px]"
+              class="iris-pill px-2.5 py-0.5 text-scaled-[11px]"
               data-files-retry
               onclick={loadRoot}
             >
@@ -1009,7 +1009,7 @@
             </button>
           {/if}
           {#if browseRoot}
-            <button type="button" class="iris-pill px-2.5 py-0.5 text-[11px]" onclick={() => browse(null)}>
+            <button type="button" class="iris-pill px-2.5 py-0.5 text-scaled-[11px]" onclick={() => browse(null)}>
               Back to the session's folder
             </button>
           {/if}
@@ -1021,7 +1021,7 @@
           {@render centered('Only hidden items here', 'Everything in this folder is hidden by default.')}
           <button
             type="button"
-            class="iris-pill mt-1 px-2.5 py-0.5 text-[11px]"
+            class="iris-pill mt-1 px-2.5 py-0.5 text-scaled-[11px]"
             onclick={() => (showHidden = true)}
           >
             Show hidden items

@@ -14,7 +14,8 @@
     <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
     <!-- Ready before the first text is drawn, so it does not change shape on start. -->
     <link rel="preload" href="/src/assets/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin />
-    <!-- The theme this webview showed last, before anything is drawn (lib/theme.svelte.ts). -->
+    <!-- The theme and app text size this webview showed last, before anything is drawn
+         (lib/theme.svelte.ts, lib/textZoom.ts). -->
     <script data-theme-start>
       try {
         const choice = localStorage.getItem('iris.theme');
@@ -27,10 +28,21 @@
       } catch {
         // No storage: Dusk until the preferences have been read.
       }
+      try {
+        const rawSize = Number(localStorage.getItem('iris.appTextSize'));
+        if (Number.isFinite(rawSize) && rawSize > 0) {
+          const snapped = Math.max(70, Math.min(200, Math.round(rawSize / 10) * 10));
+          if (snapped !== 100) {
+            document.documentElement.style.setProperty('--iris-text-scale', String(snapped / 100));
+          }
+        }
+      } catch {
+        // No storage: 100% until the preferences have been read.
+      }
     </script>
     <title>Iris</title>
   </head>
-  <body class="antialiased">
+  <body class="iris-text-scale antialiased" data-zoom-region="app">
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

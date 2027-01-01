@@ -78,6 +78,32 @@
     return 'Browser';
   }
 
+  function safeReturnDestination(loc) {
+    const rawPath = (loc && typeof loc.pathname === 'string') ? loc.pathname : '';
+    const rawSearch = (loc && typeof loc.search === 'string') ? loc.search : '';
+    if (!rawPath || rawPath === '/pair' || rawPath.startsWith('//') || rawPath.startsWith('/\\') || rawPath.includes('\\')) {
+      return '/';
+    }
+    let parsed;
+    try {
+      parsed = new URL(rawPath + rawSearch, loc.origin);
+    } catch {
+      return '/';
+    }
+    if (parsed.origin !== loc.origin) return '/';
+    const p = parsed.pathname;
+    if (!p.startsWith('/') || p.startsWith('//')) return '/';
+    const isSessionPath = /^\/sessions?\/[^/?#]+$/i.test(p);
+    const params = parsed.searchParams;
+    const hasSessionParam = Boolean(
+      (params.get('session') || '').trim() ||
+      (params.get('session_id') || '').trim() ||
+      (/^\/sessions?\/?$/i.test(p) && (params.get('id') || '').trim())
+    );
+    if (!isSessionPath && !hasSessionParam) return '/';
+    return p + parsed.search;
+  }
+
   async function pair(code) {
     if (!/^\d{6}$/.test(code)) {
       problem.textContent = 'Type the six digits shown on your computer.';
@@ -95,7 +121,9 @@
         body: JSON.stringify({ code, name: deviceName() }),
       });
       if (answer.ok) {
-        location.replace('/');
+        try { localStorage.setItem('iris.openLatestAfterPair', '1'); } catch {}
+        try { sessionStorage.setItem('iris.openLatestAfterPair', '1'); } catch {}
+        location.replace(safeReturnDestination(location));
         return;
       }
       message = (await answer.json()).error;
@@ -118,7 +146,7 @@
   function pairFromLink() {
     const scanned = /^#pair=(\d{6})$/.exec(location.hash);
     if (!scanned) return false;
-    history.replaceState(null, '', location.pathname);
+    history.replaceState(null, '', safeReturnDestination(location));
     field.value = scanned[1];
     pair(scanned[1]);
     return true;

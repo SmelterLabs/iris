@@ -119,6 +119,7 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
           collapsedGroups: [],
           chatTextSize: 100,
           sidebarTextSize: 100,
+          appTextSize: 100,
           menuTransparency: 'glass',
           theme: 'dusk',
         },

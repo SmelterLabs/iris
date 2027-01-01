@@ -441,6 +441,10 @@ pub struct UiPreferences {
     /// Text size of the session sidebar in percent, independent of the chat text size.
     #[serde(default = "default_text_size")]
     pub sidebar_text_size: u32,
+    /// Text size of the rest of the app (top bar, status bar, workspace rail, Settings,
+    /// dialogs and menus) in percent, independent of the chat and sidebar text sizes.
+    #[serde(default = "default_text_size")]
+    pub app_text_size: u32,
     /// Whether the status bar along the bottom of the window is shown.
     #[serde(default = "default_true")]
     pub status_bar_visible: bool,
@@ -1053,6 +1057,7 @@ impl Default for UiPreferences {
             collapsed_groups: Vec::new(),
             chat_text_size: default_text_size(),
             sidebar_text_size: default_text_size(),
+            app_text_size: default_text_size(),
             status_bar_visible: true,
             status_bar_hidden_items: Vec::new(),
             usage_source: String::new(),
@@ -2431,8 +2436,10 @@ mod tests {
         .expect("parse ui preferences");
         assert_eq!(ui.chat_text_size, 100);
         assert_eq!(ui.sidebar_text_size, 100);
+        assert_eq!(ui.app_text_size, 100);
         assert_eq!(UiPreferences::default().chat_text_size, 100);
         assert_eq!(UiPreferences::default().sidebar_text_size, 100);
+        assert_eq!(UiPreferences::default().app_text_size, 100);
     }
 
     #[test]
@@ -2442,14 +2449,17 @@ mod tests {
         let mut cfg = IrisConfig::default();
         cfg.ui.chat_text_size = 130;
         cfg.ui.sidebar_text_size = 80;
+        cfg.ui.app_text_size = 150;
         save_config(&path, &cfg).expect("save config");
 
         let raw = fs::read_to_string(&path).expect("read config");
         assert!(raw.contains("\"chatTextSize\": 130"));
         assert!(raw.contains("\"sidebarTextSize\": 80"));
+        assert!(raw.contains("\"appTextSize\": 150"));
         let loaded = load_or_init_config(&path).expect("load config");
         assert_eq!(loaded.ui.chat_text_size, 130);
         assert_eq!(loaded.ui.sidebar_text_size, 80);
+        assert_eq!(loaded.ui.app_text_size, 150);
         assert_eq!(loaded.ui, cfg.ui);
     }
 

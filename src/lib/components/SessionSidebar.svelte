@@ -2594,13 +2594,13 @@
         <span class="min-w-0 flex-1 truncate font-medium">{hasAlert ? 'Needs attention' : 'Nothing needs attention'}</span>
         {#if needsAttentionCount > 0}
           <span
-            class="iris-tint-warn rounded-full px-1.5 py-0.5 font-mono text-[10.5px] font-medium tabular-nums"
+            class="iris-tint-warn rounded-full px-1.5 py-0.5 font-mono text-scaled-[10.5px] font-medium tabular-nums"
             data-sidebar-needs-attention-count
           >
             {needsAttentionCount}
           </span>
         {:else if needsAttentionWarning}
-          <span class="text-[11px] font-medium iris-warn-ink" data-sidebar-needs-attention-warning>Check</span>
+          <span class="text-scaled-[11px] font-medium iris-warn-ink" data-sidebar-needs-attention-warning>Check</span>
         {/if}
       </button>
     </div>

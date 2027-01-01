@@ -166,6 +166,7 @@ function makeUi(overrides: Partial<SettingsUiState> = {}): SettingsUiState {
     chatWidth: 'comfortable',
     chatTextSize: 100,
     sidebarTextSize: 100,
+    appTextSize: 100,
     activityDetail: 'compact',
     showMessageTimestamps: true,
     showMessageUsage: true,

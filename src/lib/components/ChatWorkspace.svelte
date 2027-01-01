@@ -1,5 +1,13 @@
 <script lang="ts">
   import { agentColorStyle } from '../agentColor';
+  import { artifactSessionKey, openInArtifacts } from '../artifacts';
+  import type { SessionHistoryFiles } from '../rightRailTabs';
+  import {
+    extractSessionFilesFromRun,
+    isPathInSessionChanges,
+    mergeSessionTouchedFiles,
+    sessionChangedFileKeys,
+  } from '../sessionChanges';
   import { flushSync, onDestroy, tick, untrack, type Snippet } from 'svelte';
   import {
     addChips,
@@ -417,6 +425,10 @@
     railOpen?: boolean;
     /** Open or close the workspace rail. Without it the header has no toggle. */
     onToggleRail?: (() => void) | null;
+    /** Extracted file mutations from the open session's loaded transcript. */
+    sessionHistoryFiles?: SessionHistoryFiles | null;
+    /** Open the Changes tab in "This session" mode, optionally focusing `path`. */
+    onOpenSessionChanges?: ((path?: string) => void) | null;
     /** Show one of the chat's scheduled jobs in the Schedules view. Without it the popover has no link. */
     onOpenJobInCrons?: ((job: JobRecord) => void) | null;
     /** What stands under the box of an empty new chat instead; it is given the usual content. */
@@ -530,6 +542,8 @@
     lastUsage = null,
     railOpen = false,
     onToggleRail = null,
+    sessionHistoryFiles = null,
+    onOpenSessionChanges = null,
     onOpenJobInCrons = null,
     underNewChat = null,
     savedRequests = [],
@@ -555,6 +569,31 @@
   const jobToolsDone = $derived(
     activeRun?.toolCalls.filter((call) => isJobTool(call.tool) && call.status !== 'running').length ?? 0,
   );
+
+  const stepSessionKey = $derived(artifactSessionKey(session));
+  const stepBaseDir = $derived(session.cwd?.trim() || session.gitRepoRoot?.trim() || null);
+  const stepChangedKeys = $derived.by(() => {
+    const history =
+      sessionHistoryFiles && sessionHistoryFiles.sessionKey === stepSessionKey
+        ? sessionHistoryFiles
+        : null;
+    const live = extractSessionFilesFromRun(activeRun, stepBaseDir, history?.callIds);
+    const merged = mergeSessionTouchedFiles(history?.files ?? [], live, stepBaseDir);
+    return sessionChangedFileKeys(merged, stepBaseDir);
+  });
+
+  function openStepFile(path: string) {
+    openInArtifacts({
+      path,
+      agentId: session.agentId,
+      base: stepBaseDir,
+      sessionKey: stepSessionKey,
+    });
+  }
+
+  function isStepFileInChanges(path: string): boolean {
+    return isPathInSessionChanges(path, stepBaseDir, stepChangedKeys);
+  }
 
   let messages = $state<PersistedMessage[]>([]);
   let historyError = $state<string | null>(null);
@@ -4090,7 +4129,7 @@
               <span class="block w-full truncate">{session.title}</span>
               {#if decisionOrigin}
                 <span
-                  class="block w-full truncate text-[11px] font-normal leading-tight iris-muted"
+                  class="block w-full truncate text-scaled-[11px] font-normal leading-tight iris-muted"
                   data-header-compact-origin
                 >
                   {decisionOrigin}
@@ -4107,7 +4146,7 @@
         <!-- On a phone the work beside the chat is counted here instead of at its edge. -->
         <button
           type="button"
-          class="{workHandle.open ? 'iris-pill-active' : 'iris-pill'} iris-focus-ring iris-tap inline-flex h-[36px] min-w-[36px] shrink-0 items-center justify-center gap-1.5 px-2 font-mono text-[11px] tabular-nums {workHandle.active > 0 ? 'iris-ink' : 'iris-muted'}"
+          class="{workHandle.open ? 'iris-pill-active' : 'iris-pill'} iris-focus-ring iris-tap inline-flex h-[36px] min-w-[36px] shrink-0 items-center justify-center gap-1.5 px-2 font-mono text-scaled-[11px] tabular-nums {workHandle.active > 0 ? 'iris-ink' : 'iris-muted'}"
           aria-label={workHandle.label}
           aria-expanded={workHandle.open}
           title={workHandle.label}
@@ -4560,6 +4599,9 @@
                     : null}
                   onToggle={(open) => setFoldChoice(block.id, open)}
                   onToggleItem={toggleItem}
+                  onOpenFile={openStepFile}
+                  onSeeInChanges={onOpenSessionChanges}
+                  isFileInChanges={isStepFileInChanges}
                 />
               {/if}
             {/each}
@@ -4573,6 +4615,9 @@
                 live={{ status: liveStatus, startedAtMs: turn.startedAtMs }}
                 onToggle={() => {}}
                 onToggleItem={toggleItem}
+                onOpenFile={openStepFile}
+                onSeeInChanges={onOpenSessionChanges}
+                isFileInChanges={isStepFileInChanges}
               />
             {/if}
 

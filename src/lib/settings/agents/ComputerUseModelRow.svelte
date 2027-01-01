@@ -142,7 +142,7 @@
 >
   <div class="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5">
     <div class="min-w-[12rem] flex-1">
-      <label for="{idPrefix}-computer-use" class="text-[13px] font-medium iris-ink">
+      <label for="{idPrefix}-computer-use" class="text-scaled-[13px] font-medium iris-ink">
         Computer use model
       </label>
       <p class="mt-0.5 text-xs leading-relaxed iris-muted">
@@ -189,7 +189,7 @@
 
     <div class="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
       {#if mode === 'agent' && hostToolRoutes.status === 'unavailable' && !loadError && onRefresh}
-        <button type="button" class="iris-control px-2 py-1 text-[11px]" onclick={onRefresh}>
+        <button type="button" class="iris-control px-2 py-1 text-scaled-[11px]" onclick={onRefresh}>
           Try again
         </button>
       {:else if editable}
@@ -259,7 +259,7 @@
   </div>
 
   {#if enabled && editable}
-    <div class="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-2 text-[11px] iris-muted" data-computer-use-controls>
+    <div class="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-2 text-scaled-[11px] iris-muted" data-computer-use-controls>
       <label class="flex items-center gap-2">
         <span class="iris-text">When to switch</span>
         <select
@@ -318,7 +318,7 @@
 
   {#if warning}
     <p
-      class="mt-1.5 text-[11px]"
+      class="mt-1.5 text-scaled-[11px]"
       data-global-warning={mode === 'global' ? 'computer-use' : undefined}
       data-agent-warning={mode === 'agent' ? 'computer-use' : undefined}
     >
@@ -329,7 +329,7 @@
 
   {#if mode === 'agent' && hostToolRoutes.status === 'ready' && !hostToolRoutes.pushing}
     <p
-      class="mt-1.5 text-[11px] leading-relaxed iris-dim"
+      class="mt-1.5 text-scaled-[11px] leading-relaxed iris-dim"
       data-agent-host-tool-routes-in-sync={source !== 'host' ? '' : undefined}
     >
       In use on {hostName}.
@@ -340,12 +340,12 @@
   {/if}
 
   {#if mode === 'agent' && hostToolRoutes.pushError && !hostToolRoutes.pushing}
-    <div class="mt-1.5 text-[11px] iris-muted" role="status" data-agent-host-computer-use-error>
+    <div class="mt-1.5 text-scaled-[11px] iris-muted" role="status" data-agent-host-computer-use-error>
       Saved in Iris. Could not update {hostName}. {hostToolRoutes.pushError}
       {#if editable && onRetry}
         <button
           type="button"
-          class="iris-control ml-1 max-w-full break-words px-2 py-0.5 text-[11px]"
+          class="iris-control ml-1 max-w-full break-words px-2 py-0.5 text-scaled-[11px]"
           onclick={() => void onRetry()}
         >
           Retry with {retrySummary}

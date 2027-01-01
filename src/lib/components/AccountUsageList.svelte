@@ -12,7 +12,7 @@
       <div class="flex items-center gap-2">
         <h3 class="min-w-0 font-medium iris-ink [overflow-wrap:anywhere]">{account.label || 'Account'}</h3>
         {#if several && account.id === item.inUseId}
-          <span class="iris-pill px-1.5 py-px text-[10px] iris-muted">In use</span>
+          <span class="iris-pill px-1.5 py-px text-scaled-[10px] iris-muted">In use</span>
         {/if}
       </div>
     {/if}

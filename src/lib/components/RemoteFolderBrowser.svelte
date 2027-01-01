@@ -106,7 +106,7 @@
         {/if}
         <button
           type="button"
-          class="iris-focus-ring iris-wash-hover max-w-[12rem] truncate rounded px-1 py-0.5 font-mono text-[11px] {index ===
+          class="iris-focus-ring iris-wash-hover max-w-[12rem] truncate rounded px-1 py-0.5 font-mono text-scaled-[11px] {index ===
           crumbs.length - 1
             ? 'iris-ink'
             : 'iris-muted'}"
@@ -128,7 +128,7 @@
       {#each shortcuts as place (place.path)}
         <button
           type="button"
-          class="iris-pill px-2 py-0.5 text-[11px]"
+          class="iris-pill px-2 py-0.5 text-scaled-[11px]"
           disabled={busy}
           title={place.path}
           onclick={() => void open(place.path)}
@@ -136,7 +136,7 @@
           {place.label}
         </button>
       {/each}
-      <label class="ml-auto flex items-center gap-1.5 text-[11px] iris-muted">
+      <label class="ml-auto flex items-center gap-1.5 text-scaled-[11px] iris-muted">
         <input type="checkbox" checked={showHidden} disabled={busy} onchange={toggleHidden} />
         Show hidden folders
       </label>
@@ -144,7 +144,7 @@
   {/if}
 
   {#if view.error && view.phase !== 'no_bridge'}
-    <div class="iris-tint-err flex items-start justify-between gap-2 px-3 py-2 text-[11px]" role="alert">
+    <div class="iris-tint-err flex items-start justify-between gap-2 px-3 py-2 text-scaled-[11px]" role="alert">
       <span class="[overflow-wrap:anywhere]">{view.error}</span>
       {#if view.phase === 'failed'}
         <button type="button" class="shrink-0 underline hover:opacity-80" onclick={() => void open('')}>
@@ -173,7 +173,7 @@
             onclick={() => void open(entry.path)}
           >
             <SidebarIcon name="folder" class="iris-dim" />
-            <span class="min-w-0 flex-1 truncate text-[13px]">{entry.name}</span>
+            <span class="min-w-0 flex-1 truncate text-scaled-[13px]">{entry.name}</span>
             <SidebarIcon name="chevron" size={11} class="iris-dim" />
           </button>
         </div>
@@ -183,7 +183,7 @@
         </p>
       {/each}
       {#if listing.truncated}
-        <p class="px-2 py-1.5 text-[11px] iris-dim">
+        <p class="px-2 py-1.5 text-scaled-[11px] iris-dim">
           Only the first {listing.entries.length} folders are listed. Open one of them, or enter the path
           manually.
         </p>
@@ -192,16 +192,16 @@
   </div>
 
   <div class="iris-hairline-t flex flex-wrap items-center justify-between gap-2 px-2 py-1.5">
-    <span class="min-w-0 flex-1 truncate text-[11px] iris-dim" title={listing?.path}>
+    <span class="min-w-0 flex-1 truncate text-scaled-[11px] iris-dim" title={listing?.path}>
       {#if listing}
         {git ?? `On ${host.name}`}
       {/if}
     </span>
     <div class="flex shrink-0 items-center gap-1.5">
-      <button type="button" class="iris-control px-2.5 py-1 text-[11px]" onclick={onCancel}>Cancel</button>
+      <button type="button" class="iris-control px-2.5 py-1 text-scaled-[11px]" onclick={onCancel}>Cancel</button>
       <button
         type="button"
-        class="iris-btn-primary px-2.5 py-1 text-[11px] disabled:opacity-50"
+        class="iris-btn-primary px-2.5 py-1 text-scaled-[11px] disabled:opacity-50"
         disabled={busy || !listing}
         onclick={() => listing && onSelect(listing.path)}
       >

@@ -80,10 +80,10 @@
     <span class="min-w-0 flex-1">
       <span class="block truncate text-xs iris-ink">{target.label}</span>
       {#if target.detail}
-        <span class="block truncate text-[10.5px] iris-dim">{target.detail}</span>
+        <span class="block truncate text-scaled-[10.5px] iris-dim">{target.detail}</span>
       {/if}
     </span>
-    <span class="shrink-0 pl-3 font-mono text-[10px] iris-dim">{target.width}×{target.height}</span>
+    <span class="shrink-0 pl-3 font-mono text-scaled-[10px] iris-dim">{target.width}×{target.height}</span>
   </button>
 {/snippet}
 
@@ -107,7 +107,7 @@
       <div class="mb-2 flex items-start justify-between gap-3">
         <div>
           <h2 id="screenshot-picker-title" class="text-sm font-semibold iris-ink">Take a screenshot</h2>
-          <p class="text-[11px] iris-dim">Choose what to capture. Iris hides itself while the picture is taken.</p>
+          <p class="text-scaled-[11px] iris-dim">Choose what to capture. Iris hides itself while the picture is taken.</p>
         </div>
         <button
           bind:this={closeEl}
@@ -130,13 +130,13 @@
           <div class="px-2 py-6 text-center text-xs iris-dim">Nothing can be captured on this computer.</div>
         {:else}
           {#if screens.length > 0}
-            <div class="px-2 pb-0.5 pt-1 text-[10px] font-medium iris-dim">Screens</div>
+            <div class="px-2 pb-0.5 pt-1 text-scaled-[10px] font-medium iris-dim">Screens</div>
             {#each screens as target (target.id)}
               {@render row(target)}
             {/each}
           {/if}
           {#if windows.length > 0}
-            <div class="px-2 pb-0.5 pt-2 text-[10px] font-medium iris-dim">Windows</div>
+            <div class="px-2 pb-0.5 pt-2 text-scaled-[10px] font-medium iris-dim">Windows</div>
             {#each windows as target (target.id)}
               {@render row(target)}
             {/each}

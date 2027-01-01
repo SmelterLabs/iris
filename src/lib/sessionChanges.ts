@@ -1219,3 +1219,36 @@ export function repoUncommittedHint(
   const files = `${listed.length > 0 ? 'more ' : ''}uncommitted ${count === 1 ? 'file' : 'files'}`;
   return `${count}${suffix} ${files} in repo`;
 }
+
+/**
+ * Normalized match keys for every file currently in the chat's list of changes, so opened
+ * tool steps can offer "See in Changes" only when the file is actually listed there.
+ */
+export function sessionChangedFileKeys(
+  files: readonly SessionTouchedFile[],
+  baseDir: string | null | undefined,
+): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const file of files) {
+    const resolved = resolvePathAgainst(file.rawPath, baseDir);
+    keys.add(pathMatchKey(resolved, false));
+    if (file.oldRawPath) {
+      const oldResolved = resolvePathAgainst(file.oldRawPath, baseDir);
+      keys.add(pathMatchKey(oldResolved, false));
+    }
+  }
+  return keys;
+}
+
+/** Whether `path` matches one of the files currently in the chat's list of changes. */
+export function isPathInSessionChanges(
+  path: string | null | undefined,
+  baseDir: string | null | undefined,
+  changedKeys: ReadonlySet<string> | null | undefined,
+): boolean {
+  if (!path || !changedKeys || changedKeys.size === 0) return false;
+  const cleaned = cleanToolPath(path);
+  if (!cleaned) return false;
+  const resolved = resolvePathAgainst(cleaned, baseDir);
+  return changedKeys.has(pathMatchKey(resolved, false));
+}
