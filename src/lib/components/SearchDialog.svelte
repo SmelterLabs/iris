@@ -183,7 +183,7 @@
 </script>
 
 {#snippet heading(id: string, text: string)}
-  <div id="search-group-{id}" class="px-3 pb-1 pt-2.5 text-[11px] font-medium iris-dim">{text}</div>
+  <div id="search-group-{id}" class="px-3 pb-1 pt-2.5 text-scaled-[11px] font-medium iris-dim">{text}</div>
 {/snippet}
 
 {#snippet row(key: string, open: () => void, body: Snippet)}
@@ -206,12 +206,12 @@
   {#snippet body()}
     <SidebarIcon name="chat" size={14} class="shrink-0 iris-dim" />
     <span class="min-w-0 flex-1">
-      <span class="block truncate text-[13px] font-medium iris-ink">{chat.title}</span>
+      <span class="block truncate text-scaled-[13px] font-medium iris-ink">{chat.title}</span>
       <span class="mt-0.5 block truncate text-xs iris-muted">
         {#if chat.message}{hitAuthor(chat)}: {#each snippetParts(chat.message.snippet) as part}{#if part.match}<mark class="iris-search-mark">{part.text}</mark>{:else}{part.text}{/if}{/each}{:else}{chat.agentName}{/if}
       </span>
     </span>
-    <span class="shrink-0 text-right text-[11px] iris-dim">
+    <span class="shrink-0 text-right text-scaled-[11px] iris-dim">
       {#if chat.archived}<span class="mr-1.5">Archived</span>{/if}{#if chat.lastActive}{formatRelativeTime(chat.lastActive)}{/if}
     </span>
   {/snippet}
@@ -221,8 +221,8 @@
 {#snippet plainRow(key: string, icon: 'sliders' | 'chevron', label: string, detail: string, open: () => void)}
   {#snippet body()}
     <SidebarIcon name={icon} size={14} class="shrink-0 iris-dim" />
-    <span class="min-w-0 flex-1 truncate text-[13px] iris-ink compact:whitespace-normal">{label}</span>
-    <span class="max-w-[45%] shrink-0 truncate text-[11px] iris-dim">{detail}</span>
+    <span class="min-w-0 flex-1 truncate text-scaled-[13px] iris-ink compact:whitespace-normal">{label}</span>
+    <span class="max-w-[45%] shrink-0 truncate text-scaled-[11px] iris-dim">{detail}</span>
   {/snippet}
   {@render row(key, open, body)}
 {/snippet}
@@ -291,7 +291,7 @@
           {@render heading('messages', 'In your messages')}
           {#each messages as chat (chat.key)}{@render chatRow(chat)}{/each}
           {#if allMessages.length > messages.length}
-            <p class="px-3 py-1.5 text-[11px] iris-dim">
+            <p class="px-3 py-1.5 text-scaled-[11px] iris-dim">
               Showing {messages.length} of {allMessages.length}. Add a word to narrow the search.
             </p>
           {/if}
@@ -319,7 +319,7 @@
     </div>
 
     {#if pending || notes.length > 0}
-      <div class="iris-hairline-t max-h-28 shrink-0 space-y-1 overflow-y-auto px-5 py-2 text-[11px] iris-muted compact:px-4">
+      <div class="iris-hairline-t max-h-28 shrink-0 space-y-1 overflow-y-auto px-5 py-2 text-scaled-[11px] iris-muted compact:px-4">
         {#if pending}<p data-search-pending>Searching messages…</p>{/if}
         {#each notes as note (note)}
           <p class="flex items-start gap-1.5 [overflow-wrap:anywhere]" data-search-note>

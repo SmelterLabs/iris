@@ -9,6 +9,7 @@
     subagentDisplayState,
     subagentModelName,
     subagentStatusLabel,
+    subagentTaskTitle,
     subagentTitle,
   } from '../subagentView';
   import ModelLogo from './ModelLogo.svelte';
@@ -16,10 +17,12 @@
   /**
    * One sub-agent as a compact row with no card around it: the model's borderless logo
    * (orbited by its halo while the worker runs) and, beside it, two tight lines: the
-   * model's name with the elapsed time, and what the worker is doing, or how it ended and
-   * in how many steps. The logo is centred on the two lines, so the row is no taller than
-   * its text. The row is a button; `selected` marks the worker being inspected with a wash
-   * and a ring in the model's tint.
+   * worker's task with the elapsed time, and under it the model's name together with what
+   * the worker is doing, or how it ended and in how many steps. A worker with no known task
+   * shows its model name on the first line and the status or activity line alone below. The
+   * logo is centred on the two lines, so the row is no taller than its text. The row is a
+   * button; `selected` marks the worker being inspected with a wash and a ring in the
+   * model's tint.
    *
    * The row keeps no state and starts no timer: the host passes the clock (`nowMs`) and
    * decides what a click does and what a right-click offers (`menu`). Other attributes (a `data-` mark, for example) go on the
@@ -38,6 +41,7 @@
 
   const look = $derived(subagentDisplayState(worker));
   const name = $derived(subagentModelName(worker));
+  const task = $derived(subagentTaskTitle(worker));
   const title = $derived(subagentTitle(worker));
   const line = $derived(formatSubagentRowLine(worker));
   const elapsed = $derived(formatSubagentDuration(worker, nowMs));
@@ -65,7 +69,11 @@
   />
   <span class="iris-subagent-row-body">
     <span class="iris-subagent-row-top">
-      <span class="iris-subagent-row-name text-scaled-[12px]" data-subagent-model>{name}</span>
+      {#if task}
+        <span class="iris-subagent-row-name text-scaled-[12px]" data-subagent-task>{task}</span>
+      {:else}
+        <span class="iris-subagent-row-name text-scaled-[12px]" data-subagent-model>{name}</span>
+      {/if}
       <span class="iris-subagent-row-meta">
         <span class="iris-subagent-row-time text-scaled-[10.5px]" data-subagent-elapsed>{elapsed}</span>
         <svg class="iris-subagent-row-arrow" viewBox="0 0 8 12" width="5" height="8" aria-hidden="true">
@@ -77,7 +85,11 @@
       class="iris-subagent-row-line iris-subagent-row-line-{look} text-scaled-[11px]"
       data-subagent-line
     >
-      {line}
+      {#if task}
+        <span data-subagent-model>{name}</span> · {line}
+      {:else}
+        {line}
+      {/if}
     </span>
   </span>
 </button>
@@ -127,6 +139,7 @@
     min-width: 0;
   }
   .iris-subagent-row-name {
+    min-width: 0;
     overflow: hidden;
     color: var(--ink);
     text-overflow: ellipsis;

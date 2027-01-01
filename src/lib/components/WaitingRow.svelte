@@ -56,7 +56,7 @@
   <div class="min-w-0 flex-1">
     <div class="flex items-baseline justify-between gap-3">
       <div class="min-w-0">
-        <p class="min-w-0 text-[13px] leading-snug [overflow-wrap:anywhere]">
+        <p class="min-w-0 text-scaled-[13px] leading-snug [overflow-wrap:anywhere]">
           <span class="font-semibold iris-ink">{item.title}</span>
         </p>
         {#if origin || item.projectName}
@@ -92,7 +92,7 @@
         {#if onRefresh}
           <button
             type="button"
-            class="iris-control px-2 py-0.5 text-[11px] font-medium"
+            class="iris-control px-2 py-0.5 text-scaled-[11px] font-medium"
             data-stale-refresh
             onclick={onRefresh}
           >
@@ -129,7 +129,7 @@
         </button>
       {/if}
       {#if item.more > 0 && settledNote === null}
-        <span class="text-[11px] iris-muted">{item.more} more in this chat</span>
+        <span class="text-scaled-[11px] iris-muted">{item.more} more in this chat</span>
       {/if}
       <button type="button" class="iris-control {BUTTON}" onclick={onOpen}>Open chat</button>
       {#if canApprove}

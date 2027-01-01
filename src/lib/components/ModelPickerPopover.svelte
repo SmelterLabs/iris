@@ -599,7 +599,7 @@
       />
       {#if peerOnly}
         <span
-          class="iris-pill shrink-0 px-1.5 py-0.5 text-[10px] iris-muted"
+          class="iris-pill shrink-0 px-1.5 py-0.5 text-scaled-[10px] iris-muted"
           data-peer-discovered
         >
           seen on another profile
@@ -611,13 +611,13 @@
         <span class="h-2 w-2 shrink-0 rounded-full" style:background={status === 'Ready' ? 'var(--ok)' : 'var(--text-dim)'}
           role="img" aria-label={status} title={status}></span>
         {#if managed?.settings.start && status !== 'Ready'}
-          <span class="shrink-0 text-[10px] iris-muted">Load &amp; Switch</span>
+          <span class="shrink-0 text-scaled-[10px] iris-muted">Load &amp; Switch</span>
         {/if}
       {/if}
       {#if !row.available}
-        <span class="iris-pill shrink-0 px-1.5 py-0.5 text-[10px] iris-dim">unavailable</span>
+        <span class="iris-pill shrink-0 px-1.5 py-0.5 text-scaled-[10px] iris-dim">unavailable</span>
       {:else if blocked}
-        <span class="shrink-0 text-[10px]" data-picker-disabled-reason>{blocked.reason}</span>
+        <span class="shrink-0 text-scaled-[10px]" data-picker-disabled-reason>{blocked.reason}</span>
       {:else if isActive}
         <span class="iris-picker-check" data-picker-check title={activeLabel}>
           <SidebarIcon name="check" size={13} /><span class="sr-only">{activeLabel}</span>
@@ -647,7 +647,7 @@
       </div>
     {/if}
     {#if managed && canUnload(managed)}
-      <button type="button" class="iris-control shrink-0 px-2 py-1 text-[10px]" disabled={localBusy || localLoading || localListFailed || !!pending || saving}
+      <button type="button" class="iris-control shrink-0 px-2 py-1 text-scaled-[10px]" disabled={localBusy || localLoading || localListFailed || !!pending || saving}
         aria-label="Unload {modelAccessibleName(row.model, { provider: row.providerSlug })}" onclick={() => prepareLocal(managed, true, null)}>Unload</button>
     {/if}
     <button
@@ -687,10 +687,10 @@
         icon={brand.icon}
         label={brand.iconLabel}
         muted={!group.connected}
-        class="text-[11px] iris-ink"
+        class="text-scaled-[11px] iris-ink"
       />
       <span class="min-w-0 truncate {group.connected ? '' : 'iris-muted'}">{group.provider.name}</span>
-      <span class="ml-auto flex shrink-0 items-center gap-2 pl-2 text-[10px] font-normal iris-dim">
+      <span class="ml-auto flex shrink-0 items-center gap-2 pl-2 text-scaled-[10px] font-normal iris-dim">
         {#if group.containsActive && !group.expanded}
           <span
             class="iris-dot-accent h-1.5 w-1.5 rounded-full"
@@ -717,7 +717,7 @@
       {@const rowLabels = labelModelIds(providerModels(group.provider), group.provider.slug)}
       <div id={listId} class="iris-picker-models">
         {#if group.models.length === 0}
-          <p class="px-2 py-1 text-[11px] iris-dim">This provider lists no models.</p>
+          <p class="px-2 py-1 text-scaled-[11px] iris-dim">This provider lists no models.</p>
         {/if}
         {#each group.models as modelId (modelId)}
           {@const starred = isFavorite(favorites, group.provider.slug, modelId)}
@@ -804,14 +804,14 @@
         {/if}
       </div>
       {#if sourceNote}
-        <p class="truncate px-1 pt-1.5 text-[10px] iris-dim" title={sourceNote} data-picker-source>
+        <p class="truncate px-1 pt-1.5 text-scaled-[10px] iris-dim" title={sourceNote} data-picker-source>
           {sourceNote}
         </p>
       {/if}
     </div>
 
     {#if error}
-      <div class="iris-tint-err shrink-0 px-3 py-2 text-[11px]" role="alert">
+      <div class="iris-tint-err shrink-0 px-3 py-2 text-scaled-[11px]" role="alert">
         {error}
       </div>
     {/if}
@@ -819,13 +819,13 @@
          place instead of inserting rows that push the model list up and down mid-click. -->
     {#if localModelContext && options?.providers.some((provider) => provider.isUserDefined)}
       {#if localError}
-        <div data-testid="local-model-status" class="iris-tint-err shrink-0 min-h-[2rem] px-3 py-2 text-[11px]" role="alert">{localError}</div>
+        <div data-testid="local-model-status" class="iris-tint-err shrink-0 min-h-[2rem] px-3 py-2 text-scaled-[11px]" role="alert">{localError}</div>
       {:else}
         <p data-testid="local-model-status" role="status" aria-live="polite"
           class="iris-hairline-b shrink-0 min-h-[2rem] truncate px-3 py-2 text-xs {localProgress ? 'iris-ink' : 'iris-muted'}">{localProgress || (localLoading ? 'Checking local model availability…' : 'Local models load when you pick them.')}</p>
       {/if}
     {:else if localError}
-      <div class="iris-tint-err shrink-0 px-3 py-2 text-[11px]" role="alert">{localError}</div>
+      <div class="iris-tint-err shrink-0 px-3 py-2 text-scaled-[11px]" role="alert">{localError}</div>
     {/if}
     {#if pending && !localBusy}
       <LocalModelConfirm
@@ -861,12 +861,12 @@
                     model={defaultOption.model}
                     provider={defaultOption.provider ?? null}
                     size="dense"
-                    class="text-[11px] iris-dim"
+                    class="text-scaled-[11px] iris-dim"
                   />
                 {/if}
               </span>
               {#if defaultOption.hint}
-                <span class="block truncate pt-0.5 text-[10px] iris-dim">{defaultOption.hint}</span>
+                <span class="block truncate pt-0.5 text-scaled-[10px] iris-dim">{defaultOption.hint}</span>
               {/if}
             </span>
             {#if noSelection}
@@ -904,7 +904,7 @@
             <button
               type="button"
               data-nav
-              class="iris-control iris-focus-ring px-2.5 py-1 text-[11px]"
+              class="iris-control iris-focus-ring px-2.5 py-1 text-scaled-[11px]"
               onclick={onRefresh}
             >
               Try again
@@ -923,7 +923,7 @@
               type="button"
               data-nav
               data-picker-setup-provider
-              class="iris-btn-primary iris-focus-ring px-2.5 py-1 text-[11px]"
+              class="iris-btn-primary iris-focus-ring px-2.5 py-1 text-scaled-[11px]"
               onclick={() => {
                 onClose(false);
                 onOpenProviders();
@@ -936,7 +936,7 @@
       {:else}
         {#if !hasConnectedModels && onOpenProviders}
           <div
-            class="iris-card-subtle mx-1 my-1.5 flex items-center justify-between gap-2 px-2.5 py-2 text-[11px]"
+            class="iris-card-subtle mx-1 my-1.5 flex items-center justify-between gap-2 px-2.5 py-2 text-scaled-[11px]"
             data-picker-empty-models
           >
             <span class="iris-muted">No providers signed in yet.</span>
@@ -944,7 +944,7 @@
               type="button"
               data-nav
               data-picker-setup-provider
-              class="iris-btn-primary iris-focus-ring shrink-0 px-2 py-1 text-[11px]"
+              class="iris-btn-primary iris-focus-ring shrink-0 px-2 py-1 text-scaled-[11px]"
               onclick={() => {
                 onClose(false);
                 onOpenProviders();
@@ -973,7 +973,7 @@
                 <SidebarIcon name="chevron" size={10} />
               </span>
               <span class="min-w-0 truncate">Not connected</span>
-              <span class="iris-picker-count ml-auto pl-2 text-[10px] font-normal iris-dim">
+              <span class="iris-picker-count ml-auto pl-2 text-scaled-[10px] font-normal iris-dim">
                 {otherGroups.length}
               </span>
             </button>
@@ -987,7 +987,7 @@
           {/if}
         </section>
         {#if favorites.length === 0}
-          <p class="px-2 pb-1 pt-2 text-[10px] iris-dim">Star a model to keep it at the top.</p>
+          <p class="px-2 pb-1 pt-2 text-scaled-[10px] iris-dim">Star a model to keep it at the top.</p>
         {/if}
       {/if}
     </div>
@@ -1038,9 +1038,9 @@
             {/each}
           </div>
         {:else if effort}
-          <span class="text-[11px] iris-dim" data-picker-effort-note>This model has no effort setting.</span>
+          <span class="text-scaled-[11px] iris-dim" data-picker-effort-note>This model has no effort setting.</span>
         {:else}
-          <span class="text-[11px] iris-dim" data-picker-effort-note>Pick a model to set its effort.</span>
+          <span class="text-scaled-[11px] iris-dim" data-picker-effort-note>Pick a model to set its effort.</span>
         {/if}
       </div>
     {/if}
@@ -1049,7 +1049,7 @@
 
 <style>
   .iris-picker {
-    font-size: 12px;
+    font-size: calc(12px * min(var(--iris-text-scale, 1), 1.5));
     color: var(--text);
     animation: iris-picker-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
   }
@@ -1071,8 +1071,8 @@
     display: flex;
     align-items: center;
     gap: 7px;
-    height: 30px;
-    padding: 0 3px 0 9px;
+    min-height: calc(30px * min(var(--iris-text-scale, 1), 1.5));
+    padding: 2px 3px 2px 9px;
     border-radius: var(--g-radius-row);
     background: var(--glass-input);
     box-shadow: inset 0 0 0 1px var(--glass-hairline-strong);
@@ -1123,7 +1123,7 @@
 
   .iris-picker-heading {
     padding: 8px 8px 4px;
-    font-size: 10px;
+    font-size: calc(10px * min(var(--iris-text-scale, 1), 1.5));
     font-weight: 600;
     letter-spacing: 0.07em;
     text-transform: uppercase;
@@ -1132,7 +1132,7 @@
 
   .iris-picker-effort-label {
     flex-shrink: 0;
-    font-size: 10px;
+    font-size: calc(10px * min(var(--iris-text-scale, 1), 1.5));
     font-weight: 600;
     letter-spacing: 0.07em;
     text-transform: uppercase;
@@ -1192,7 +1192,7 @@
   .iris-picker-row-levels button {
     padding: 6px 7px;
     border-radius: 6px;
-    font-size: 11px;
+    font-size: calc(11px * min(var(--iris-text-scale, 1), 1.5));
     line-height: 1;
     color: var(--text-dim);
     transition:
@@ -1252,7 +1252,7 @@
     padding: 6px 8px;
     border-radius: var(--g-radius-row);
     text-align: left;
-    font-size: 11.5px;
+    font-size: calc(11.5px * min(var(--iris-text-scale, 1), 1.5));
     font-weight: 500;
   }
   .iris-picker-provider:disabled {
@@ -1296,7 +1296,7 @@
     flex: 1;
     padding: 6px 2px;
     border-radius: 7px;
-    font-size: 11px;
+    font-size: calc(11px * min(var(--iris-text-scale, 1), 1.5));
     line-height: 1;
     white-space: nowrap;
     color: var(--text-muted);
@@ -1337,7 +1337,7 @@
       padding-right: 0;
     }
     .iris-picker-search input {
-      font-size: 16px;
+      font-size: max(16px, calc(14px * var(--iris-text-scale, 1)));
     }
     .iris-picker-star,
     .iris-picker-refresh {

@@ -201,7 +201,7 @@
       <form class="min-h-0 space-y-3.5 overflow-y-auto text-xs" onsubmit={handleSubmit}>
         {#if hosts.length > 1}
           <label class="block space-y-1">
-            <span class="text-[11px] font-medium iris-muted">Folder is on</span>
+            <span class="text-scaled-[11px] font-medium iris-muted">Folder is on</span>
             <select
               bind:value={hostId}
               class="iris-input w-full px-2.5 py-2 text-xs"
@@ -218,7 +218,7 @@
         {/if}
 
         <div class="space-y-1">
-          <span class="block text-[11px] font-medium iris-muted">
+          <span class="block text-scaled-[11px] font-medium iris-muted">
             Folder{remote && hosts.length === 1 ? ` on ${host?.name}` : ''}
           </span>
           <FolderChooser
@@ -235,16 +235,16 @@
             {duplicateHint}
           />
           {#if dropNotice}
-            <p class="text-[11px] leading-relaxed" style="color: var(--warn-ink);" role="alert">{dropNotice}</p>
+            <p class="text-scaled-[11px] leading-relaxed" style="color: var(--warn-ink);" role="alert">{dropNotice}</p>
           {:else if !path && canDropHere && !remote}
-            <p class="compact:hidden text-[11px] leading-relaxed iris-dim">
+            <p class="compact:hidden text-scaled-[11px] leading-relaxed iris-dim">
               You can also drag a folder here from your file manager.
             </p>
           {/if}
         </div>
 
         <div class="space-y-1">
-          <label class="block text-[11px] font-medium iris-muted" for="{ID}-name">Display name</label>
+          <label class="block text-scaled-[11px] font-medium iris-muted" for="{ID}-name">Display name</label>
           <input
             id="{ID}-name"
             type="text"
@@ -257,14 +257,14 @@
             oninput={() => (serverNameError = null)}
           />
           {#if nameError}
-            <p id="{ID}-name-error" class="text-[11px] leading-relaxed" style="color: var(--err-ink);" role="alert">
+            <p id="{ID}-name-error" class="text-scaled-[11px] leading-relaxed" style="color: var(--err-ink);" role="alert">
               {nameError}
             </p>
           {/if}
         </div>
 
         {#if formError}
-          <p class="iris-tint-err rounded-lg px-3 py-2 text-[11px]" role="alert">{formError}</p>
+          <p class="iris-tint-err rounded-lg px-3 py-2 text-scaled-[11px]" role="alert">{formError}</p>
         {/if}
 
         <!-- The form scrolls in a small window; its buttons stay in sight. -->

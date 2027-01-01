@@ -194,7 +194,7 @@
       inputmode="url"
       spellcheck="false"
       autocomplete="off"
-      class="iris-input w-full px-2.5 py-1.5 font-mono text-[11px]"
+      class="iris-input w-full px-2.5 py-1.5 font-mono text-scaled-[11px]"
       placeholder="https://sandbox.example.com/"
       aria-invalid={errors.url ? 'true' : undefined}
       aria-describedby={errors.url ? `${idPrefix}-url-error` : undefined}
@@ -231,7 +231,7 @@
       type="text"
       spellcheck="false"
       autocomplete="off"
-      class="iris-input w-full px-2.5 py-1.5 font-mono text-[11px]"
+      class="iris-input w-full px-2.5 py-1.5 font-mono text-scaled-[11px]"
       placeholder="remote_browser, remote_computer"
       aria-invalid={errors.agentTools ? 'true' : undefined}
       aria-describedby={errors.agentTools ? `${idPrefix}-agent-tools-error` : undefined}
@@ -251,7 +251,7 @@
       type="text"
       spellcheck="false"
       autocomplete="off"
-      class="iris-input w-full px-2.5 py-1.5 font-mono text-[11px]"
+      class="iris-input w-full px-2.5 py-1.5 font-mono text-scaled-[11px]"
       placeholder="remote_release"
       aria-invalid={errors.releaseTools ? 'true' : undefined}
       aria-describedby={errors.releaseTools ? `${idPrefix}-release-tools-error` : undefined}
@@ -271,7 +271,7 @@
       >
         {testing ? 'Testing…' : 'Test connection'}
       </button>
-      <span class="min-w-0 flex-1 text-[11px] leading-relaxed iris-dim">
+      <span class="min-w-0 flex-1 text-scaled-[11px] leading-relaxed iris-dim">
         Iris checks that the address answers and whether it can be shown inside the rail.
       </span>
     </div>
@@ -300,7 +300,7 @@
 
   {#if shown?.outcome === 'reachable' || editing}
     <fieldset class="min-w-0 space-y-1">
-      <legend class="text-[11px] font-medium iris-muted">Where it is shown</legend>
+      <legend class="text-scaled-[11px] font-medium iris-muted">Where it is shown</legend>
       <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Where the sandbox is shown">
         {#each [['embedded', 'Inside the rail'], ['window', 'In its own window']] as const as [mode, label] (mode)}
           <button
@@ -316,7 +316,7 @@
         {/each}
       </div>
       {#if shown?.outcome === 'reachable' && shown.displayMode && shown.displayMode !== form.displayMode}
-        <p class="text-[11px] leading-relaxed" style="color: var(--warn-ink);">
+        <p class="text-scaled-[11px] leading-relaxed" style="color: var(--warn-ink);">
           {shown.displayMode === 'window'
             ? 'The test found that this sandbox refuses to be shown inside another app. Inside the rail, Iris will explain that instead of showing it.'
             : 'The test found that this sandbox can be shown inside the rail.'}

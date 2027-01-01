@@ -94,7 +94,7 @@
 
   <div class="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5 px-4 py-3.5" data-setting-row data-global-default>
     <div class="min-w-[12rem] flex-1">
-      <label for="agents-global-default" class="text-[13px] font-medium iris-ink">Default model</label>
+      <label for="agents-global-default" class="text-scaled-[13px] font-medium iris-ink">Default model</label>
       <p class="mt-0.5 text-xs leading-relaxed iris-muted">
         What new sessions start on. Changes affect new sessions only.
       </p>
@@ -131,7 +131,7 @@
     </div>
     {#if ctrl.globalDefaultMissing && ctrl.globalDefault}
       <p class="w-full text-xs" data-global-warning="default">
-        <span class="iris-tint-warn rounded px-1.5 py-0.5 text-[11px] font-medium">No longer offered</span>
+        <span class="iris-tint-warn rounded px-1.5 py-0.5 text-scaled-[11px] font-medium">No longer offered</span>
         <span class="iris-muted">
           No gateway offers {modelDisplayName(ctrl.globalDefault.model, { provider: ctrl.globalDefault.provider })}
           now. The choice is kept and skipped until a gateway offers it again.
@@ -141,7 +141,7 @@
   </div>
 
   <div class="px-4 py-3.5" data-setting-row data-global-fallback>
-    <div class="text-[13px] font-medium iris-ink">Fallback models</div>
+    <div class="text-scaled-[13px] font-medium iris-ink">Fallback models</div>
     <p class="mt-0.5 text-xs leading-relaxed iris-muted">
       Tried in order when the default model is unavailable.
     </p>
@@ -170,7 +170,7 @@
     data-global-subagent
   >
     <div class="min-w-[12rem] flex-1">
-      <label for="agents-global-subagent" class="text-[13px] font-medium iris-ink">Sub-agent model</label>
+      <label for="agents-global-subagent" class="text-scaled-[13px] font-medium iris-ink">Sub-agent model</label>
       <p class="mt-0.5 text-xs leading-relaxed iris-muted">
         Default model and effort for delegated sub-agents.
       </p>
@@ -242,7 +242,7 @@
     </div>
     {#if ctrl.globalSubagentMissing && ctrl.globalSubagent.model}
       <p class="w-full text-xs" data-global-warning="subagent">
-        <span class="iris-tint-warn rounded px-1.5 py-0.5 text-[11px] font-medium">No longer offered</span>
+        <span class="iris-tint-warn rounded px-1.5 py-0.5 text-scaled-[11px] font-medium">No longer offered</span>
         <span class="iris-muted">
           No gateway offers {modelDisplayName(ctrl.globalSubagent.model.model, { provider: ctrl.globalSubagent.model.provider })}
           now. The choice is kept and skipped until a gateway offers it again.
@@ -254,7 +254,7 @@
         {#each ctrl.differingSubagents as agent (agent.id)}
           {@const host = ctrl.hostDelegationOf(agent.id)}
           <li class="flex flex-wrap items-center gap-x-2 gap-y-1" data-differs-agent={agent.id}>
-            <span class="iris-tint-warn rounded px-1.5 py-0.5 text-[11px] font-medium">Different</span>
+            <span class="iris-tint-warn rounded px-1.5 py-0.5 text-scaled-[11px] font-medium">Different</span>
             <span class="min-w-0 iris-muted">
               <span class="iris-text">{agent.name}</span> on {ctrl.hostName(agent.hostId)}:
               {host.customEndpoint ? 'a custom endpoint set on the gateway' : subagentSummary(host.defaults)}
@@ -311,7 +311,7 @@
       {#each resolvedFavorites as fav, i (modelSelectValue(fav))}
         {@const favName = modelAccessibleName(fav.model, { provider: fav.provider })}
         <li class="flex items-center gap-2 px-4 py-2.5">
-          <span class="w-4 shrink-0 text-right font-mono text-[11px] iris-dim">{i + 1}</span>
+          <span class="w-4 shrink-0 text-right font-mono text-scaled-[11px] iris-dim">{i + 1}</span>
           <span class="flex min-w-0 flex-1 items-center gap-1.5">
             <ModelLabel
               model={fav.model}
@@ -322,7 +322,7 @@
             />
             {#if !fav.available}
               <span
-                class="iris-pill shrink-0 px-1.5 py-0.5 text-[11px] iris-dim"
+                class="iris-pill shrink-0 px-1.5 py-0.5 text-scaled-[11px] iris-dim"
                 title="Not offered by any connected gateway right now"
               >
                 no longer available

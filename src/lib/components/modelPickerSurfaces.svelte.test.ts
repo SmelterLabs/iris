@@ -1043,6 +1043,7 @@ describe('chat and sidebar settings sections', () => {
         chatWidth: 'comfortable' as const,
         chatTextSize: 100,
         sidebarTextSize: 100,
+        appTextSize: 100,
         activityDetail: 'compact' as const,
         showMessageTimestamps: true,
         showMessageUsage: true,

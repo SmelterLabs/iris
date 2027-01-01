@@ -264,9 +264,18 @@ export function cleanSubagentText(raw: string | null | undefined): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * The worker's cleaned task title, or null when no readable task is known (empty goal,
+ * prompt boilerplate alone, or the generic fallback title).
+ */
+export function subagentTaskTitle(item: { goal?: string | null }): string | null {
+  const cleaned = cleanSubagentText(item.goal);
+  return cleaned && cleaned !== SUBAGENT_FALLBACK_TITLE ? cleaned : null;
+}
+
 /** The title a worker is shown under: its goal, cleaned. */
 export function subagentTitle(item: Pick<SubagentState, 'goal'>): string {
-  return cleanSubagentText(item.goal) || SUBAGENT_FALLBACK_TITLE;
+  return subagentTaskTitle(item) ?? SUBAGENT_FALLBACK_TITLE;
 }
 
 export function formatSubagentActivityLine(item: SubagentState): string {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  APP_TEXT_SIZE_STORAGE_KEY,
   FOLLOW_BOTTOM_GAP_PX,
   TEXT_SCALE_PROPERTY,
   TEXT_ZOOM_DEFAULT,
@@ -8,6 +9,7 @@ import {
   TEXT_ZOOM_STEP,
   WHEEL_IDLE_RESET_MS,
   WHEEL_MIN_STEP_INTERVAL_MS,
+  applyAppTextSize,
   applyTextZoomAction,
   clampTextZoom,
   createRegionTracker,
@@ -17,6 +19,7 @@ import {
   parseTextZoom,
   parseTextZoomLevels,
   pickScrollAnchor,
+  rememberedAppTextSize,
   resolveTextZoom,
   scrollAnchorDelta,
   stepTextZoom,
@@ -102,32 +105,39 @@ describe('stored values', () => {
     }
   });
 
-  it('reads both sizes from the ui section, each with its own fallback', () => {
-    expect(parseTextZoomLevels({ chatTextSize: 120, sidebarTextSize: 80 })).toEqual({
+  it('reads all three sizes from the ui section, each with its own fallback', () => {
+    expect(parseTextZoomLevels({ chatTextSize: 120, sidebarTextSize: 80, appTextSize: 150 })).toEqual({
       chatTextSize: 120,
       sidebarTextSize: 80,
+      appTextSize: 150,
     });
-    // A config file written before the setting existed has neither key.
-    expect(parseTextZoomLevels({})).toEqual({ chatTextSize: 100, sidebarTextSize: 100 });
+    // A config file written before the setting existed has none of the keys.
+    expect(parseTextZoomLevels({})).toEqual({ chatTextSize: 100, sidebarTextSize: 100, appTextSize: 100 });
     expect(parseTextZoomLevels({ sidebarTextSize: 150 })).toEqual({
       chatTextSize: 100,
       sidebarTextSize: 150,
+      appTextSize: 100,
     });
   });
 
   it('survives being written to JSON and read back', () => {
     const saved = applyTextZoomAction(
-      applyTextZoomAction(parseTextZoomLevels({}), 'chat', { kind: 'step', steps: 4 }),
-      'sidebar',
-      { kind: 'step', steps: -2 },
+      applyTextZoomAction(
+        applyTextZoomAction(parseTextZoomLevels({}), 'chat', { kind: 'step', steps: 4 }),
+        'sidebar',
+        { kind: 'step', steps: -2 },
+      ),
+      'app',
+      { kind: 'step', steps: 5 },
     );
     const reloaded = parseTextZoomLevels(JSON.parse(JSON.stringify({ density: 'compact', ...saved })));
-    expect(reloaded).toEqual({ chatTextSize: 140, sidebarTextSize: 80 });
+    expect(reloaded).toEqual({ chatTextSize: 140, sidebarTextSize: 80, appTextSize: 150 });
   });
 
   it('names the config field of each region', () => {
     expect(textZoomKey('chat')).toBe('chatTextSize');
     expect(textZoomKey('sidebar')).toBe('sidebarTextSize');
+    expect(textZoomKey('app')).toBe('appTextSize');
   });
 });
 
@@ -141,23 +151,32 @@ describe('actions', () => {
   });
 
   it('changes only the region that was asked for', () => {
-    const start = { chatTextSize: 100, sidebarTextSize: 100 };
+    const start = { chatTextSize: 100, sidebarTextSize: 100, appTextSize: 100 };
     const chatUp = applyTextZoomAction(start, 'chat', { kind: 'step', steps: 2 });
-    expect(chatUp).toEqual({ chatTextSize: 120, sidebarTextSize: 100 });
+    expect(chatUp).toEqual({ chatTextSize: 120, sidebarTextSize: 100, appTextSize: 100 });
     const sidebarDown = applyTextZoomAction(chatUp, 'sidebar', { kind: 'step', steps: -1 });
-    expect(sidebarDown).toEqual({ chatTextSize: 120, sidebarTextSize: 90 });
-    expect(start).toEqual({ chatTextSize: 100, sidebarTextSize: 100 });
+    expect(sidebarDown).toEqual({ chatTextSize: 120, sidebarTextSize: 90, appTextSize: 100 });
+    const appUp = applyTextZoomAction(sidebarDown, 'app', { kind: 'step', steps: 5 });
+    expect(appUp).toEqual({ chatTextSize: 120, sidebarTextSize: 90, appTextSize: 150 });
+    expect(start).toEqual({ chatTextSize: 100, sidebarTextSize: 100, appTextSize: 100 });
   });
 
-  it('resets one region to 100 and leaves the other where it was', () => {
-    const levels = { chatTextSize: 180, sidebarTextSize: 70 };
+  it('resets one region to 100 and leaves the others where they were', () => {
+    const levels = { chatTextSize: 180, sidebarTextSize: 70, appTextSize: 150 };
     expect(applyTextZoomAction(levels, 'chat', { kind: 'reset' })).toEqual({
       chatTextSize: 100,
       sidebarTextSize: 70,
+      appTextSize: 150,
     });
     expect(applyTextZoomAction(levels, 'sidebar', { kind: 'reset' })).toEqual({
       chatTextSize: 180,
       sidebarTextSize: 100,
+      appTextSize: 150,
+    });
+    expect(applyTextZoomAction(levels, 'app', { kind: 'reset' })).toEqual({
+      chatTextSize: 180,
+      sidebarTextSize: 70,
+      appTextSize: 100,
     });
   });
 });
@@ -167,6 +186,7 @@ describe('labels and CSS', () => {
     expect(formatTextZoom(110)).toBe('110%');
     expect(textZoomIndicatorLabel('chat', 110)).toBe('Chat 110%');
     expect(textZoomIndicatorLabel('sidebar', 70)).toBe('Sidebar 70%');
+    expect(textZoomIndicatorLabel('app', 150)).toBe('App 150%');
   });
 
   it('hands the scale to CSS as a unitless factor', () => {
@@ -199,9 +219,10 @@ describe('region targeting', () => {
   it('finds the region an element lies in', () => {
     expect(zoomRegionOf(elementIn('chat'))).toBe('chat');
     expect(zoomRegionOf(elementIn('sidebar'))).toBe('sidebar');
+    expect(zoomRegionOf(elementIn('app'))).toBe('app');
   });
 
-  it('answers null outside both regions', () => {
+  it('answers null outside every known region', () => {
     expect(zoomRegionOf(elementIn(null))).toBeNull();
     expect(zoomRegionOf(elementIn('settings'))).toBeNull();
     expect(zoomRegionOf(null)).toBeNull();
@@ -210,15 +231,56 @@ describe('region targeting', () => {
     expect(zoomRegionOf({})).toBeNull();
   });
 
-  it('remembers the region last pointed at or focused, and keeps it elsewhere', () => {
+  it('remembers the region last pointed at or focused, including app, and keeps it elsewhere', () => {
     const tracker = createRegionTracker();
     expect(tracker.region).toBe('chat');
     tracker.note(elementIn('sidebar'));
     expect(tracker.region).toBe('sidebar');
+    tracker.note(elementIn('app'));
+    expect(tracker.region).toBe('app');
     tracker.note(elementIn(null));
-    expect(tracker.region).toBe('sidebar');
+    expect(tracker.region).toBe('app');
     tracker.note(elementIn('chat'));
     expect(tracker.region).toBe('chat');
+  });
+});
+
+describe('startup app text size before first paint', () => {
+  it('applies the remembered app text size in index.html before body renders', async () => {
+    const html = await readSource('../../index.html');
+    expect(html).toContain(APP_TEXT_SIZE_STORAGE_KEY);
+    expect(html).toContain(TEXT_SCALE_PROPERTY);
+    expect(html).toContain('<body class="iris-text-scale antialiased" data-zoom-region="app">');
+    // Applying in <head> sets --iris-text-scale on <html> while <body> scales via .iris-text-scale.
+    expect(html.indexOf(APP_TEXT_SIZE_STORAGE_KEY)).toBeLessThan(html.indexOf('<body'));
+  });
+
+  it('persists and clears the startup cache without throwing in non-DOM environments', () => {
+    const store = new Map<string, string>();
+    const prevStorage = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+      },
+    });
+    try {
+      expect(rememberedAppTextSize()).toBe(100);
+      applyAppTextSize(150);
+      expect(store.get(APP_TEXT_SIZE_STORAGE_KEY)).toBe('150');
+      expect(rememberedAppTextSize()).toBe(150);
+      applyAppTextSize(100);
+      expect(store.has(APP_TEXT_SIZE_STORAGE_KEY)).toBe(false);
+      expect(rememberedAppTextSize()).toBe(100);
+      store.set(APP_TEXT_SIZE_STORAGE_KEY, 'not-a-number');
+      expect(rememberedAppTextSize()).toBe(100);
+      store.set(APP_TEXT_SIZE_STORAGE_KEY, '240');
+      expect(rememberedAppTextSize()).toBe(200);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: prevStorage });
+    }
   });
 });
 

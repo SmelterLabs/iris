@@ -25,11 +25,13 @@ const pending = $state<{
   terminalInput: string | null;
   contextUsage: boolean;
   sessionChanges: boolean;
+  sessionChangesFile: string | null;
 }>({
   filesFolder: null,
   terminalInput: null,
   contextUsage: false,
   sessionChanges: false,
+  sessionChangesFile: null,
 });
 
 export const railRequests = {
@@ -95,8 +97,14 @@ export const railRequests = {
     return pending.sessionChanges;
   },
 
-  showSessionChanges(): void {
+  /** Optional file path to focus when the Changes tab switches to this session's files. */
+  get sessionChangesFile(): string | null {
+    return pending.sessionChangesFile;
+  },
+
+  showSessionChanges(path?: string | null): void {
     pending.sessionChanges = true;
+    pending.sessionChangesFile = path?.trim() || null;
   },
 
   takeSessionChanges(): boolean {
@@ -105,12 +113,19 @@ export const railRequests = {
     return requested;
   },
 
+  takeSessionChangesFile(): string | null {
+    const path = pending.sessionChangesFile;
+    pending.sessionChangesFile = null;
+    return path;
+  },
+
   clear(): void {
     task = null;
     pending.filesFolder = null;
     pending.terminalInput = null;
     pending.contextUsage = false;
     pending.sessionChanges = false;
+    pending.sessionChangesFile = null;
   },
 };
 

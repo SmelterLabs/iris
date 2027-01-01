@@ -39,7 +39,9 @@
   import { railRequests } from '../railRequests.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
   import {
+    pathMatchKey,
     repoUncommittedHint,
+    resolvePathAgainst,
     sessionChangeTotals,
     sessionCountLabel,
     sessionFileBadge,
@@ -78,6 +80,8 @@
   const sessionKey = $derived(artifactSessionKey(session));
 
   let scope = $state<ChangesScope>(rememberedScope);
+  /** Optional file path to scroll to and focus once the session list holds it. */
+  let pendingRevealPath = $state<string | null>(null);
   /** The path whose diff is being read. */
   let opening = $state<string | null>(null);
   let diffProblem = $state<{ path: string; message: string } | null>(null);
@@ -93,6 +97,7 @@
       diffToken += 1;
       opening = null;
       diffProblem = null;
+      pendingRevealPath = null;
       scrollTop = 0;
       if (listEl) listEl.scrollTop = 0;
     },
@@ -118,11 +123,51 @@
     if (listEl) listEl.scrollTop = 0;
   }
 
-  // "View all" in the Environment tab means the session's files, whatever was shown here last.
+  // "View all" in the Environment tab and "See in Changes" on a tool step both open the
+  // session's own files, optionally focusing the requested file row.
   $effect(() => {
     if (!active || !railRequests.sessionChanges) return;
     untrack(() => {
-      if (railRequests.takeSessionChanges()) setScope('session');
+      if (railRequests.takeSessionChanges()) {
+        const targetFile = railRequests.takeSessionChangesFile();
+        setScope('session');
+        pendingRevealPath = targetFile;
+      }
+    });
+  });
+
+  $effect(() => {
+    const target = pendingRevealPath;
+    if (!active || scope !== 'session' || !target || !listEl || sessionRows.length === 0) return;
+    const baseDir = session?.cwd?.trim() || changes?.root || null;
+    const targetKey = pathMatchKey(resolvePathAgainst(target, baseDir), false);
+    const matchIndex = sessionRows.findIndex((row) => {
+      const rowKey = pathMatchKey(resolvePathAgainst(row.path, changes?.root || baseDir), false);
+      const openKey = pathMatchKey(resolvePathAgainst(row.openPath, row.openBase ?? baseDir), false);
+      return rowKey === targetKey || openKey === targetKey;
+    });
+    if (matchIndex < 0) return;
+    untrack(() => {
+      pendingRevealPath = null;
+      const el = listEl;
+      if (!el) return;
+      const reveal = async () => {
+        if (sessionWindow.virtualized) {
+          const vh = viewportHeight > 0 ? viewportHeight : el.clientHeight || CHANGES_DEFAULT_VIEWPORT_HEIGHT;
+          const targetTop =
+            scrollTopForChangeRow(matchIndex, sessionRows.length, el.scrollTop, vh, rowHeight, listPaddingTop) ??
+            Math.max(0, Math.round(listPaddingTop + matchIndex * rowHeight));
+          el.scrollTop = targetTop;
+          scrollTop = targetTop;
+          await tick();
+        }
+        const btn = el.querySelector<HTMLButtonElement>(`[data-change-index="${matchIndex}"]`);
+        if (btn) {
+          btn.focus({ preventScroll: sessionWindow.virtualized });
+          if (!sessionWindow.virtualized) btn.scrollIntoView?.({ block: 'nearest' });
+        }
+      };
+      void reveal();
     });
   });
 
@@ -453,7 +498,7 @@
 
 {#snippet repoNote()}
   {#if repoHint}
-    <p class="mt-0.5 max-w-[21rem] text-[11px] leading-relaxed iris-dim" data-changes-repo-hint>
+    <p class="mt-0.5 max-w-[21rem] text-scaled-[11px] leading-relaxed iris-dim" data-changes-repo-hint>
       {repoHint}{sessionRows.length > 0 ? ', such as files a command changed or deleted' : ''} —
       <button
         type="button"
@@ -524,11 +569,11 @@
             {changes.branch}
           </span>
         {/if}
-        <span class="text-[11px] iris-muted" data-changes-count>
+        <span class="text-scaled-[11px] iris-muted" data-changes-count>
           {sessionCountLabel(sessionRows.length)}
         </span>
         {#if sessionTotals.hasCounts}
-          <span class="font-mono text-[10.5px]" data-changes-totals>
+          <span class="font-mono text-scaled-[10.5px]" data-changes-totals>
             <span class="iris-change-added" aria-hidden="true">+{sessionTotals.added}</span>
             <span class="iris-change-deleted" aria-hidden="true">−{sessionTotals.deleted}</span>
             <span class="sr-only">
@@ -539,7 +584,7 @@
       </div>
     {:else if showRepoSummary && changes}
       <div class="iris-hairline-b flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1">
-        <span class="text-[11px] font-medium iris-muted" data-changes-repo-label>Repository</span>
+        <span class="text-scaled-[11px] font-medium iris-muted" data-changes-repo-label>Repository</span>
         {#if changes.branch}
           <span
             class="iris-artifact-badge max-w-[10rem] truncate"
@@ -550,8 +595,8 @@
           </span>
         {/if}
         {#if repoFiles.length > 0}
-          <span class="text-[11px] iris-muted" data-changes-count>{changeCountLabel(changes)}</span>
-          <span class="font-mono text-[10.5px]" data-changes-totals>
+          <span class="text-scaled-[11px] iris-muted" data-changes-count>{changeCountLabel(changes)}</span>
+          <span class="font-mono text-scaled-[10.5px]" data-changes-totals>
             <span class="iris-change-added" aria-hidden="true">+{repoTotals.added}</span>
             <span class="iris-change-deleted" aria-hidden="true">−{repoTotals.deleted}</span>
             <span class="sr-only">{repoTotals.added} lines added and {repoTotals.deleted} deleted in all</span>
@@ -621,21 +666,21 @@
                   <span class="iris-dim">{shown.dir}</span><span class="iris-text">{shown.name}</span>
                 </span>
                 {#if opening === row.path}
-                  <span class="shrink-0 text-[10.5px] iris-dim">Opening…</span>
+                  <span class="shrink-0 text-scaled-[10.5px] iris-dim">Opening…</span>
                 {:else if row.inProgress}
-                  <span class="shrink-0 text-[10.5px] iris-dim" data-change-tag>updating…</span>
+                  <span class="shrink-0 text-scaled-[10.5px] iris-dim" data-change-tag>updating…</span>
                 {:else if row.source === 'git'}
                   {#if row.gitFile.binary}
-                    <span class="shrink-0 text-[10.5px] iris-dim">binary</span>
+                    <span class="shrink-0 text-scaled-[10.5px] iris-dim">binary</span>
                   {:else if row.gitFile.added !== null || row.gitFile.deleted !== null}
-                    <span class="shrink-0 font-mono text-[10.5px]" data-change-counts>
+                    <span class="shrink-0 font-mono text-scaled-[10.5px]" data-change-counts>
                       <span class="iris-change-added" aria-hidden="true">+{row.gitFile.added ?? 0}</span>
                       <span class="iris-change-deleted" aria-hidden="true">−{row.gitFile.deleted ?? 0}</span>
                       <span class="sr-only">{row.gitFile.added ?? 0} added, {row.gitFile.deleted ?? 0} deleted</span>
                     </span>
                   {/if}
                 {:else}
-                  <span class="shrink-0 text-[10.5px] iris-dim" data-change-tag>
+                  <span class="shrink-0 text-scaled-[10.5px] iris-dim" data-change-tag>
                     {sessionRowTag(row)}
                   </span>
                 {/if}
@@ -651,7 +696,7 @@
             ></li>
           {/if}
           {#if historyTruncated}
-            <li class="px-2.5 py-2 text-[11px] iris-dim" data-changes-history-truncated>
+            <li class="px-2.5 py-2 text-scaled-[11px] iris-dim" data-changes-history-truncated>
               Only files from the most recent {maxScannedMessagesLabel} messages are included.
             </li>
           {/if}
@@ -674,7 +719,7 @@
             Files this session creates, edits, moves or deletes will appear here.
           </p>
           {#if historyTruncated}
-            <p class="max-w-[21rem] text-[11px] leading-relaxed iris-dim" data-changes-history-truncated>
+            <p class="max-w-[21rem] text-scaled-[11px] leading-relaxed iris-dim" data-changes-history-truncated>
               Checked the most recent {maxScannedMessagesLabel} messages.
             </p>
           {/if}
@@ -690,7 +735,7 @@
         <h3 class="text-sm font-medium iris-ink">{repoNotice.title}</h3>
         <p class="max-w-[21rem] text-xs leading-relaxed iris-muted">{repoNotice.detail}</p>
         {#if changes?.root}
-          <p class="max-w-full break-all font-mono text-[10.5px] iris-dim">{changes.root}</p>
+          <p class="max-w-full break-all font-mono text-scaled-[10.5px] iris-dim">{changes.root}</p>
         {/if}
       </div>
     {:else if !changes}
@@ -741,11 +786,11 @@
                 <span class="iris-dim">{shown.dir}</span><span class="iris-text">{shown.name}</span>
               </span>
               {#if opening === file.path}
-                <span class="shrink-0 text-[10.5px] iris-dim">Opening…</span>
+                <span class="shrink-0 text-scaled-[10.5px] iris-dim">Opening…</span>
               {:else if file.binary}
-                <span class="shrink-0 text-[10.5px] iris-dim">binary</span>
+                <span class="shrink-0 text-scaled-[10.5px] iris-dim">binary</span>
               {:else if file.added !== null || file.deleted !== null}
-                <span class="shrink-0 font-mono text-[10.5px]" data-change-counts>
+                <span class="shrink-0 font-mono text-scaled-[10.5px]" data-change-counts>
                   <span class="iris-change-added" aria-hidden="true">+{file.added ?? 0}</span>
                   <span class="iris-change-deleted" aria-hidden="true">−{file.deleted ?? 0}</span>
                   <span class="sr-only">{file.added ?? 0} added, {file.deleted ?? 0} deleted</span>
@@ -763,7 +808,7 @@
           ></li>
         {/if}
         {#if changes.truncated}
-          <li class="px-2.5 py-2 text-[11px] iris-dim" data-changes-truncated>
+          <li class="px-2.5 py-2 text-scaled-[11px] iris-dim" data-changes-truncated>
             Only the first {repoFiles.length} changed files are listed.
           </li>
         {/if}
@@ -774,12 +819,12 @@
   <!-- Project scratchpad -->
   <section class="iris-hairline-t flex min-h-0 shrink-0 flex-col {project ? 'basis-2/5' : ''}" aria-label="Project scratchpad">
     <div class="flex min-h-8 shrink-0 items-center gap-2 px-3 py-1">
-      <h2 class="min-w-0 truncate text-[11px] font-medium iris-ink">
+      <h2 class="min-w-0 truncate text-scaled-[11px] font-medium iris-ink">
         Scratchpad{#if project}<span class="ml-1 font-normal iris-muted">· {project.name}</span>{/if}
       </h2>
       {#if project && noteStatus}
         <span
-          class="ml-auto shrink-0 text-[10.5px] {noteState === 'save_failed' ? 'iris-change-deleted' : 'iris-dim'}"
+          class="ml-auto shrink-0 text-scaled-[10.5px] {noteState === 'save_failed' ? 'iris-change-deleted' : 'iris-dim'}"
           role="status"
           data-note-status={noteState}
         >

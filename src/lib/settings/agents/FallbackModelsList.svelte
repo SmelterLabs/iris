@@ -171,7 +171,7 @@
         >
           <span aria-hidden="true">⠿</span>
         </button>
-        <label class="w-[4.75rem] shrink-0 text-[11px] iris-muted" for="{idPrefix}-fallback-{i}">
+        <label class="w-[4.75rem] shrink-0 text-scaled-[11px] iris-muted" for="{idPrefix}-fallback-{i}">
           {rowLabel(i)}
         </label>
         <div class="min-w-0 flex-1">
@@ -217,7 +217,7 @@
         </button>
         <button
           type="button"
-          class="iris-control shrink-0 px-2 py-0.5 text-[11px]"
+          class="iris-control shrink-0 px-2 py-0.5 text-scaled-[11px]"
           aria-label="Remove {rowLabel(i)} ({name})"
           data-fallback-action="remove"
           onclick={() => onChange(removeFallbackAt(chain, i))}
@@ -225,14 +225,14 @@
           Remove
         </button>
         {#if state === 'missing'}
-          <p class="w-full pl-[6.5rem] text-[11px]" data-fallback-warning>
+          <p class="w-full pl-[6.5rem] text-scaled-[11px]" data-fallback-warning>
             <span class="iris-tint-warn rounded px-1.5 py-0.5 font-medium">Not offered</span>
             <span class="iris-muted">
               {hostName ? `${hostName} keeps this model but does not list it in the picker.` : 'No connected host offers this model. It is kept and skipped.'}
             </span>
           </p>
         {:else if state === 'duplicate'}
-          <p class="w-full pl-[6.5rem] text-[11px]" data-fallback-warning>
+          <p class="w-full pl-[6.5rem] text-scaled-[11px]" data-fallback-warning>
             <span class="iris-tint-warn rounded px-1.5 py-0.5 font-medium">Skipped</span>
             <span class="iris-muted">The same model as the default, so it is never tried.</span>
           </p>
@@ -243,7 +243,7 @@
     {#if showDraft}
       <li class="flex flex-wrap items-center gap-1.5" data-fallback-draft>
         <span class="shrink-0 px-1 py-1 text-xs leading-none opacity-0" aria-hidden="true">⠿</span>
-        <label class="w-[4.75rem] shrink-0 text-[11px] iris-muted" for="{idPrefix}-fallback-{chain.length}">
+        <label class="w-[4.75rem] shrink-0 text-scaled-[11px] iris-muted" for="{idPrefix}-fallback-{chain.length}">
           {rowLabel(chain.length)}
         </label>
         <div class="min-w-0 flex-1">
@@ -270,7 +270,7 @@
         {#if chain.length > 0}
           <button
             type="button"
-            class="iris-control shrink-0 px-2 py-0.5 text-[11px]"
+            class="iris-control shrink-0 px-2 py-0.5 text-scaled-[11px]"
             aria-label="Remove the empty {rowLabel(chain.length)}"
             onclick={() => (draftRequested = false)}
           >
@@ -284,7 +284,7 @@
   <div class="flex flex-wrap items-center gap-2 pl-[1.6rem]">
     <button
       type="button"
-      class="iris-control px-2 py-0.5 text-[11px] disabled:opacity-40"
+      class="iris-control px-2 py-0.5 text-scaled-[11px] disabled:opacity-40"
       disabled={showDraft || full}
       data-fallback-add
       onclick={() => (draftRequested = true)}
@@ -292,7 +292,7 @@
       + Add fallback
     </button>
     {#if full}
-      <span class="text-[11px] iris-dim">A chain holds at most {MAX_FALLBACK_MODELS} models.</span>
+      <span class="text-scaled-[11px] iris-dim">A chain holds at most {MAX_FALLBACK_MODELS} models.</span>
     {/if}
   </div>
 </div>

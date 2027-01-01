@@ -43,7 +43,7 @@
         inputmode="url"
         spellcheck="false"
         autocapitalize="off"
-        class="iris-input min-w-0 flex-1 px-2.5 py-1.5 font-mono text-[11px]"
+        class="iris-input min-w-0 flex-1 px-2.5 py-1.5 font-mono text-scaled-[11px]"
         placeholder="http://127.0.0.1:9000/usage"
         aria-invalid={result && !result.ok ? 'true' : undefined}
         aria-describedby={result ? `${id}-result` : undefined}

@@ -176,7 +176,7 @@
         <div class="min-w-0">
           <h2 class="truncate text-sm font-semibold iris-ink">{subject.title}</h2>
           {#each subject.details as line}
-            <p class="break-all text-[11px] iris-dim">{line}</p>
+            <p class="break-all text-scaled-[11px] iris-dim">{line}</p>
           {/each}
         </div>
         <button
@@ -199,9 +199,9 @@
         {:else if content.kind === 'image'}
           <img src={content.url} alt={subject.title} class="mx-auto max-h-[75vh] max-w-full rounded-lg object-contain" />
         {:else if content.kind === 'text'}
-          <pre class="iris-card-subtle whitespace-pre-wrap break-words p-3 font-mono text-[11.5px] leading-relaxed iris-text">{content.text}</pre>
+          <pre class="iris-card-subtle whitespace-pre-wrap break-words p-3 font-mono text-scaled-[11.5px] leading-relaxed iris-text">{content.text}</pre>
           {#if content.truncated}
-            <p class="mt-1.5 text-[11px] iris-dim">Only the beginning is shown. The whole file is sent.</p>
+            <p class="mt-1.5 text-scaled-[11px] iris-dim">Only the beginning is shown. The whole file is sent.</p>
           {/if}
         {:else}
           <p class="px-1 py-4 text-xs iris-muted">There is no preview for this kind of item.</p>

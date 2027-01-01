@@ -1,5 +1,64 @@
 import type { AgentConfig, DeepLinkTarget, SessionSummary } from './types';
 
+function nonEmptyParam(params: URLSearchParams, ...names: string[]): string | null {
+  for (const name of names) {
+    const raw = params.get(name)?.trim();
+    if (raw) return raw;
+  }
+  return null;
+}
+
+function decodeSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw).trim();
+  } catch {
+    return raw.trim();
+  }
+}
+
+/**
+ * Parse a browser address that names a chat, matching the `iris://session` shapes:
+ * - `/session/<session_id>[?agent=...&host=...&profile=...]`
+ * - `/sessions/<session_id>[?...]`
+ * - `/?session=<session_id>[&agent=...&host=...&profile=...]` (or `/session?session=<id>`)
+ */
+export function parseBrowserSessionLink(
+  loc: Pick<Location, 'pathname' | 'search'> | null | undefined,
+): DeepLinkTarget | null {
+  if (!loc) return null;
+  const params = new URLSearchParams(loc.search ?? '');
+  const segments = (loc.pathname ?? '')
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  let sessionId: string | null = null;
+  const kindIndex = segments.findIndex((seg) => {
+    const lower = seg.toLowerCase();
+    return lower === 'session' || lower === 'sessions';
+  });
+  if (kindIndex !== -1 && kindIndex + 1 < segments.length) {
+    const decoded = decodeSegment(segments[kindIndex + 1]);
+    if (decoded) sessionId = decoded;
+  }
+  if (!sessionId) {
+    sessionId = nonEmptyParam(
+      params,
+      'session',
+      'session_id',
+      ...(kindIndex !== -1 ? ['id'] : []),
+    );
+  }
+  if (!sessionId) return null;
+
+  return {
+    sessionId,
+    agentId: nonEmptyParam(params, 'agent', 'agent_id'),
+    host: nonEmptyParam(params, 'host', 'host_id'),
+    profile: nonEmptyParam(params, 'profile'),
+  };
+}
+
 function matchesHostAndProfile(
   session: Pick<SessionSummary, 'hostId' | 'agentId'>,
   target: DeepLinkTarget,

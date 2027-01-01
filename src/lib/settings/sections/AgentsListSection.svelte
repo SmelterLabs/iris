@@ -487,7 +487,7 @@
                   {#each addProfileOptions as name (name)}
                     <button
                       type="button"
-                      class="{addForm.profile.trim() === name ? 'iris-control-active' : 'iris-control'} px-2 py-0.5 font-mono text-[11px]"
+                      class="{addForm.profile.trim() === name ? 'iris-control-active' : 'iris-control'} px-2 py-0.5 font-mono text-scaled-[11px]"
                       onclick={() => {
                         addForm.profile = name;
                         clearAddError('profile');
@@ -596,7 +596,7 @@
                 aria-hidden="true"
               ></span>
               <span class="min-w-0 flex-1">
-                <span class="block truncate text-[13px] font-medium leading-[1.3] iris-ink">
+                <span class="block truncate text-scaled-[13px] font-medium leading-[1.3] iris-ink">
                   {agent.name}
                 </span>
                 <span class="block truncate text-xs leading-[1.35] iris-muted">
@@ -617,14 +617,14 @@
                 {/if}
                 {#if summary.problem}
                   <span
-                    class="iris-tint-warn rounded-md px-2 py-0.5 text-[11px] font-medium"
+                    class="iris-tint-warn rounded-md px-2 py-0.5 text-scaled-[11px] font-medium"
                     data-agent-row-problem
                   >
                     {summary.problem}
                   </span>
                 {:else if summary.changeCount > 0}
                   <span
-                    class="iris-tint-accent rounded-md px-2 py-0.5 text-[11px] font-medium"
+                    class="iris-tint-accent rounded-md px-2 py-0.5 text-scaled-[11px] font-medium"
                     data-agent-row-changes
                   >
                     {summary.changeCount} {summary.changeCount === 1 ? 'change' : 'changes'}

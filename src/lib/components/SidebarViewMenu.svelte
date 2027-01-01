@@ -381,7 +381,7 @@
     </button>
 
     <div class="iris-hairline-t my-1" role="separator"></div>
-    <div class="px-2 pb-0.5 pt-1 text-[10px] font-medium iris-dim">Filters</div>
+    <div class="px-2 pb-0.5 pt-1 text-scaled-[10px] font-medium iris-dim">Filters</div>
 
     <button
       type="button"
@@ -427,7 +427,7 @@
         <span class="size-3.5 shrink-0"></span>
         <span>Needs attention</span>
         {#if needsAttentionCount > 0}
-          <span class="ml-auto font-mono text-[10.5px] tabular-nums iris-warn-ink">{needsAttentionCount}</span>
+          <span class="ml-auto font-mono text-scaled-[10.5px] tabular-nums iris-warn-ink">{needsAttentionCount}</span>
         {/if}
       </button>
     {/if}

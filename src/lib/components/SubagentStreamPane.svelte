@@ -33,12 +33,14 @@
     subagentDisplayState,
     subagentModelName,
     subagentStatusLabel,
+    subagentTaskTitle,
   } from '../subagentView';
-  import { formatDuration, formatToolArgs, formatToolResult } from '../transcript';
+  import { formatDuration } from '../transcript';
   import type { PersistedMessage } from '../types';
   import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
   import ModelLogo from './ModelLogo.svelte';
   import ReplyMarkdown from './ReplyMarkdown.svelte';
+  import ToolStepDetail from './ToolStepDetail.svelte';
 
   /**
    * Worker detail occupies the upper section of the Agents tab.
@@ -67,6 +69,12 @@
     onRefresh?: () => void;
     /** Open a picture of the returned output in the host's preview. */
     onPreview?: (subject: PreviewSubject) => void;
+    /** Opens a file referenced by an expanded tool step in the Artifacts viewer. */
+    onOpenFile?: ((path: string) => void) | null;
+    /** Opens the Changes tab on this chat's changes (revealing `path`). */
+    onSeeInChanges?: ((path: string) => void) | null;
+    /** True when `path` is listed in this chat's changes. */
+    isFileInChanges?: ((path: string) => boolean) | null;
     /** Injectable backend client for tests. */
     api?: SubagentApi;
   }
@@ -86,6 +94,9 @@
     sessionId,
     onRefresh,
     onPreview = () => {},
+    onOpenFile = null,
+    onSeeInChanges = null,
+    isFileInChanges = null,
     api = defaultApi,
   }: Props = $props();
 
@@ -374,6 +385,8 @@
 
   const look = $derived(worker ? subagentDisplayState(worker) : 'returned');
   const liveWorker = $derived(worker ? isSubagentActive(worker.status) : false);
+  const headerModel = $derived(worker ? subagentModelName(worker) : '');
+  const headerTask = $derived(worker ? subagentTaskTitle(worker) : null);
   const view = $derived(
     worker ? buildSubagentStream(worker, messages, { complete: olderCursor === null }) : null,
   );
@@ -678,31 +691,29 @@
                 </span>
               </button>
               {#if isOpen}
-                {@const args = formatToolArgs(step.args)}
-                {@const result = formatToolResult(step.result)}
+                {@const emptyHint =
+                  step.state === 'running'
+                    ? 'The output appears when this step finishes.'
+                    : transcriptMissing || !supported
+                      ? 'The gateway kept no output for this step.'
+                      : loading && !messages
+                        ? 'Reading the output…'
+                        : liveWorker && step.state === 'done'
+                          ? 'The output appears with the next read of the transcript.'
+                          : 'No output was recorded for this step.'}
                 <div id={bodyId} class="iris-stream-step-out text-scaled-[11px]" data-stream-step-detail>
-                  {#if args}
-                    <div class="iris-stream-step-label text-scaled-[9.5px]">Arguments</div>
-                    <pre>{args}</pre>
-                  {:else if step.summary}
-                    <pre>{step.summary}</pre>
-                  {/if}
-                  {#if result.body}
-                    <div class="iris-stream-step-label text-scaled-[9.5px]">
-                      Output{result.meta ? ` · ${result.meta}` : ''}
-                    </div>
-                    <pre>{result.body}</pre>
-                  {:else if step.state === 'running'}
-                    <div class="iris-stream-step-hint">The output appears when this step finishes.</div>
-                  {:else if transcriptMissing || !supported}
-                    <div class="iris-stream-step-hint">The gateway kept no output for this step.</div>
-                  {:else if loading && !messages}
-                    <div class="iris-stream-step-hint">Reading the output…</div>
-                  {:else if liveWorker && step.state === 'done'}
-                    <div class="iris-stream-step-hint">The output appears with the next read of the transcript.</div>
-                  {:else}
-                    <div class="iris-stream-step-hint">No output was recorded for this step.</div>
-                  {/if}
+                  <ToolStepDetail
+                    name={step.name}
+                    args={step.args}
+                    result={step.result}
+                    state={step.state}
+                    summary={step.summary}
+                    {emptyHint}
+                    compact
+                    {onOpenFile}
+                    {onSeeInChanges}
+                    {isFileInChanges}
+                  />
                 </div>
               {/if}
             </div>
@@ -715,7 +726,9 @@
     style="{worker
       ? modelTintStyle(modelTint(worker.model, { provider: worker.provider }))
       : ''}"
-    aria-label={worker ? `Sub-agent stream: ${subagentModelName(worker)}` : 'Sub-agent stream'}
+    aria-label={worker
+      ? `Sub-agent stream: ${headerModel}${headerTask ? `: ${headerTask}` : ''}`
+      : 'Sub-agent stream'}
     inert={!open}
     data-stream-pane
     data-open={open ? 'true' : 'false'}
@@ -732,10 +745,20 @@
           decorative
         />
         <div class="iris-stream-who">
-          <div class="iris-stream-name text-scaled-[13.5px]" data-stream-model>{subagentModelName(worker)}</div>
-          <div class="iris-stream-status text-scaled-[11px]" data-stream-status data-subagent-state={look}>
+          {#if headerTask}
+            <div class="iris-stream-name text-scaled-[13.5px]" data-stream-task-title title={headerTask}>
+              {headerTask}
+            </div>
+          {:else}
+            <div class="iris-stream-name text-scaled-[13.5px]" data-stream-model>{headerModel}</div>
+          {/if}
+          <div class="iris-stream-status text-scaled-[11px]">
             <span class="iris-stream-dot iris-stream-dot-{look}" data-step-motion aria-hidden="true"></span>
-            <span>{statusLine}</span>
+            {#if headerTask}
+              <span class="iris-stream-status-model" data-stream-model>{headerModel}</span>
+              <span class="iris-stream-status-sep" aria-hidden="true">·</span>
+            {/if}
+            <span class="iris-stream-status-text" data-stream-status data-subagent-state={look}>{statusLine}</span>
           </div>
         </div>
         <button
@@ -1071,9 +1094,22 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    min-width: 0;
     margin-top: 2px;
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
+  }
+  .iris-stream-status-model {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .iris-stream-status-sep,
+  .iris-stream-status-text {
+    flex: none;
+    white-space: nowrap;
   }
   .iris-stream-dot {
     flex: none;

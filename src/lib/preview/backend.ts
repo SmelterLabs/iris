@@ -906,7 +906,7 @@ function startApprovalReply(session: StoredSession, run: PreviewRun): PreviewRun
       command,
       description: 'Recursive delete of a folder',
       why: 'Your approval rules ask before a folder is deleted. Close to the saved rule `rm -rf dist`.',
-      choices: ['once', 'session', 'deny'],
+      choices: ['once', 'session', 'always', 'deny'],
       timeout_s: PREVIEW_APPROVAL_TIMEOUT_S,
     });
     const timeout = setTimeout(() => {

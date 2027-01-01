@@ -12,6 +12,7 @@
     subagentDisplayState,
     subagentModelName,
     subagentStatusLabel,
+    subagentTaskTitle,
     subagentTitle,
   } from '../subagentView';
   import ModelLogo from './ModelLogo.svelte';
@@ -19,11 +20,11 @@
   /**
    * The sub-agents a turn delegated to, as a wrapping row of pills in the transcript.
    *
-   * Each pill is one worker in its model's tint: the model's logo and name, then what it is
-   * doing and for how long while it works, or a completion dot and the time it took once it
-   * has returned. A click inspects that worker; a click on the inspected one stops
-   * inspecting it. Which worker is inspected is shared state (`subagentInspection`), so
-   * every row of pills on screen marks the same one.
+   * Each pill is one worker in its model's tint: the model's logo and name, its task when
+   * known, then what it is doing and for how long while it works, or a completion dot and
+   * the time it took once it has returned. A click inspects that worker; a click on the
+   * inspected one stops inspecting it. Which worker is inspected is shared state
+   * (`subagentInspection`), so every row of pills on screen marks the same one.
    */
   interface Props {
     roster: SessionSubagentRoster;
@@ -71,6 +72,7 @@
         {@const active = isSubagentActive(worker.status)}
         {@const inspected = subagentInspection.inspectedId === worker.subagentId}
         {@const name = subagentModelName(worker)}
+        {@const task = subagentTaskTitle(worker)}
         {@const title = subagentTitle(worker)}
         {@const line = formatSubagentActivityLine(worker)}
         {@const outcome = outcomeLabel(worker)}
@@ -97,6 +99,9 @@
             decorative
           />
           <span class="iris-subagent-pill-name text-scaled-[12px]" data-subagent-model>{name}</span>
+          {#if task}
+            <span class="iris-subagent-pill-task text-scaled-[11.5px]" data-subagent-task>· {task}</span>
+          {/if}
           {#if active}
             <span class="iris-subagent-pill-verb text-scaled-[11px]" data-subagent-verb>· {line}</span>
           {:else}
@@ -153,7 +158,8 @@
 
   /* A pill of translucent glass in its model's tint: the chat shows through it. It is as
      tall as its logo's halo and no wider than the column: in a narrow one the verb gives
-     way first, then the model's name, and the status and the timer are never pushed out. */
+     way first, then the task, then the model's name, and the status and the timer are never
+     pushed out. */
   .iris-subagent-pill {
     display: inline-flex;
     align-items: center;
@@ -197,6 +203,16 @@
     flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .iris-subagent-pill-task {
+    flex: 0 20 auto;
+    min-width: 0;
+    max-width: 240px;
+    overflow: hidden;
+    color: var(--text-muted);
+    font-weight: 400;
     text-overflow: ellipsis;
     white-space: nowrap;
   }

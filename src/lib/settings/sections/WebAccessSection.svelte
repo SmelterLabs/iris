@@ -195,11 +195,11 @@
   {#if info && summary}
     <div class="px-4 py-3.5" role="status" data-web-access-status={pending ? 'busy' : summary.tone}>
       {#if pending}
-        <div class="text-[13px] font-medium iris-ink">
+        <div class="text-scaled-[13px] font-medium iris-ink">
           {pending === 'on' ? 'Turning on…' : pending === 'off' ? 'Turning off…' : 'Changing the port…'}
         </div>
       {:else}
-        <div class="flex items-center gap-2 text-[13px] font-medium iris-ink">
+        <div class="flex items-center gap-2 text-scaled-[13px] font-medium iris-ink">
           <span
             class="inline-block h-2 w-2 shrink-0 rounded-full {summary.tone === 'on'
               ? 'bg-emerald-400'
@@ -230,7 +230,7 @@
     <code class="select-all rounded bg-white/5 px-2 py-1 font-mono text-xs iris-ink" data-web-access-address>
       {address}
     </code>
-    <button type="button" class="iris-control px-2.5 py-1 text-[11px]" onclick={() => copyAddress(address)}>
+    <button type="button" class="iris-control px-2.5 py-1 text-scaled-[11px]" onclick={() => copyAddress(address)}>
       {copied ? 'Copied' : 'Copy address'}
     </button>
   </div>
@@ -329,7 +329,7 @@
       <div class="mt-2.5">
         <div class="flex items-center gap-2 text-xs font-medium iris-ink">
           Private address
-          <span class="iris-tint-ok rounded px-1.5 py-0.5 text-[10px] font-medium">In use</span>
+          <span class="iris-tint-ok rounded px-1.5 py-0.5 text-scaled-[10px] font-medium">In use</span>
         </div>
         <p class="mt-1 text-xs leading-relaxed iris-muted">
           Your own devices open Iris at this address, at home or away, and a phone can install Iris from it as an
@@ -517,7 +517,7 @@
               </div>
             {:else}
               <div class="min-w-0 flex-1">
-                <div class="truncate text-[13px] font-medium iris-ink">{device.name}</div>
+                <div class="truncate text-scaled-[13px] font-medium iris-ink">{device.name}</div>
                 <div class="text-xs iris-dim">{describeDevice(device, nowSecs)}</div>
               </div>
               <div class="flex shrink-0 gap-1.5">

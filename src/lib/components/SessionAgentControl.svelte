@@ -104,7 +104,7 @@
   >
     {#each groups as group (group.host.id)}
       <section aria-label={group.host.name} class="mb-1 last:mb-0">
-        <div class="px-1.5 py-1 text-[10px] font-semibold uppercase tracking-wider iris-dim">
+        <div class="px-1.5 py-1 text-scaled-[10px] font-semibold uppercase tracking-wider iris-dim">
           {group.host.name}
         </div>
         <div class="space-y-0.5">
@@ -126,13 +126,13 @@
                     style={agentColorStyle(agent.color)}
                     aria-hidden="true"
                   ></span>
-                  <span class="min-w-0 truncate text-[11.5px] {selected ? 'iris-ink' : 'iris-text'}">
+                  <span class="min-w-0 truncate text-scaled-[11.5px] {selected ? 'iris-ink' : 'iris-text'}">
                     {agent.name}
                   </span>
-                  <span class="shrink-0 font-mono text-[10px] iris-dim">{agentProfileLabel(agent)}</span>
+                  <span class="shrink-0 font-mono text-scaled-[10px] iris-dim">{agentProfileLabel(agent)}</span>
                 </span>
                 {#if selected}
-                  <span class="shrink-0 text-[10px] iris-accent-ink">selected</span>
+                  <span class="shrink-0 text-scaled-[10px] iris-accent-ink">selected</span>
                 {/if}
               </button>
             </div>

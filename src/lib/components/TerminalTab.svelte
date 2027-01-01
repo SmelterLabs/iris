@@ -713,7 +713,7 @@
     <span class="iris-dim"><RightRailIcon name="terminal" class="h-6 w-6" /></span>
     <h2 class="text-sm font-medium iris-ink">Terminal</h2>
     <p class="max-w-[17rem] text-xs leading-relaxed iris-muted">The terminal could not be loaded.</p>
-    <button type="button" class="iris-pill px-2.5 py-0.5 text-[11px]" onclick={() => void start()}>
+    <button type="button" class="iris-pill px-2.5 py-0.5 text-scaled-[11px]" onclick={() => void start()}>
       Try again
     </button>
   </div>
@@ -781,7 +781,7 @@
     <div class="flex shrink-0 items-center gap-0.5">
       <button
         type="button"
-        class="iris-wash-hover flex h-6 items-center rounded-md px-1.5 text-[11px] iris-dim disabled:pointer-events-none disabled:opacity-40"
+        class="iris-wash-hover flex h-6 items-center rounded-md px-1.5 text-scaled-[11px] iris-dim disabled:pointer-events-none disabled:opacity-40"
         title="Clear the terminal's screen and scrollback"
         disabled={!activeTab}
         data-terminal-clear
@@ -791,7 +791,7 @@
       </button>
       <button
         type="button"
-        class="iris-wash-hover flex h-6 items-center rounded-md px-1.5 text-[11px] iris-dim disabled:pointer-events-none disabled:opacity-40"
+        class="iris-wash-hover flex h-6 items-center rounded-md px-1.5 text-scaled-[11px] iris-dim disabled:pointer-events-none disabled:opacity-40"
         title={sendHint}
         disabled={!canSend || !activeTab?.hasSelection}
         data-terminal-send
@@ -803,7 +803,7 @@
   </div>
 
   {#if session && !sessionIsLocal}
-    <p class="iris-hairline-b shrink-0 px-2.5 py-1.5 text-[11px] leading-relaxed iris-muted" data-terminal-note="remote">
+    <p class="iris-hairline-b shrink-0 px-2.5 py-1.5 text-scaled-[11px] leading-relaxed iris-muted" data-terminal-note="remote">
       This session's agent runs on another computer. Shells opened here run on this computer
       and start in your home folder.
     </p>
@@ -813,7 +813,7 @@
     <div class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center" data-terminal-state="empty">
       <span class="iris-dim"><RightRailIcon name="terminal" class="h-6 w-6" /></span>
       <p class="max-w-[16rem] text-xs leading-relaxed iris-muted">No shell is open.</p>
-      <button type="button" class="iris-pill px-2.5 py-0.5 text-[11px]" onclick={openShell}>
+      <button type="button" class="iris-pill px-2.5 py-0.5 text-scaled-[11px]" onclick={openShell}>
         New shell
       </button>
     </div>
@@ -842,7 +842,7 @@
           role="alert"
         >
           <p class="max-w-[18rem] text-xs leading-relaxed iris-muted">{tab.error}</p>
-          <button type="button" class="iris-pill px-2.5 py-0.5 text-[11px]" onclick={() => retryTab(tab.key)}>
+          <button type="button" class="iris-pill px-2.5 py-0.5 text-scaled-[11px]" onclick={() => retryTab(tab.key)}>
             Try again
           </button>
         </div>

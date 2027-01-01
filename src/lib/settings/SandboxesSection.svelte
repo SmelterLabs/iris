@@ -271,8 +271,8 @@
           <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
             <div class="min-w-0 flex-1 max-md:basis-full">
               <div class="flex flex-wrap items-center gap-2">
-                <span class="truncate text-[13px] font-medium iris-ink" data-sandbox-name>{sandbox.name}</span>
-                <span class="iris-pill px-1.5 py-0.5 text-[10px] iris-dim" data-sandbox-mode={sandbox.displayMode}>
+                <span class="truncate text-scaled-[13px] font-medium iris-ink" data-sandbox-name>{sandbox.name}</span>
+                <span class="iris-pill px-1.5 py-0.5 text-scaled-[10px] iris-dim" data-sandbox-mode={sandbox.displayMode}>
                   {displayModeLabel(sandbox.displayMode)}
                 </span>
               </div>

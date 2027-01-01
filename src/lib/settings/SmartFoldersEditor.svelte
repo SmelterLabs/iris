@@ -81,7 +81,7 @@
   {#each folders as folder (folder.id)}
     <div class="flex flex-wrap items-center gap-2 px-4 py-3 text-xs">
       <div class="min-w-[8rem] flex-1 [overflow-wrap:anywhere]">
-        <div class="text-[13px] font-medium iris-ink">{folder.name}</div>
+        <div class="text-scaled-[13px] font-medium iris-ink">{folder.name}</div>
         <div class="mt-0.5 iris-muted">Starts with <code>{folder.titlePrefix}</code>
           · {folder.alsoShowInRegular ? 'Also in regular sessions' : 'Folder only'}</div>
       </div>

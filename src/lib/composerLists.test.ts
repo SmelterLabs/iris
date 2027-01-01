@@ -31,6 +31,43 @@ describe('continueList', () => {
     expect(press('99) x|')).toBe('99) x\n100) |');
   });
 
+  it('continues a lettered list, keeping case, delimiter and indentation', () => {
+    expect(press('a. first|')).toBe('a. first\nb. |');
+    expect(press('A) first|')).toBe('A) first\nB) |');
+    expect(press('  a) nested|')).toBe('  a) nested\n  b) |');
+    expect(press('\tC. tabbed|')).toBe('\tC. tabbed\n\tD. |');
+    expect(press('1. outer\n   a. inner|')).toBe('1. outer\n   a. inner\n   b. |');
+  });
+
+  it('rolls over from z to aa, Z to AA, and carries on two-letter sequences', () => {
+    expect(press('z. last|')).toBe('z. last\naa. |');
+    expect(press('Z) last|')).toBe('Z) last\nAA) |');
+    expect(press('z. last\naa. next|')).toBe('z. last\naa. next\nab. |');
+    expect(press('Z) last\nAA) next\nAB) third|')).toBe('Z) last\nAA) next\nAB) third\nAC) |');
+    expect(press('ay. prev\naz. curr|')).toBe('ay. prev\naz. curr\nba. |');
+    expect(press('AY) prev\nAZ) curr|')).toBe('AY) prev\nAZ) curr\nBA) |');
+    expect(press('z. last\n   - nested\naa. next|')).toBe('z. last\n   - nested\naa. next\nab. |');
+    expect(press('  z. last\n  aa. next|')).toBe('  z. last\n  aa. next\n  ab. |');
+  });
+
+  it('only treats two-letter markers as lists when they carry on a list directly above', () => {
+    expect(press('ok. sure|')).toBeNull();
+    expect(press('OK. sure|')).toBeNull();
+    expect(press('No) thanks|')).toBeNull();
+    expect(press('no) thanks|')).toBeNull();
+    expect(press('aa. standalone|')).toBeNull();
+    expect(press('AA) standalone|')).toBeNull();
+    expect(press('ok. |')).toBeNull();
+    expect(press('a. one\nok. two|')).toBeNull();
+    expect(press('z. one\nab. two|')).toBeNull();
+    expect(press('z. one\n\naa. two|')).toBeNull();
+    expect(press('z. one\nAA. two|')).toBeNull();
+    expect(press('z. one\naa) two|')).toBeNull();
+    expect(press('z. one\n  aa. two|')).toBeNull();
+    expect(press('```\nz. inside\n```\naa. outside|')).toBeNull();
+    expect(press('  ```\nz. inside\n  ```\naa. outside|')).toBeNull();
+  });
+
   it.each(['-', '*', '+'])('continues a "%s" bullet list with the same bullet', (bullet) => {
     expect(press(`${bullet} one|`)).toBe(`${bullet} one\n${bullet} |`);
   });
@@ -52,21 +89,38 @@ describe('continueList', () => {
     expect(press('- a\n- |')).toBe('- a\n|');
     expect(press('- [ ] a\n- [ ] |')).toBe('- [ ] a\n|');
     expect(press('1. a\n  2) |\nafter')).toBe('1. a\n|\nafter');
+    expect(press('a. first\nb. |')).toBe('a. first\n|');
+    expect(press('A) first\nB) |')).toBe('A) first\n|');
+    expect(press('a. first\n  b) |\nafter')).toBe('a. first\n|\nafter');
+    expect(press('z. last\naa. |')).toBe('z. last\n|');
   });
 
   it('splits the item at a caret in the middle of the line', () => {
     expect(press('1. hello| world')).toBe('1. hello\n2. |world');
     expect(press('- alpha|beta\n- gamma')).toBe('- alpha\n- |beta\n- gamma');
+    expect(press('a. hello| world')).toBe('a. hello\nb. |world');
+    expect(press('A) alpha|beta\nB) gamma')).toBe('A) alpha\nB) |beta\nC) gamma');
   });
 
   it('renumbers the items that follow in the same list', () => {
     expect(press('1. a|\n2. b\n3. c')).toBe('1. a\n2. |\n3. b\n4. c');
     expect(press('8. a|\n9. b\n10. c')).toBe('8. a\n9. |\n10. b\n11. c');
+    expect(press('a. first|\nb. second\nc. third')).toBe('a. first\nb. |\nc. second\nd. third');
+    expect(press('A) first|\nB) second\nC) third')).toBe('A) first\nB) |\nC) second\nD) third');
+    expect(press('y. one|\nz. two\naa. three\nab. four')).toBe(
+      'y. one\nz. |\naa. two\nab. three\nac. four',
+    );
+    expect(press('z. one\naa. two|\nab. three\nac. four')).toBe(
+      'z. one\naa. two\nab. |\nac. three\nad. four',
+    );
   });
 
   it('passes over nested lines while renumbering', () => {
     expect(press('1. a|\n2. b\n   - sub\n   1. inner\n3. c')).toBe(
       '1. a\n2. |\n3. b\n   - sub\n   1. inner\n4. c',
+    );
+    expect(press('a. one|\nb. two\n   - sub\n   a. inner\n   1. num\nc. three')).toBe(
+      'a. one\nb. |\nc. two\n   - sub\n   a. inner\n   1. num\nd. three',
     );
   });
 
@@ -76,17 +130,28 @@ describe('continueList', () => {
     expect(press('1. a|\n2. b\ntext\n3. c')).toBe('1. a\n2. |\n3. b\ntext\n3. c');
     expect(press('1. a|\n2) b')).toBe('1. a\n2. |\n2) b');
     expect(press('  1. a|\n  2. b\n3. c')).toBe('  1. a\n  2. |\n  3. b\n3. c');
+    expect(press('a. one|\nb. two\n\nc. three')).toBe('a. one\nb. |\nc. two\n\nc. three');
+    expect(press('a. one|\nb. two\ntext\nc. three')).toBe('a. one\nb. |\nc. two\ntext\nc. three');
+    expect(press('a. one|\nb) two')).toBe('a. one\nb. |\nb) two');
+    expect(press('a. one|\nB. two')).toBe('a. one\nb. |\nB. two');
+    expect(press('  a. one|\n  b. two\nc. three')).toBe('  a. one\n  b. |\n  c. two\nc. three');
+    expect(press('a. one|\n2. two')).toBe('a. one\nb. |\n2. two');
   });
 
-  it('leaves numbers alone that did not follow on from the current item', () => {
+  it('leaves numbers and letters alone that did not follow on from the current item', () => {
     expect(press('1. a|\n5. b\n6. c')).toBe('1. a\n2. |\n5. b\n6. c');
     expect(press('1. a|\n1. b')).toBe('1. a\n2. |\n1. b');
+    expect(press('a. one|\nd. two\ne. three')).toBe('a. one\nb. |\nd. two\ne. three');
+    expect(press('a. one|\na. two')).toBe('a. one\nb. |\na. two');
   });
 
   it('does nothing inside a fenced code block', () => {
     expect(press('```\n1. first|')).toBeNull();
+    expect(press('```\na. first|')).toBeNull();
     expect(press('text\n```md\n- item|\n```')).toBeNull();
+    expect(press('text\n```md\nA) item|\n```')).toBeNull();
     expect(press('~~~\n- item|')).toBeNull();
+    expect(press('~~~\nz. one\naa. two|')).toBeNull();
     // A shorter run or another fence character does not close the block.
     expect(press('````\n```\n- item|')).toBeNull();
     expect(press('```\n~~~\n- item|')).toBeNull();
@@ -94,6 +159,7 @@ describe('continueList', () => {
 
   it('works again after the code block is closed', () => {
     expect(press('```\ncode\n```\n1. first|')).toBe('```\ncode\n```\n1. first\n2. |');
+    expect(press('```\ncode\n```\na. first|')).toBe('```\ncode\n```\na. first\nb. |');
   });
 
   it('leaves lines that are not list items alone', () => {
@@ -101,25 +167,33 @@ describe('continueList', () => {
     expect(press('|')).toBeNull();
     expect(press('1.5 is a number|')).toBeNull();
     expect(press('1.first|')).toBeNull();
+    expect(press('a.first|')).toBeNull();
+    expect(press('A)first|')).toBeNull();
+    expect(press('the. word|')).toBeNull();
     expect(press('-dash|')).toBeNull();
     expect(press('**bold** text|')).toBeNull();
-    expect(press('a. lettered|')).toBeNull();
     expect(press('1. a\nnot a list|')).toBeNull();
   });
 
   it('matches exactly number, "." or ")", space at the start of the line', () => {
     expect(press('2024. was a good year|')).toBe('2024. was a good year\n2025. |');
     expect(press('see 1. below|')).toBeNull();
+    expect(press('see a. below|')).toBeNull();
   });
 
   it('does nothing while the caret is inside the marker', () => {
     expect(press('|1. first')).toBeNull();
     expect(press('1.| first')).toBeNull();
+    expect(press('|a. first')).toBeNull();
+    expect(press('a.| first')).toBeNull();
+    expect(press('z. last\na|a. next')).toBeNull();
+    expect(press('z. last\naa.| next')).toBeNull();
     expect(press('- |[ ] todo')).toBeNull();
   });
 
   it('replaces a selection', () => {
     expect(press('1. hello| big| world')).toBe('1. hello\n2. |world');
+    expect(press('a. hello| big| world')).toBe('a. hello\nb. |world');
     expect(press('- one|\n- two|\n- three')).toBe('- one\n- |\n- three');
     expect(press('1. one| x\n2. two\ntext |tail')).toBe('1. one\n2. |tail');
   });
@@ -149,6 +223,35 @@ describe('continueListInTextarea', () => {
     expect(box.selectionStart).toBe(box.value.indexOf('\n4.'));
     expect(box.selectionEnd).toBe(box.selectionStart);
     expect(box.scrollTop).toBe(20);
+  });
+
+  it('applies lettered continuation and renumbering as a single native edit for one-step undo', () => {
+    const box = document.createElement('textarea');
+    box.value = 'a. first\nb. second\nc. third';
+    const end = box.value.indexOf('\nb.');
+    box.setSelectionRange(end, end);
+
+    const calls: Array<{ command: string; value?: string; start: number; end: number }> = [];
+    const originalExecCommand = document.execCommand;
+    document.execCommand = ((command: string, _showUI?: boolean, value?: string) => {
+      calls.push({ command, value, start: box.selectionStart, end: box.selectionEnd });
+      if (command === 'insertText' && value !== undefined) {
+        box.setRangeText(value, box.selectionStart, box.selectionEnd, 'end');
+        return true;
+      }
+      return false;
+    }) as Document['execCommand'];
+
+    try {
+      expect(continueListInTextarea(box)).toBe(true);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].command).toBe('insertText');
+      expect(box.value).toBe('a. first\nb. \nc. second\nd. third');
+      expect(box.selectionStart).toBe(box.value.indexOf('\nc.'));
+      expect(box.selectionEnd).toBe(box.selectionStart);
+    } finally {
+      document.execCommand = originalExecCommand;
+    }
   });
 });
 

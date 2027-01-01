@@ -48,12 +48,12 @@
 
 <div class="iris-comment" role="group" aria-label="Your comment" data-comment={comment.id}>
   {#if missing}
-    <div class="mb-1.5 text-[11.5px] iris-muted" data-comment-missing>
+    <div class="mb-1.5 text-scaled-[11.5px] iris-muted" data-comment-missing>
       {comment.anchor.kind === 'line' ? 'This line is no longer here:' : 'These words are no longer here:'}
       <span class="line-clamp-3 break-words iris-text">“{comment.anchor.quote.trim()}”</span>
     </div>
   {/if}
-  <div class="flex items-center gap-3 text-[11.5px]">
+  <div class="flex items-center gap-3 text-scaled-[11.5px]">
     <span class="flex-1 font-semibold iris-accent-ink">Your comment</span>
     {#if comment.draft === null}
       <button bind:this={editButton} type="button" class="iris-comment-link" onclick={edit}>Edit</button>

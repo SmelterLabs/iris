@@ -350,7 +350,7 @@
       : `top: ${place.top}px`}; width: {place.width}px;"
   >
     <div class="overflow-y-auto px-3 py-2.5" style="max-height: {place.maxHeight}px;">
-      <p class="text-[11px] iris-dim">Scheduled jobs from this chat</p>
+      <p class="text-scaled-[11px] iris-dim">Scheduled jobs from this chat</p>
       <ul class="mt-1.5 space-y-2">
         {#each listed as job (job.id)}
           {@const status = chatJobStatus(job)}
@@ -359,15 +359,15 @@
           {@const last = formatJobTime(job.lastRunAt, nowMs)}
           <li class="chat-jobs-row rounded-lg px-2 py-1.5" data-chat-job={job.id} data-status={status}>
             <div class="flex items-center gap-1.5">
-              <span class="shrink-0 rounded-full px-1.5 py-px text-[10px] font-medium {STATUS_TINT[status]}">
+              <span class="shrink-0 rounded-full px-1.5 py-px text-scaled-[10px] font-medium {STATUS_TINT[status]}">
                 {JOB_STATUS_LABEL[status]}
               </span>
               <span class="min-w-0 truncate font-semibold iris-ink" title={job.name ?? job.id}>{job.name || job.id}</span>
             </div>
             {#if job.scheduleDisplay}
-              <p class="mt-0.5 truncate font-mono text-[10.5px] iris-muted" title={job.scheduleDisplay}>{job.scheduleDisplay}</p>
+              <p class="mt-0.5 truncate font-mono text-scaled-[10.5px] iris-muted" title={job.scheduleDisplay}>{job.scheduleDisplay}</p>
             {/if}
-            <dl class="chat-jobs-times mt-1 text-[11px]">
+            <dl class="chat-jobs-times mt-1 text-scaled-[11px]">
               {#if status !== 'ended'}
                 <dt class="iris-dim">Next</dt>
                 <dd class="iris-text">{status === 'paused' ? '—' : (next ?? '—')}</dd>
@@ -381,12 +381,12 @@
               </dd>
             </dl>
             {#if status === 'paused' && job.pausedReason}
-              <p class="mt-0.5 text-[11px]" style="color: var(--warn-ink);">Paused: {job.pausedReason}</p>
+              <p class="mt-0.5 text-scaled-[11px]" style="color: var(--warn-ink);">Paused: {job.pausedReason}</p>
             {/if}
             {#if onOpenInCrons}
               <button
                 type="button"
-                class="iris-wash-hover iris-focus-ring mt-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium iris-accent-ink"
+                class="iris-wash-hover iris-focus-ring mt-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-scaled-[11px] font-medium iris-accent-ink"
                 data-open-in-crons
                 onclick={() => openInCrons(job)}
               >

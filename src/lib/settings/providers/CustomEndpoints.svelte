@@ -323,7 +323,7 @@
       {@const models = provider.models.length > 0 ? provider.models : provider.featuredModels}
       <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3" data-endpoint-row={provider.slug}>
         <div class="min-w-0">
-          <div class="text-[13px] font-medium iris-ink">{provider.name}</div>
+          <div class="text-scaled-[13px] font-medium iris-ink">{provider.name}</div>
           {#if provider.apiUrl}
             <div class="mt-0.5 break-all font-mono text-xs iris-muted">{provider.apiUrl}</div>
           {/if}
@@ -337,11 +337,11 @@
           {/if}
         </div>
         {#if provider.authenticated === false}
-          <span class="iris-pill iris-dim rounded-full px-2 py-0.5 text-[11px] font-medium">
+          <span class="iris-pill iris-dim rounded-full px-2 py-0.5 text-scaled-[11px] font-medium">
             Offline
           </span>
         {:else if provider.authenticated === true && models.length > 0}
-          <span class="iris-tint-ok rounded-full px-2 py-0.5 text-[11px] font-medium">
+          <span class="iris-tint-ok rounded-full px-2 py-0.5 text-scaled-[11px] font-medium">
             Loaded
           </span>
         {/if}
@@ -366,10 +366,10 @@
         <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2">
-              <span class="text-[13px] font-medium iris-ink">{endpoint.name}</span>
+              <span class="text-scaled-[13px] font-medium iris-ink">{endpoint.name}</span>
               {#if status}
                 <span
-                  class="rounded-full px-2 py-0.5 text-[11px] font-medium {status.tone === 'ok'
+                  class="rounded-full px-2 py-0.5 text-scaled-[11px] font-medium {status.tone === 'ok'
                     ? 'iris-tint-ok'
                     : 'iris-pill iris-dim'}"
                 >
@@ -519,7 +519,7 @@
           void saveRuntime();
         }}
       >
-        <h4 class="text-[13px] font-medium iris-ink">Local commands · {runtimeEndpoint.name}</h4>
+        <h4 class="text-scaled-[13px] font-medium iris-ink">Local commands · {runtimeEndpoint.name}</h4>
         <p class="text-xs iris-muted">
           Optional start and stop commands on this computer so Iris can load, unload, or swap this server after you confirm.
         </p>

@@ -28,7 +28,12 @@
   import { diffArtifactId, diffTitle, scratchpadProject } from './lib/changes';
   import { changesApi } from './lib/changesIpc';
   import { extractSessionFilesFromMessages } from './lib/sessionChanges';
-  import { resolveDeepLinkTarget } from './lib/deepLink';
+  import { parseBrowserSessionLink, resolveDeepLinkTarget } from './lib/deepLink';
+  import {
+    PAIRED_OPEN_WAIT_MS,
+    consumePairedFirstOpen,
+    pickLatestPairedSession,
+  } from './lib/pairedOpen';
   import { artifactSessionKey, openInArtifacts, registerArtifactRail, setArtifactSession } from './lib/artifacts';
   import { publicAssetUrl } from './lib/publicAsset';
   import PreviewModeMenu, { type PreviewDemoAction } from './lib/components/PreviewModeMenu.svelte';
@@ -291,7 +296,7 @@
     pruneExistingSessionDrafts,
     setSessionDraft,
   } from './lib/drafts';
-  import { isPreviewRuntime, onEventsMissed } from './lib/transport';
+  import { isPreviewRuntime, isTauriRuntime, onEventsMissed } from './lib/transport';
   import { applyRemoteRunning, overlayRemoteRunning, remoteRunningPollDelay } from './lib/remoteRunning';
   import {
     AUTO_MODEL_BACKOFF_MS,
@@ -418,9 +423,11 @@
   import { appendBlockToDraft, isLocalBaseUrl } from './lib/terminal';
   import {
     TEXT_ZOOM_DEFAULT,
+    applyAppTextSize,
     captureReadingPosition,
     installTextZoomInput,
-    parseTextZoomLevels,
+    parseTextZoom,
+    rememberedAppTextSize,
     resolveTextZoom,
     type TextZoomAction,
     type TextZoomInput,
@@ -558,9 +565,13 @@
   let rightRailSecondaryTab = $state<RightRailTabId>(defaultSecondaryRightRailTab(RIGHT_RAIL_DEFAULT_TAB));
   let rightRailMaximized = $state(false);
   let environmentHiddenSections = $state<string[]>([]);
-  // Text size of the two regions that are sized independently, in percent.
+  // Text size of the three regions that are sized independently, in percent.
+  // App text size starts from what this webview showed last so startup does not jump.
   let chatTextSize = $state(TEXT_ZOOM_DEFAULT);
   let sidebarTextSize = $state(TEXT_ZOOM_DEFAULT);
+  let appTextSize = $state(rememberedAppTextSize());
+  const topBarZoomed = $derived(appTextSize > 100);
+  $effect(() => applyAppTextSize(appTextSize));
   let zoomIndicator = $state<{ region: ZoomRegion; percent: number; serial: number } | null>(null);
   let zoomIndicatorTimer: ReturnType<typeof setTimeout> | null = null;
   let zoomSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -578,7 +589,15 @@
   let restartResumeNotice = $state<RestartResumeNotice | null>(null);
   let dismissedRestartNoticeId: string | null = null;
   let appliedRestartReopenId: string | null = null;
-  let startupHasDeepLink = false;
+  let startupHasDeepLink = $state(false);
+  let startupLinkChecked = $state(false);
+  /**
+   * True during the first opening of a newly paired browser while Iris waits for the session
+   * list so it can open the latest ordinary chat instead of an empty new chat.
+   */
+  let pairedOpenConsumed = false;
+  let pairedOpenPending = $state(false);
+  let pairedOpenTimer: ReturnType<typeof setTimeout> | null = null;
   let lastActiveSessionHintKey: string | null = null;
   let updateCheck = $state<UpdateCheckResult | null>(null);
   let updateChecking = $state(false);
@@ -697,7 +716,9 @@
     if ('environmentHiddenSections' in ui) {
       environmentHiddenSections = parseHiddenEnvironmentSections(ui.environmentHiddenSections);
     }
-    if ('chatTextSize' in ui) ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(ui));
+    if ('chatTextSize' in ui) chatTextSize = parseTextZoom(ui.chatTextSize);
+    if ('sidebarTextSize' in ui) sidebarTextSize = parseTextZoom(ui.sidebarTextSize);
+    if ('appTextSize' in ui) appTextSize = parseTextZoom(ui.appTextSize);
     if ('statusBarVisible' in ui) statusBarVisible = ui.statusBarVisible !== false;
     if ('statusBarHiddenItems' in ui) statusBarHiddenItems = parseHiddenStatusItems(ui.statusBarHiddenItems);
     if ('usageSource' in ui) usageSource = typeof ui.usageSource === 'string' ? ui.usageSource : '';
@@ -738,6 +759,7 @@
       collapsedGroups,
       chatTextSize,
       sidebarTextSize,
+      appTextSize,
       statusBarVisible,
       statusBarHiddenItems,
       usageSource,
@@ -797,7 +819,8 @@
    * Returns whether the size changed.
    */
   function setTextZoom(region: ZoomRegion, action: TextZoomAction, announce: boolean): boolean {
-    const current = region === 'chat' ? chatTextSize : sidebarTextSize;
+    const current =
+      region === 'chat' ? chatTextSize : region === 'sidebar' ? sidebarTextSize : appTextSize;
     const next = resolveTextZoom(current, action);
     if (announce) {
       // Shown even when the size is already at a limit, so the limit is visible.
@@ -811,7 +834,8 @@
     if (next === current) return false;
     const restoreReadingPosition = captureReadingPosition(document, region);
     if (region === 'chat') chatTextSize = next;
-    else sidebarTextSize = next;
+    else if (region === 'sidebar') sidebarTextSize = next;
+    else appTextSize = next;
     void tick().then(restoreReadingPosition);
     return true;
   }
@@ -4146,6 +4170,38 @@
   let sandboxesChanged = false;
   let bootstrapPromise: Promise<void> | null = null;
 
+  function cancelPairedOpen() {
+    pairedOpenPending = false;
+    if (pairedOpenTimer) {
+      clearTimeout(pairedOpenTimer);
+      pairedOpenTimer = null;
+    }
+  }
+
+  function armPairedOpenTimer() {
+    if (!pairedOpenPending || pairedOpenTimer) return;
+    pairedOpenTimer = setTimeout(() => {
+      pairedOpenTimer = null;
+      if (!pairedOpenPending || appUnmounted) return;
+      const blockedByUser =
+        startupHasDeepLink ||
+        settingsOpen ||
+        activeView !== 'sessions' ||
+        waitingListOpen ||
+        chosenSessionKey() !== null ||
+        (openingKey !== null && (draftsBySession[openingKey]?.length ?? 0) > 0);
+      if (!blockedByUser) {
+        const latest = pickLatestPairedSession(sessions);
+        if (latest) {
+          cancelPairedOpen();
+          revealAndSelectSession(latest);
+          return;
+        }
+      }
+      cancelPairedOpen();
+    }, PAIRED_OPEN_WAIT_MS);
+  }
+
   /** Overlap every independent startup read, then apply their results in deterministic order. */
   function bootstrapStartup(): Promise<void> {
     if (appUnmounted) return Promise.resolve();
@@ -4153,6 +4209,22 @@
     bootstrapPromise = (async () => {
       error = null;
       try {
+        const browserLink =
+          !isTauriRuntime() && typeof window !== 'undefined'
+            ? parseBrowserSessionLink(window.location)
+            : null;
+        if (browserLink) startupHasDeepLink = true;
+        if (!pairedOpenConsumed) {
+          pairedOpenConsumed = true;
+          const justPaired = consumePairedFirstOpen({
+            isDesktop: isTauriRuntime(),
+            local: typeof localStorage !== 'undefined' ? localStorage : null,
+            session: typeof sessionStorage !== 'undefined' ? sessionStorage : null,
+          });
+          if (justPaired && !browserLink && !startupHasDeepLink) {
+            pairedOpenPending = true;
+          }
+        }
         const bootstrapReq = getAppBootstrap();
         const seenReq = getSessionSeen().catch(() => null);
         const localStateReq = loadLocalSessionState().catch(() => null);
@@ -4190,6 +4262,7 @@
         agentSettings = parseAgentSettings(data.config.agentSettings);
         await restoreLocalSessionState(data.config, localStateReq);
         if (appUnmounted) return;
+        armPairedOpenTimer();
         window.addEventListener('beforeunload', flushLocalSessionState);
         window.addEventListener('pagehide', flushLocalSessionState);
         document.addEventListener('visibilitychange', handleVisibilityFlush);
@@ -4208,10 +4281,12 @@
         await refreshAll(false, { skipSessionLinks: true });
         if (appUnmounted) return;
         void pollRemoteRunning();
-        const initialLink = await takePendingDeepLink();
+        const initialLink = (await takePendingDeepLink()) ?? browserLink;
         if (appUnmounted) return;
-        startupHasDeepLink = Boolean(initialLink);
+        startupHasDeepLink = startupHasDeepLink || Boolean(initialLink);
+        startupLinkChecked = true;
         if (initialLink) {
+          cancelPairedOpen();
           void openDeepLinkTarget(initialLink);
         }
         void reconcileRestartResume({ hasDeepLink: startupHasDeepLink });
@@ -4270,6 +4345,7 @@
         }),
         listenDeepLink((target) => {
           startupHasDeepLink = true;
+          cancelPairedOpen();
           void openDeepLinkTarget(target);
         }),
         listenConfigChanged(handleConfigChanged),
@@ -4302,6 +4378,7 @@
 
   onDestroy(() => {
     appUnmounted = true;
+    cancelPairedOpen();
     window.removeEventListener('iris-endpoints-changed', refreshEndpointModels);
     window.removeEventListener('iris-voice-settings-changed', applyVoiceSettings);
     window.removeEventListener('beforeunload', flushLocalSessionState);
@@ -4418,6 +4495,9 @@
     }
     if (patch.sidebarTextSize !== undefined) {
       setTextZoom('sidebar', { kind: 'set', percent: patch.sidebarTextSize }, false);
+    }
+    if (patch.appTextSize !== undefined) {
+      setTextZoom('app', { kind: 'set', percent: patch.appTextSize }, false);
     }
     if (patch.activityDetail !== undefined) activityDetail = patch.activityDetail;
     if (patch.showMessageTimestamps !== undefined) showMessageTimestamps = patch.showMessageTimestamps;
@@ -5417,6 +5497,7 @@
    */
   function startNewSession(trigger: NewSessionTrigger | null) {
     if (!bootstrap) return;
+    cancelPairedOpen();
     const { hosts, agents, projects } = bootstrap.config;
     // Only a session on screen lends its project: one left open behind Crons or Settings does not.
     const shown = sessionInView ? selectedSession : null;
@@ -5498,7 +5579,39 @@
   }
 
   $effect(() => {
+    if (!pairedOpenPending || !bootstrap || !localStateLoaded) return;
+    const blockedByUser =
+      startupHasDeepLink ||
+      settingsOpen ||
+      activeView !== 'sessions' ||
+      waitingListOpen ||
+      chosenSessionKey() !== null ||
+      (openingKey !== null && (draftsBySession[openingKey]?.length ?? 0) > 0);
+    if (blockedByUser || bootstrap.config.agents.length === 0) {
+      untrack(cancelPairedOpen);
+      return;
+    }
+    if (!firstLoadDone || !startupLinkChecked) return;
+    const latest = pickLatestPairedSession(sessions);
+    if (latest) {
+      untrack(() => {
+        cancelPairedOpen();
+        revealAndSelectSession(latest);
+      });
+      return;
+    }
+    const connecting =
+      loadingSessions ||
+      fetchErrors.length > 0 ||
+      hostHealth.some((h) => !h.online);
+    if (!connecting) {
+      untrack(cancelPairedOpen);
+    }
+  });
+
+  $effect(() => {
     if (!localStateLoaded || !bootstrap?.config.agents.length) return;
+    if (pairedOpenPending) return;
     if (activeView === 'sessions' && !settingsOpen && !selectedSessionKey) untrack(showOpeningScreen);
   });
 
@@ -6426,11 +6539,20 @@
 {/snippet}
 
 <div class="flex h-full w-full flex-col overflow-clip bg-transparent pb-[env(safe-area-inset-bottom)] iris-text">
-  <!-- Top Header Bar -->
-  <header class="iris-topbar flex h-11 shrink-0 items-center justify-between gap-2 px-2.5 compact:gap-1 compact:h-12 compact:pl-[max(0.625rem,env(safe-area-inset-left))] compact:pr-[max(0.625rem,env(safe-area-inset-right))] sm:px-3">
-    <!-- In a compact window this side gives way (and clips) before the actions on the right
-         do, so New session and Settings are always in reach. -->
-    <div class="flex min-w-0 shrink-0 items-center gap-2 compact:shrink compact:gap-[5px] sm:gap-3">
+  <!-- Top Header Bar: stays single-row at 100% text size; wraps only above 100% when larger text needs room. -->
+  <header
+    class="iris-topbar flex shrink-0 items-center justify-between px-2.5 compact:pl-[max(0.625rem,env(safe-area-inset-left))] compact:pr-[max(0.625rem,env(safe-area-inset-right))] sm:px-3 {topBarZoomed
+      ? 'min-h-11 flex-wrap gap-x-2 gap-y-1 py-1 compact:min-h-12 compact:gap-x-1'
+      : 'h-11 gap-2 compact:h-12 compact:gap-1'}"
+    data-topbar-wrap={topBarZoomed ? 'true' : undefined}
+  >
+    <!-- In a compact window at 100% this side gives way (and clips) before the actions on the right
+         do, so New session and Settings are always in reach. Above 100% it wraps so labels stay readable. -->
+    <div
+      class="flex min-w-0 items-center {topBarZoomed
+        ? 'shrink flex-wrap gap-x-2 gap-y-1 compact:gap-x-[5px] sm:gap-x-3'
+        : 'shrink-0 gap-2 compact:shrink compact:gap-[5px] sm:gap-3'}"
+    >
       <div class="flex shrink-0 items-center gap-2">
         <button
           type="button"
@@ -6467,9 +6589,15 @@
         {/if}
       </div>
 
-      <nav class="flex shrink-0 items-center gap-1 compact:min-w-0 compact:shrink text-xs sm:ml-2">
+      <nav
+        class="flex shrink-0 items-center gap-1 text-xs sm:ml-2 {topBarZoomed
+          ? ''
+          : 'compact:min-w-0 compact:shrink'}"
+      >
         <button
-          class="iris-tab rounded-md px-2.5 py-1 compact:min-h-11 compact:min-w-11 compact:truncate compact:px-2 compact:text-[13px] {activeView === 'sessions' ? 'iris-tab-active' : ''}"
+          class="iris-tab rounded-md px-2.5 py-1 compact:min-h-11 compact:min-w-11 compact:px-2 compact:text-scaled-[13px] {topBarZoomed
+            ? 'whitespace-nowrap'
+            : 'compact:truncate'} {activeView === 'sessions' ? 'iris-tab-active' : ''}"
           onclick={() => {
             setSettingsOpen(false);
             activeView = 'sessions';
@@ -6478,7 +6606,9 @@
           Sessions
         </button>
         <button
-          class="iris-tab rounded-md px-2.5 py-1 compact:min-h-11 compact:min-w-11 compact:truncate compact:px-2 compact:text-[13px] {activeView === 'crons' ? 'iris-tab-active' : ''}"
+          class="iris-tab rounded-md px-2.5 py-1 compact:min-h-11 compact:min-w-11 compact:px-2 compact:text-scaled-[13px] {topBarZoomed
+            ? 'whitespace-nowrap'
+            : 'compact:truncate'} {activeView === 'crons' ? 'iris-tab-active' : ''}"
           onclick={() => {
             setSettingsOpen(false);
             activeView = 'crons';
@@ -6492,7 +6622,7 @@
         <button
           type="button"
           bind:this={waitingCountEl}
-          class="iris-tint-warn inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition hover:opacity-90 iris-tap compact:h-9 compact:min-w-9 compact:justify-center compact:px-2.5 compact:text-xs"
+          class="iris-tint-warn inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-scaled-[11px] font-medium transition hover:opacity-90 iris-tap compact:h-9 compact:min-w-9 compact:justify-center compact:px-2.5 compact:text-xs"
           aria-label={waitingForUserLabel}
           aria-haspopup={waitingForUserCount > 1 ? 'dialog' : undefined}
           aria-expanded={waitingForUserCount > 1 ? waitingListOpen : undefined}
@@ -6507,13 +6637,23 @@
     <!-- Live Host Health Strip, on the left after the view tabs. The host pills scroll inside
          their own slot when the window is narrow; All, Accounts and Settings keep their place,
          and the actions on the right always stand clear of the hosts. -->
-    <div class="flex min-w-0 flex-1 items-center pl-1 text-[11px] compact:pl-0 sm:pl-3" data-topbar-hosts>
+    <div
+      class="flex flex-1 items-center pl-1 text-scaled-[11px] sm:pl-3 {topBarZoomed
+        ? 'min-w-[min(100%,14rem)] compact:hidden'
+        : 'min-w-0 compact:pl-0'}"
+      data-topbar-hosts
+    >
       {#if !isMobileViewport}
         {@render hostStrip()}
       {/if}
     </div>
 
-    <div class="ml-2 flex shrink-0 items-center gap-1.5 text-[11px] compact:ml-1 compact:gap-[9px] sm:ml-5" data-topbar-actions>
+    <div
+      class="ml-2 flex shrink-0 items-center gap-1.5 text-scaled-[11px] compact:gap-[9px] sm:ml-5 {topBarZoomed
+        ? 'compact:ml-auto'
+        : 'compact:ml-1'}"
+      data-topbar-actions
+    >
       {#if isMobileViewport}
         <!-- A phone has no room for the hosts and accounts here; they are in the drawer. -->
         <button
@@ -6617,19 +6757,19 @@
       <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
         <span class="inline-block h-2 w-2 shrink-0 rounded-full bg-amber-400" aria-hidden="true"></span>
         <span class="font-medium tracking-tight">Couldn't save drafts locally</span>
-        <span class="min-w-0 text-[11px] opacity-85 [overflow-wrap:anywhere]">{persistenceSaveError}</span>
+        <span class="min-w-0 text-scaled-[11px] opacity-85 [overflow-wrap:anywhere]">{persistenceSaveError}</span>
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
         <button
           type="button"
-          class="iris-control px-2 py-0.5 text-[11px] font-medium"
+          class="iris-control px-2 py-0.5 text-scaled-[11px] font-medium"
           onclick={retryLocalPersistence}
         >
           Retry
         </button>
         <button
           type="button"
-          class="rounded px-1.5 py-0.5 text-[11px] opacity-75 transition-opacity hover:opacity-100"
+          class="rounded px-1.5 py-0.5 text-scaled-[11px] opacity-75 transition-opacity hover:opacity-100"
           aria-label="Dismiss save warning"
           title="Dismiss"
           onclick={() => {
@@ -6652,7 +6792,7 @@
 
   <!-- Main Workspace. The Settings view covers this row while open; the workspace stays
        mounted (and inert) underneath so the open session keeps its scroll position. -->
-  <div class="relative flex min-h-0 flex-1">
+  <div class="relative flex min-h-0 flex-1 overflow-hidden">
    <div class="flex min-h-0 min-w-0 flex-1" inert={settingsOpen}>
     <SidebarFrame
       width={sidebarWidth}
@@ -6666,7 +6806,7 @@
       onWidthChange={handleSidebarWidthChange}
     >
     {#snippet drawerFooter()}
-      <div class="iris-hairline-t flex min-w-0 flex-wrap items-center gap-x-2 gap-y-[5px] px-2.5 py-2 text-[11px]" data-drawer-footer>
+      <div class="iris-hairline-t flex min-w-0 flex-wrap items-center gap-x-2 gap-y-[5px] px-2.5 py-2 text-scaled-[11px]" data-drawer-footer>
         <!-- A line of their own: beside the accounts there is room for one host. -->
         <div class="flex min-w-0 basis-full items-center">
           {@render hostStrip()}
@@ -6927,6 +7067,11 @@
           lastUsage={lastUsageBySession[selKey] ?? null}
           railOpen={shownRightRail.open}
           onToggleRail={toggleRightRail}
+          sessionHistoryFiles={sessionHistoryFiles?.sessionKey === selKey ? sessionHistoryFiles : null}
+          onOpenSessionChanges={(path) => {
+            railRequests.showSessionChanges(path);
+            openRailTabSmart('changes');
+          }}
           onOpenJobInCrons={openJobInCrons}
           {savedRequests}
           onSavedRequestsChange={handleSavedRequestsChange}
@@ -6960,25 +7105,44 @@
         <!-- Iris opens on a new chat; this is what is left when it cannot show one. -->
         {#if localStateLoaded && bootstrap}
           {@const noAgents = bootstrap.config.agents.length === 0}
-          <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
-            <div class="iris-card max-w-md space-y-3 p-6" data-no-chat>
-              <h1 class="text-xl font-semibold tracking-tight iris-ink">
-                {noAgents ? 'No agent yet' : 'This chat cannot be shown right now'}
-              </h1>
-              <p class="text-[13px] leading-relaxed iris-muted">
-                {noAgents
-                  ? 'Add an agent in Settings to start a chat.'
-                  : 'Its host may be offline. It opens by itself when the host lists it again.'}
-              </p>
-              <button
-                type="button"
-                class="iris-btn-primary px-4 py-2 text-sm compact:py-3"
-                onclick={() => (noAgents ? openSettingsSection('agents') : startNewSession(null))}
-              >
-                {noAgents ? 'Open Settings' : 'New session'}
-              </button>
+          {#if pairedOpenPending && !noAgents}
+            <div
+              class="flex flex-1 flex-col items-center justify-center p-8 text-center"
+              role="status"
+              data-paired-opening
+            >
+              <div class="flex flex-col items-center gap-3">
+                <p class="text-sm iris-muted">Opening your latest chat…</p>
+                <button
+                  type="button"
+                  class="iris-btn-quiet px-3.5 py-1.5 text-xs compact:py-2.5"
+                  onclick={() => startNewSession(null)}
+                >
+                  Start a new chat
+                </button>
+              </div>
             </div>
-          </div>
+          {:else}
+            <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
+              <div class="iris-card max-w-md space-y-3 p-6" data-no-chat>
+                <h1 class="text-xl font-semibold tracking-tight iris-ink">
+                  {noAgents ? 'No agent yet' : 'This chat cannot be shown right now'}
+                </h1>
+                <p class="text-scaled-[13px] leading-relaxed iris-muted">
+                  {noAgents
+                    ? 'Add an agent in Settings to start a chat.'
+                    : 'Its host may be offline. It opens by itself when the host lists it again.'}
+                </p>
+                <button
+                  type="button"
+                  class="iris-btn-primary px-4 py-2 text-sm compact:py-3"
+                  onclick={() => (noAgents ? openSettingsSection('agents') : startNewSession(null))}
+                >
+                  {noAgents ? 'Open Settings' : 'New session'}
+                </button>
+              </div>
+            </div>
+          {/if}
         {/if}
       {/if}
     </main>
@@ -6997,6 +7161,7 @@
       showSandboxTab={agentSandboxes?.length !== 0}
       unloadedTabs={railUnloadedTabs}
       reservedWidth={sidebarCollapsed || sidebarIsDrawer ? 0 : shownSidebarWidth}
+      {appTextSize}
       context={{
         session: railSession,
         sessionIsLocal: railSessionIsLocal,
@@ -7067,6 +7232,7 @@
             chatWidth,
             chatTextSize,
             sidebarTextSize,
+            appTextSize,
             activityDetail,
             showMessageTimestamps,
       showMessageUsage,
@@ -7190,6 +7356,7 @@
       gpuAgentId={barSession?.agentId ?? null}
       hostStates={hostHealth}
       {bridgeUpdateBatch}
+      {appTextSize}
       onOpenSection={openSettingsSection}
     />
   {/if}

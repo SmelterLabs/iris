@@ -16,12 +16,12 @@
     }
 
     :is(.iris-control, .iris-control-active, .iris-btn-primary, .iris-btn-danger, .iris-btn-ok, .iris-btn-warn) {
-      font-size: 13px;
+      font-size: calc(13px * min(var(--iris-text-scale, 1), 1.5));
     }
 
     :is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file']), select, textarea) {
       min-height: 44px;
-      font-size: 16px;
+      font-size: max(16px, calc(14px * var(--iris-text-scale, 1)));
     }
 
     /* A field drawn by the label around it. */
@@ -68,9 +68,10 @@
 
   /* A row of the file tree, and its menu button. */
   .iris-right-rail .iris-file-row {
-    height: 44px;
+    min-height: 44px;
+    height: auto;
     padding-right: 0;
-    font-size: 14px;
+    font-size: calc(14px * min(var(--iris-text-scale, 1), 1.5));
   }
 
   .iris-right-rail .iris-file-more {
@@ -88,7 +89,7 @@
   }
 
   .iris-right-rail .iris-file-crumbs {
-    font-size: 13px;
+    font-size: calc(13px * min(var(--iris-text-scale, 1), 1.5));
   }
 
   /* A line number is as tall as its line, like a link in a sentence: a diff has to be read too. */
