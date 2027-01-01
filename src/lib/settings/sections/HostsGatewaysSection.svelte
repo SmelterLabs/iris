@@ -1576,7 +1576,8 @@
           {/if}
           {#if dependents.length === 0 && !editing && !removingThis}
             {@const foundProfiles = discoveredProfiles[host.id] ?? []}
-            {@const isFresh = justAddedHostId === host.id}
+            {@const unreachable = health[host.id]?.online === false}
+            {@const isFresh = justAddedHostId === host.id && !unreachable}
             <div
               class="{isFresh ? 'iris-tint-ok' : 'iris-card-subtle'} mt-2 rounded-lg px-3 py-2.5 text-xs"
               data-host-attach-prompt={host.id}
@@ -1584,7 +1585,9 @@
               <div class="font-medium iris-ink">
                 {isFresh
                   ? 'Gateway added — attach an agent to start chatting'
-                  : 'No agents attached to this gateway yet'}
+                  : justAddedHostId === host.id
+                    ? 'Gateway added, but it does not answer yet'
+                    : 'No agents attached to this gateway yet'}
               </div>
               <p class="mt-0.5 text-[11px] leading-relaxed iris-muted">
                 Attach the gateway's default profile with one click, or pick a named Hermes profile.

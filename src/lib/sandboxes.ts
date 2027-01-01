@@ -242,7 +242,7 @@ export const SANDBOX_TEMPLATES: readonly SandboxTemplate[] = [
     url: 'http://localhost:6901',
     description: 'Browser in Docker on this computer',
     urlHint:
-      'Port 6901 matches the example command below. Change it if your container publishes another port.',
+      'Port 6901 is the one in the example command under “Don\'t have one yet?”. Change it if your container publishes another port.',
   },
   {
     id: 'custom',

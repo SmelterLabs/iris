@@ -9,6 +9,7 @@ const ipc = vi.hoisted(() => ({
   getDeployStatus: vi.fn(),
   getDiagnosticsSummary: vi.fn(),
   openConfigFolder: vi.fn(),
+  openExternalUrl: vi.fn(async (_url: string) => {}),
   applyAppUpdate: vi.fn(),
   getBrowserLeftovers: vi.fn(),
   deleteBrowserLeftovers: vi.fn(),
@@ -230,6 +231,8 @@ describe('AboutSection', () => {
     expect(ipc.getDiagnosticsSummary).toHaveBeenCalledOnce();
     expect(writeText).toHaveBeenCalledWith('Iris: v0.3.0 (abc1234)\nHosts: 1 total\n');
     expect(copyBtn!.textContent?.trim()).toBe('Copied!');
+    target.querySelector<HTMLButtonElement>('[data-report-problem]')!.click();
+    expect(ipc.openExternalUrl).toHaveBeenCalledWith(expect.stringContaining('/issues/new/choose'));
   });
 
   it('shows a clear message instead of a raw TypeError when clipboard is unavailable over plain HTTP', async () => {

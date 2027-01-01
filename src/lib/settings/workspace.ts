@@ -450,7 +450,12 @@ export function describeHostHealth(health: HostHealthStatus | undefined): {
 } {
   if (!health) return { tone: 'dim', label: 'Checking…', detail: '' };
   if (!health.online) {
-    return { tone: 'err', label: 'Offline', detail: health.error ?? '' };
+    const why = health.error ? ` (${health.error})` : '';
+    return {
+      tone: 'err',
+      label: 'Offline',
+      detail: `No answer. Check the address, and that Hermes is running on that computer.${why}`,
+    };
   }
   const version = health.version ? `v${health.version}` : '';
   const facts = [`${health.latencyMs} ms`, version].filter(Boolean).join(' · ');

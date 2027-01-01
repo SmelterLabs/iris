@@ -2219,7 +2219,8 @@ pub fn run() {
                         }
                         webview.connect_permission_request(move |webview, request| {
                             let media = request.downcast_ref::<UserMediaPermissionRequest>();
-                            if media.is_none() && !request.is::<NotificationPermissionRequest>() {
+                            let alerts = request.downcast_ref::<NotificationPermissionRequest>();
+                            if media.is_none() && alerts.is_none() {
                                 return false;
                             }
                             let iris_page = webview
