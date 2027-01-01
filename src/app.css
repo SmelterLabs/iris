@@ -1253,8 +1253,9 @@
 }
 
 .iris-step-diff-no-lines .iris-diff-sign {
-  width: 2.5ch;
-  padding-left: 8px;
+  box-sizing: content-box;
+  width: 2ch;
+  padding-left: 10px;
 }
 
 .iris-step-cmd-card {
