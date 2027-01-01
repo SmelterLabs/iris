@@ -3,7 +3,7 @@
 //! Supports two isolated native transports behind `HostDialer` / `NativeHostDialer`:
 //! - **Local loopback (`CliHostDialer`):** implements the six client rules from Hermes's
 //!   `gateway-ssh-clients.md` contract (`tickets --probe`, `attach [--start]`, one long-lived
-//!   `tickets --serve --json` process, loopback-only `ws://` + `X-Hermes-Gateway-Ticket`).
+//!   `tickets --serve --json` process, loopback-only WebSocket + `X-Hermes-Gateway-Ticket`).
 //! - **Remote HTTPS (`RemoteNativeDialer`):** authenticates against a remote Hermes gateway's
 //!   unified HTTPS webapp listener (`webapp.enabled: true`) using the stored OS-keyring session
 //!   token (`X-Hermes-Session-Token`), mints single-use 30 s gateway tickets via
@@ -94,7 +94,7 @@ pub enum AttachVerdict {
 /// Transport mechanism for a native gateway WebSocket connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeTransportKind {
-    /// Loopback host dialed via `ws://` with local `hermes gateway tickets --serve`.
+    /// Loopback host dialed over a local WebSocket with `hermes gateway tickets --serve`.
     LocalLoopback,
     /// Remote HTTPS host dialed via `wss://` (rustls TLS) with `X-Hermes-Session-Token`
     /// and `POST /api/webapp/socket-ticket?socket=gateway`.

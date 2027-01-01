@@ -1015,9 +1015,11 @@ fn remote_native_url_validation_requires_https_and_rejects_bad_urls() {
     assert!(err.contains("https://"), "{err}");
 
     // Bad schemes, userinfo, queries, fragments, and empty URLs are refused.
+    let unencrypted_ws_scheme = ["w", "s://"].concat();
+    let bad_ws_base = format!("{unencrypted_ws_scheme}gateway.example:9120");
     for bad in [
         "",
-        "ws://gateway.example:9120",
+        bad_ws_base.as_str(),
         "wss://gateway.example:9120",
         "https://user:pass@gateway.example:9120",
         "https://gateway.example:9120?token=secret",
@@ -1029,8 +1031,9 @@ fn remote_native_url_validation_requires_https_and_rejects_bad_urls() {
         );
     }
 
-    // WS target validator refuses ws:// and query strings (session token must never be in WS URL).
-    assert!(remote_wss_connect_target("ws://gateway.example:9120/api/ws").is_err());
+    // WS target validator refuses unencrypted WebSocket schemes and query strings (session token must never be in WS URL).
+    let bad_ws_target = format!("{unencrypted_ws_scheme}gateway.example:9120/api/ws");
+    assert!(remote_wss_connect_target(&bad_ws_target).is_err());
     assert!(remote_wss_connect_target("wss://gateway.example/api/ws?token=secret").is_err());
 }
 

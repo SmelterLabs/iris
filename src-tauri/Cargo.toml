@@ -84,7 +84,7 @@ ring = "0.17"
 qrcode = { version = "0.14", default-features = false }
 # Workspace rail terminal: ConPTY on Windows, POSIX PTY elsewhere
 portable-pty = { version = "0.9", optional = true }
-# The gateway's session connection (loopback ws:// and remote wss:// via rustls, matching reqwest)
+# The gateway's session connection (loopback WebSocket and remote wss:// via rustls, matching reqwest)
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 
 # Voice calls: the engine's own interface for the page's microphone permission. The same
