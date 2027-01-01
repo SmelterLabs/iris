@@ -95,7 +95,12 @@
         body: JSON.stringify({ code, name: deviceName() }),
       });
       if (answer.ok) {
-        location.replace('/');
+        try { localStorage.setItem('iris.openLatestAfterPair', '1'); } catch {}
+        try { sessionStorage.setItem('iris.openLatestAfterPair', '1'); } catch {}
+        const dest = location.pathname && location.pathname !== '/pair'
+          ? location.pathname + location.search
+          : '/';
+        location.replace(dest);
         return;
       }
       message = (await answer.json()).error;

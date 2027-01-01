@@ -1236,7 +1236,7 @@ If Iris runs on your computer, you can open it from the browser of a phone, a ta
 
 A code works once and for five minutes. **Show a new code** replaces it. After five wrong tries a code stops working; after several wrong codes the device is asked to wait before trying again.
 
-**That's it.** The device stays signed in, and it keeps its own layout (see [What's different in the browser](#whats-different-in-the-browser)). You do not pair it again unless you remove it, it stays away for more than about a year, or, on the home network, your computer's address or Iris's port changes. If you clear the browser's data, pair it again. Add Iris to the device's home screen to open it like an app (see below).
+**That's it.** The first time a newly paired device opens Iris, it opens straight into your most recently active ordinary chat (skipping archived, sub-agent and scheduled-job chats, while still letting a link or notification that names a chat win; with no chats yet, or if a gateway is still connecting past a brief wait, it shows the new-chat screen). Later openings on that device open on a new chat as usual, and pairing never changes what your computer shows. The device stays signed in, and it keeps its own layout (see [What's different in the browser](#whats-different-in-the-browser)). You do not pair it again unless you remove it, it stays away for more than about a year, or, on the home network, your computer's address or Iris's port changes. If you clear the browser's data, pair it again. Add Iris to the device's home screen to open it like an app (see below).
 
 **Iris keeps running for your devices.** A phone can reach Iris only while this computer is on, you are signed in to it, and Iris is running. So while **Phone & web** is on:
 

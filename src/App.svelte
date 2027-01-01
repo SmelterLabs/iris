@@ -26,7 +26,12 @@
   import { diffArtifactId, diffTitle, scratchpadProject } from './lib/changes';
   import { changesApi } from './lib/changesIpc';
   import { extractSessionFilesFromMessages } from './lib/sessionChanges';
-  import { resolveDeepLinkTarget } from './lib/deepLink';
+  import { parseBrowserSessionLink, resolveDeepLinkTarget } from './lib/deepLink';
+  import {
+    PAIRED_OPEN_WAIT_MS,
+    consumePairedFirstOpen,
+    pickLatestPairedSession,
+  } from './lib/pairedOpen';
   import { artifactSessionKey, openInArtifacts, registerArtifactRail, setArtifactSession } from './lib/artifacts';
   import { publicAssetUrl } from './lib/publicAsset';
   import PreviewModeMenu, { type PreviewDemoAction } from './lib/components/PreviewModeMenu.svelte';
@@ -289,7 +294,7 @@
     pruneExistingSessionDrafts,
     setSessionDraft,
   } from './lib/drafts';
-  import { isPreviewRuntime, onEventsMissed } from './lib/transport';
+  import { isPreviewRuntime, isTauriRuntime, onEventsMissed } from './lib/transport';
   import { applyRemoteRunning, overlayRemoteRunning, remoteRunningPollDelay } from './lib/remoteRunning';
   import {
     AUTO_MODEL_BACKOFF_MS,
@@ -576,7 +581,15 @@
   let restartResumeNotice = $state<RestartResumeNotice | null>(null);
   let dismissedRestartNoticeId: string | null = null;
   let appliedRestartReopenId: string | null = null;
-  let startupHasDeepLink = false;
+  let startupHasDeepLink = $state(false);
+  let startupLinkChecked = $state(false);
+  /**
+   * True during the first opening of a newly paired browser while Iris waits for the session
+   * list so it can open the latest ordinary chat instead of an empty new chat.
+   */
+  let pairedOpenConsumed = false;
+  let pairedOpenPending = $state(false);
+  let pairedOpenTimer: ReturnType<typeof setTimeout> | null = null;
   let lastActiveSessionHintKey: string | null = null;
   let updateCheck = $state<UpdateCheckResult | null>(null);
   let updateChecking = $state(false);
@@ -4136,6 +4149,38 @@
   let sandboxesChanged = false;
   let bootstrapPromise: Promise<void> | null = null;
 
+  function cancelPairedOpen() {
+    pairedOpenPending = false;
+    if (pairedOpenTimer) {
+      clearTimeout(pairedOpenTimer);
+      pairedOpenTimer = null;
+    }
+  }
+
+  function armPairedOpenTimer() {
+    if (!pairedOpenPending || pairedOpenTimer) return;
+    pairedOpenTimer = setTimeout(() => {
+      pairedOpenTimer = null;
+      if (!pairedOpenPending || appUnmounted) return;
+      const blockedByUser =
+        startupHasDeepLink ||
+        settingsOpen ||
+        activeView !== 'sessions' ||
+        waitingListOpen ||
+        chosenSessionKey() !== null ||
+        (openingKey !== null && (draftsBySession[openingKey]?.length ?? 0) > 0);
+      if (!blockedByUser) {
+        const latest = pickLatestPairedSession(sessions);
+        if (latest) {
+          cancelPairedOpen();
+          revealAndSelectSession(latest);
+          return;
+        }
+      }
+      cancelPairedOpen();
+    }, PAIRED_OPEN_WAIT_MS);
+  }
+
   /** Overlap every independent startup read, then apply their results in deterministic order. */
   function bootstrapStartup(): Promise<void> {
     if (appUnmounted) return Promise.resolve();
@@ -4143,6 +4188,22 @@
     bootstrapPromise = (async () => {
       error = null;
       try {
+        const browserLink =
+          !isTauriRuntime() && typeof window !== 'undefined'
+            ? parseBrowserSessionLink(window.location)
+            : null;
+        if (browserLink) startupHasDeepLink = true;
+        if (!pairedOpenConsumed) {
+          pairedOpenConsumed = true;
+          const justPaired = consumePairedFirstOpen({
+            isDesktop: isTauriRuntime(),
+            local: typeof localStorage !== 'undefined' ? localStorage : null,
+            session: typeof sessionStorage !== 'undefined' ? sessionStorage : null,
+          });
+          if (justPaired && !browserLink && !startupHasDeepLink) {
+            pairedOpenPending = true;
+          }
+        }
         const bootstrapReq = getAppBootstrap();
         const seenReq = getSessionSeen().catch(() => null);
         const localStateReq = loadLocalSessionState().catch(() => null);
@@ -4179,6 +4240,7 @@
         agentSettings = parseAgentSettings(data.config.agentSettings);
         await restoreLocalSessionState(data.config, localStateReq);
         if (appUnmounted) return;
+        armPairedOpenTimer();
         window.addEventListener('beforeunload', flushLocalSessionState);
         window.addEventListener('pagehide', flushLocalSessionState);
         document.addEventListener('visibilitychange', handleVisibilityFlush);
@@ -4197,10 +4259,12 @@
         await refreshAll(false, { skipSessionLinks: true });
         if (appUnmounted) return;
         void pollRemoteRunning();
-        const initialLink = await takePendingDeepLink();
+        const initialLink = (await takePendingDeepLink()) ?? browserLink;
         if (appUnmounted) return;
-        startupHasDeepLink = Boolean(initialLink);
+        startupHasDeepLink = startupHasDeepLink || Boolean(initialLink);
+        startupLinkChecked = true;
         if (initialLink) {
+          cancelPairedOpen();
           void openDeepLinkTarget(initialLink);
         }
         void reconcileRestartResume({ hasDeepLink: startupHasDeepLink });
@@ -4259,6 +4323,7 @@
         }),
         listenDeepLink((target) => {
           startupHasDeepLink = true;
+          cancelPairedOpen();
           void openDeepLinkTarget(target);
         }),
         listenConfigChanged(handleConfigChanged),
@@ -4291,6 +4356,7 @@
 
   onDestroy(() => {
     appUnmounted = true;
+    cancelPairedOpen();
     window.removeEventListener('iris-endpoints-changed', refreshEndpointModels);
     window.removeEventListener('iris-voice-settings-changed', applyVoiceSettings);
     window.removeEventListener('beforeunload', flushLocalSessionState);
@@ -5406,6 +5472,7 @@
    */
   function startNewSession(trigger: NewSessionTrigger | null) {
     if (!bootstrap) return;
+    cancelPairedOpen();
     const { hosts, agents, projects } = bootstrap.config;
     // Only a session on screen lends its project: one left open behind Crons or Settings does not.
     const shown = sessionInView ? selectedSession : null;
@@ -5487,7 +5554,39 @@
   }
 
   $effect(() => {
+    if (!pairedOpenPending || !bootstrap || !localStateLoaded) return;
+    const blockedByUser =
+      startupHasDeepLink ||
+      settingsOpen ||
+      activeView !== 'sessions' ||
+      waitingListOpen ||
+      chosenSessionKey() !== null ||
+      (openingKey !== null && (draftsBySession[openingKey]?.length ?? 0) > 0);
+    if (blockedByUser || bootstrap.config.agents.length === 0) {
+      untrack(cancelPairedOpen);
+      return;
+    }
+    if (!firstLoadDone || !startupLinkChecked) return;
+    const latest = pickLatestPairedSession(sessions);
+    if (latest) {
+      untrack(() => {
+        cancelPairedOpen();
+        revealAndSelectSession(latest);
+      });
+      return;
+    }
+    const connecting =
+      loadingSessions ||
+      fetchErrors.length > 0 ||
+      hostHealth.some((h) => !h.online);
+    if (!connecting) {
+      untrack(cancelPairedOpen);
+    }
+  });
+
+  $effect(() => {
     if (!localStateLoaded || !bootstrap?.config.agents.length) return;
+    if (pairedOpenPending) return;
     if (activeView === 'sessions' && !settingsOpen && !selectedSessionKey) untrack(showOpeningScreen);
   });
 
@@ -6949,25 +7048,44 @@
         <!-- Iris opens on a new chat; this is what is left when it cannot show one. -->
         {#if localStateLoaded && bootstrap}
           {@const noAgents = bootstrap.config.agents.length === 0}
-          <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
-            <div class="iris-card max-w-md space-y-3 p-6" data-no-chat>
-              <h1 class="text-xl font-semibold tracking-tight iris-ink">
-                {noAgents ? 'No agent yet' : 'This chat cannot be shown right now'}
-              </h1>
-              <p class="text-[13px] leading-relaxed iris-muted">
-                {noAgents
-                  ? 'Add an agent in Settings to start a chat.'
-                  : 'Its host may be offline. It opens by itself when the host lists it again.'}
-              </p>
-              <button
-                type="button"
-                class="iris-btn-primary px-4 py-2 text-sm compact:py-3"
-                onclick={() => (noAgents ? openSettingsSection('agents') : startNewSession(null))}
-              >
-                {noAgents ? 'Open Settings' : 'New session'}
-              </button>
+          {#if pairedOpenPending && !noAgents}
+            <div
+              class="flex flex-1 flex-col items-center justify-center p-8 text-center"
+              role="status"
+              data-paired-opening
+            >
+              <div class="flex flex-col items-center gap-3">
+                <p class="text-sm iris-muted">Opening your latest chat…</p>
+                <button
+                  type="button"
+                  class="iris-btn-quiet px-3.5 py-1.5 text-xs compact:py-2.5"
+                  onclick={() => startNewSession(null)}
+                >
+                  Start a new chat
+                </button>
+              </div>
             </div>
-          </div>
+          {:else}
+            <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
+              <div class="iris-card max-w-md space-y-3 p-6" data-no-chat>
+                <h1 class="text-xl font-semibold tracking-tight iris-ink">
+                  {noAgents ? 'No agent yet' : 'This chat cannot be shown right now'}
+                </h1>
+                <p class="text-[13px] leading-relaxed iris-muted">
+                  {noAgents
+                    ? 'Add an agent in Settings to start a chat.'
+                    : 'Its host may be offline. It opens by itself when the host lists it again.'}
+                </p>
+                <button
+                  type="button"
+                  class="iris-btn-primary px-4 py-2 text-sm compact:py-3"
+                  onclick={() => (noAgents ? openSettingsSection('agents') : startNewSession(null))}
+                >
+                  {noAgents ? 'Open Settings' : 'New session'}
+                </button>
+              </div>
+            </div>
+          {/if}
         {/if}
       {/if}
     </main>
