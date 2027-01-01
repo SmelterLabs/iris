@@ -188,7 +188,7 @@
   async function copyBridgeHint(hostId: string) {
     try {
       await navigator.clipboard.writeText(
-        'Copy plugins/iris-gateway-bridge/ into ~/.hermes/plugins/iris-gateway-bridge/ on this gateway and run: hermes gateway restart',
+        'Download iris-gateway-bridge.tar.gz from https://github.com/SmelterLabs/iris/releases/latest, extract it into ~/.hermes/plugins/iris-gateway-bridge/ on this gateway, then run: hermes plugins enable iris-gateway-bridge && hermes gateway restart',
       );
       if (destroyed) return;
       copiedBridgeHostId = hostId;

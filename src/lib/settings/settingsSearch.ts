@@ -81,6 +81,7 @@ export const SETTING_ENTRIES: readonly SettingEntry[] = [
   { section: 'about', label: 'Updates', words: 'check for updates status' },
   { section: 'about', label: 'Update channel', words: 'stable main release' },
   { section: 'about', label: 'Configuration file', words: 'config folder path' },
+  { section: 'about', label: 'Diagnostics', words: 'copy log support bug report' },
   { section: 'about', label: 'Old Browser tab data', words: 'delete', where: 'while any is left' },
 
   { section: 'agents', label: 'Gateway', words: 'host agent', where: 'Agent details' },

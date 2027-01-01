@@ -42,10 +42,12 @@
   } from '../artifactRender';
   import {
     artifactFileActions,
+    createHtmlPreviewUrl,
     previewWorkspaceFile,
     type ArtifactFileActions,
     type ArtifactLoader,
   } from '../artifactsIpc';
+  import { isTauriRuntime } from '../transport';
   import { formatMediaSize, isRemoteHttpUrl } from '../inlineMedia';
   import { codeBlockText } from '../codeBlock';
   import { parseFileDiff } from '../diffLines';
@@ -81,6 +83,8 @@
     files?: ArtifactFileActions;
     /** Draws the diagrams of a rendered document. Replaced in tests. */
     drawDiagrams?: (root: HTMLElement, isCurrent: () => boolean) => Promise<number>;
+    /** Registers an isolated local preview URL for HTML artifacts on desktop. Replaced in tests. */
+    createHtmlUrl?: ((html: string) => Promise<string | null>) | null;
   }
 
   let {
@@ -89,6 +93,7 @@
     load = previewWorkspaceFile,
     files = artifactFileActions,
     drawDiagrams = renderMermaidBlocks,
+    createHtmlUrl = isTauriRuntime() ? createHtmlPreviewUrl : null,
   }: Props = $props();
 
   /** Most pictures of one Markdown document that are read from disk. */
@@ -111,6 +116,8 @@
         text: string | null;
         /** Object URL of an image or a PDF. */
         url: string | null;
+        /** Isolated local loopback URL for an HTML artifact on desktop. */
+        htmlUrl: string | null;
       };
 
   const sessionKey = $derived(artifactSessionKey(context.session));
@@ -127,6 +134,20 @@
 
   // Choices that belong to one artifact and survive switching away and back.
   let htmlSource = $state<Record<string, boolean>>({});
+
+  async function showHtmlPreview(itemId: string) {
+    if (!htmlSource[itemId]) return;
+    const current = view;
+    const token = loadToken;
+    if (createHtmlUrl && current.phase === 'ready' && current.id === itemId && current.text !== null) {
+      const freshUrl = await createHtmlUrl(current.text);
+      if (token !== loadToken) return;
+      if (view.phase === 'ready' && view.id === itemId) {
+        view = { ...view, htmlUrl: freshUrl };
+      }
+    }
+    htmlSource[itemId] = false;
+  }
   let actualSize = $state<Record<string, boolean>>({});
   let imageSize = $state<{ width: number; height: number } | null>(null);
   let copied = $state(false);
@@ -152,7 +173,12 @@
     fileActionError = '';
     commentProblem = null;
     if (target.text !== null) {
-      view = { phase: 'ready', id: target.id, preview: null, text: target.text, url: null };
+      let htmlUrl: string | null = null;
+      if (target.format.kind === 'html' && createHtmlUrl) {
+        htmlUrl = await createHtmlUrl(target.text);
+        if (token !== loadToken) return;
+      }
+      view = { phase: 'ready', id: target.id, preview: null, text: target.text, url: null, htmlUrl };
       return;
     }
     if (target.format.kind === 'unsupported') {
@@ -184,18 +210,31 @@
       if (binary && preview.encoding === 'base64' && !notPdf) {
         try {
           const url = base64ToObjectUrl(preview.content, preview.mime ?? 'application/octet-stream');
-          view = { phase: 'ready', id: target.id, preview: { ...preview, content: null }, text: null, url };
+          view = {
+            phase: 'ready',
+            id: target.id,
+            preview: { ...preview, content: null },
+            text: null,
+            url,
+            htmlUrl: null,
+          };
           return;
         } catch {
           preview = failedPreview('error', target, 'This file could not be decoded.');
         }
       } else if (!binary && preview.encoding === 'text') {
+        let htmlUrl: string | null = null;
+        if (target.format.kind === 'html' && createHtmlUrl) {
+          htmlUrl = await createHtmlUrl(preview.content);
+          if (token !== loadToken) return;
+        }
         view = {
           phase: 'ready',
           id: target.id,
           preview: { ...preview, content: null },
           text: preview.content,
           url: null,
+          htmlUrl,
         };
         return;
       } else {
@@ -889,7 +928,7 @@
                 type="button"
                 class={htmlSource[item.id] ? '' : 'iris-artifact-segment-on'}
                 aria-pressed={!htmlSource[item.id]}
-                onclick={() => (htmlSource[item.id] = false)}
+                onclick={() => void showHtmlPreview(item.id)}
               >
                 Preview
               </button>
@@ -1194,15 +1233,28 @@
         </div>
       {:else if kind === 'html'}
         <!-- Scripts may run, but the page gets no access to Iris: without allow-same-origin
-             it has an origin of its own, and it cannot navigate the window or open others. -->
-        <iframe
-          class="iris-artifact-frame"
-          title={item.name}
-          sandbox="allow-scripts"
-          referrerpolicy="no-referrer"
-          srcdoc={ready.text ?? ''}
-          data-artifact-view="html"
-        ></iframe>
+             it has an origin of its own, and it cannot navigate the window or open others.
+             On desktop, loading from the local loopback preview origin keeps the artifact's
+             scripts isolated from Iris's webview CSP. -->
+        {#if ready.htmlUrl}
+          <iframe
+            class="iris-artifact-frame"
+            title={item.name}
+            sandbox="allow-scripts"
+            referrerpolicy="no-referrer"
+            src={ready.htmlUrl}
+            data-artifact-view="html"
+          ></iframe>
+        {:else}
+          <iframe
+            class="iris-artifact-frame"
+            title={item.name}
+            sandbox="allow-scripts"
+            referrerpolicy="no-referrer"
+            srcdoc={ready.text ?? ''}
+            data-artifact-view="html"
+          ></iframe>
+        {/if}
       {:else if kind === 'image' && ready.url}
         <div
           class="iris-artifact-stage {actualSize[item.id] ? 'iris-artifact-stage-actual' : ''}"

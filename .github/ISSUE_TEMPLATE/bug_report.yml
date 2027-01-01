@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a defect or unexpected behavior in Iris.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please never paste gateway keys, tokens, or private URLs into an issue.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe what went wrong and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Paste the output of Settings → Updates & about → Copy diagnostics (safe to share — omits URLs, keys, and paths).
+      render: text
+    validations:
+      required: false
+  - type: input
+    id: hermes
+    attributes:
+      label: Hermes version & connection mode
+      placeholder: e.g. Local native gateway / Remote HTTP (:8642) + bridge 0.15.x
+    validations:
+      required: false

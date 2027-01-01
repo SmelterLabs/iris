@@ -1,6 +1,6 @@
 //! In-app update orchestration for a gateway host's `iris-gateway-bridge` plugin.
 //!
-//! Built as one reusable operation that both **Settings -> Hosts & gateways** (updating a single
+//! Built as one reusable operation that both **Settings → Gateways** (updating a single
 //! host on demand) and Iris's own updater (updating other gateways together with Iris) can call.
 //!
 //! Security boundary:
@@ -725,7 +725,7 @@ pub(crate) async fn handoff_companion_gateway_updates_with_timeout(
                     host_name,
                     handoff: "handoff_failed".to_string(),
                     detail: Some(
-                        "Gateway did not answer in time before Iris restarted. Update it from Settings → Hosts & gateways."
+                        "Gateway did not answer in time before Iris restarted. Update it from Settings → Gateways."
                             .to_string(),
                     ),
                     job_id: None,

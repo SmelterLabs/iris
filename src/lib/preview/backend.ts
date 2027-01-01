@@ -1771,6 +1771,8 @@ const handlers: Record<string, Handler> = {
     };
   },
   dismiss_deploy_error: () => null,
+  get_diagnostics_summary: () =>
+    'Iris: v0.7.0 (preview)\nPlatform: web / preview\nUpdate channel: stable\nHosts: 2 total (1 local native, 0 local HTTP, 0 remote native, 1 remote HTTP)\nRecent log entries: none\n',
   check_app_updates: ({ channel }) => NO_UPDATE(channel),
   inspect_host_bridge_update: ({ hostId }) => {
     const id = str(hostId) ?? '';

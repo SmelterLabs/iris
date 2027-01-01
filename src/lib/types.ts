@@ -1671,6 +1671,7 @@ export interface UpdateCheckResult {
   releaseUrl: string | null;
   assetName: string | null;
   assetUrl: string | null;
+  assetSha256?: string | null;
   repoAvailable: boolean;
   gatewayRestartNeeded: boolean;
   pluginChanged: boolean;

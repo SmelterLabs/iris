@@ -71,12 +71,14 @@ See the [changelog](CHANGELOG.md) and [Releases](https://github.com/SmelterLabs/
 
 ## Install and first steps
 
-Want to click around first? **[Try the live demo](https://smelterlabs.github.io/iris/)** in your browser — it runs on sample data with no install, gateway, or account required.
+> **Platform note:** Prebuilt desktop installers currently ship for **Windows (x64)**. Once running on your desktop, the same workspace opens on any phone, tablet, or browser through **Phone & web** (PWA), and the headless `iris-web` server can be built from source on Windows, macOS, or Linux.
+
+Want to click around first? **[Try the live demo](https://smelterlabs.github.io/iris/)** in your browser — it runs on sample data with no install, gateway, or account required. Ready to install? The [1-page Quickstart](docs/quickstart.md) takes about five minutes.
 
 1. Have a running local [Hermes Agent](https://hermes-agent.nousresearch.com/docs) gateway (native connection works out of the box), a remote HTTPS Hermes gateway (`webapp.enabled: true` on port `9120` or an HTTPS reverse proxy, plus its `~/.hermes/webapp/session-token`), or an older remote `:8642` gateway's address and API key. A model must be available on the gateway to get a reply.
 2. On Windows, download **Iris_0.7.0_x64-setup.exe** from [Releases](https://github.com/SmelterLabs/iris/releases) and run it — or click **Update available** inside an existing Iris install. Want Iris on your phone too? Once it runs on your computer, see [Use your own Iris from a phone or tablet](USER-GUIDE.md#use-your-own-iris-from-a-phone-or-tablet). Using someone else's `iris-web` server instead? Open the private address its operator gave you.
 3. In **Settings → Gateways**, review **Local Gateway** or add a remote gateway, test the connection, and save it. In **Agents** and **Projects**, verify your agents and project folders.
-4. Start in the new chat (or choose **Sessions → + New**), pick the agent, folder, model, and effort level, and send a message. See [First conversation](USER-GUIDE.md#first-conversation) for the full setup.
+4. Start in the new chat (or choose **Sessions → + New**), pick the agent, folder, model, and effort level, and send a message. See the [Quickstart](docs/quickstart.md) or [First conversation](USER-GUIDE.md#first-conversation) for the full setup.
 
 ### Build from source
 
@@ -91,10 +93,12 @@ For an installable build, a web-only server, or an isolated test instance, see t
 
 ## Guides and license
 
+- [Quickstart](docs/quickstart.md) — 1-page setup guide for local and remote Hermes gateways
 - [User guide](USER-GUIDE.md) — setup, sessions, chat, voice, models, workspace rail, shortcuts, and web/mobile access
 - [Feature map](FEATURE-MAP.md) — index of every capability by workflow
 - [Technical guide](TECHNICAL-GUIDE.md) — architecture, build/test commands, `iris-web`, and release packaging
 - [Gateway bridge plugin](plugins/iris-gateway-bridge/README.md) — optional Hermes companion plugin
+- [Security policy](SECURITY.md) — vulnerability reporting and security architecture
 - [Changelog](CHANGELOG.md) — release history
 
 The guides on this branch describe current development; browse a release tag (such as [`v0.7.0`](https://github.com/SmelterLabs/iris/tree/v0.7.0)) for an exact match to a published installer.

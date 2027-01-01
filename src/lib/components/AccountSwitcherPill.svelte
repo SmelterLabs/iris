@@ -25,7 +25,9 @@
   let resettingProvider = $state<string | null>(null);
   let snapshot = $state<AccountPoolSnapshot | null>(null);
   let error = $state<string | null>(null);
+  let lastLoadFailed = $state(false);
   let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let lastCheckedAt = 0;
   let rootEl = $state<HTMLDivElement | null>(null);
   let menuEl = $state<HTMLDivElement | null>(null);
   let menuPos = $state<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -48,9 +50,12 @@
   async function refresh(silent = false) {
     if (!silent) loading = true;
     error = null;
+    lastCheckedAt = Date.now();
     try {
       snapshot = await getAccountPool(agentId);
+      lastLoadFailed = false;
     } catch (err) {
+      lastLoadFailed = true;
       if (!silent) {
         error = err instanceof Error ? err.message : String(err);
       }
@@ -137,17 +142,50 @@
     }
   }
 
+  function handleVisibilityChange() {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (Date.now() - lastCheckedAt >= 60_000) {
+      void refresh(true);
+    }
+  }
+
   $effect(() => {
     void agentId;
     void refresh(true);
   });
 
+  $effect(() => {
+    const shouldPoll = multiAccountProviders.length > 0 || open || lastLoadFailed;
+    if (!shouldPoll) {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      return;
+    }
+    pollTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void refresh(true);
+    }, 60_000);
+    return () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+  });
+
   onMount(() => {
-    pollTimer = setInterval(() => void refresh(true), 60_000);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
   });
 
   onDestroy(() => {
     if (pollTimer) clearInterval(pollTimer);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
   });
 </script>
 

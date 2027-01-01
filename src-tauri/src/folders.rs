@@ -298,7 +298,7 @@ pub fn classify_response(status: u16, body: &Value) -> (FolderStatus, Option<Str
 fn describe_gateway_error(err: &GatewayError) -> String {
     match err {
         GatewayError::MissingSecret { .. } => {
-            "No access token is stored for this host. Add one under Settings, Hosts & gateways."
+            "No access token is stored for this host. Add one under Settings → Gateways."
                 .to_string()
         }
         GatewayError::Http(_) => "The host did not answer. Check that its gateway is running.".to_string(),

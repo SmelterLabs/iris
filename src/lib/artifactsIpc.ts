@@ -27,6 +27,20 @@ export const previewWorkspaceFile: ArtifactLoader = async (agentId, path, base) 
   }
 };
 
+/**
+ * Register an HTML artifact on the local loopback preview server in the desktop app so its
+ * scripts run inside a sandboxed iframe without inheriting the desktop webview's CSP.
+ * Returns `null` outside the desktop app or if registration fails (caller falls back to `srcdoc`).
+ */
+export async function createHtmlPreviewUrl(html: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invokeCommand<string>('create_html_preview_url', { html });
+  } catch {
+    return null;
+  }
+}
+
 /** What the viewer's buttons do with a file outside the tab. Each rejects with a sentence. */
 export interface ArtifactFileActions {
   /** Open a web page of this computer in the default browser. Desktop app only. */

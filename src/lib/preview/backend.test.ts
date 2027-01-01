@@ -967,6 +967,7 @@ describe('the Preview mode backend', () => {
       'attachments_capture_targets',
       'attachments_read_clipboard',
       'attachments_stage_paths',
+      'create_html_preview_url',
       'get_web_access',
       'open_config_folder',
       'open_local_media',

@@ -146,6 +146,11 @@ export async function openConfigFolder(): Promise<void> {
   return invokeCommand<void>('open_config_folder');
 }
 
+/** Plain-text, secret-free diagnostics summary for bug reports. */
+export async function getDiagnosticsSummary(): Promise<string> {
+  return invokeCommand<string>('get_diagnostics_summary');
+}
+
 export async function saveNewSessionDefaults(
   defaults: NewSessionDefaults,
 ): Promise<NewSessionDefaults> {

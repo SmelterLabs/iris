@@ -8,6 +8,7 @@ use crate::restart_resume;
 use crate::restart_resume::RestartResumeContext;
 use crate::session_link::SessionLinks;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -64,6 +65,8 @@ pub struct UpdateCheckResult {
     pub release_url: Option<String>,
     pub asset_name: Option<String>,
     pub asset_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_sha256: Option<String>,
     pub repo_available: bool,
     pub gateway_restart_needed: bool,
     pub plugin_changed: bool,
@@ -99,6 +102,8 @@ struct GitHubRelease {
 struct GitHubAsset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -163,6 +168,92 @@ fn select_windows_installer_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset
                 .iter()
                 .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
         })
+}
+
+/// Parse a SHA-256 hex digest from GitHub's `asset.digest` (`sha256:<hex>`) or a `.sha256`
+/// checksum file (`<hex>  <filename>`). Returns normalized lowercase 64-char hex or `None`.
+fn parse_sha256_digest(raw: &str) -> Option<String> {
+    let first = raw.split_whitespace().next()?.trim();
+    let hex = first
+        .strip_prefix("sha256:")
+        .or_else(|| first.strip_prefix("SHA256:"))
+        .unwrap_or(first);
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(hex.to_ascii_lowercase())
+}
+
+/// Ensure installer downloads come only over HTTPS from official GitHub hosts.
+fn validate_github_download_url(raw_url: &str) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(raw_url)
+        .map_err(|_| "Refused malformed update download URL.".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("Refused non-HTTPS update download URL.".to_string());
+    }
+    let host = parsed
+        .host_str()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let allowed = host == "github.com"
+        || host.ends_with(".github.com")
+        || host.ends_with(".githubusercontent.com");
+    if !allowed {
+        return Err(format!(
+            "Refused update download from untrusted host '{host}'."
+        ));
+    }
+    Ok(())
+}
+
+/// Verify downloaded installer bytes against an expected lowercase 64-char SHA-256 hex digest.
+#[allow(dead_code)]
+fn verify_installer_sha256(bytes: &[u8], expected_raw: &str) -> Result<(), String> {
+    let expected = parse_sha256_digest(expected_raw)
+        .ok_or_else(|| "Missing or invalid SHA-256 digest for installer verification.".to_string())?;
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut actual = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(actual, "{byte:02x}");
+    }
+    if actual != expected {
+        return Err(format!(
+            "Installer SHA-256 verification failed (expected {expected}, got {actual}). The downloaded file was not launched."
+        ));
+    }
+    Ok(())
+}
+
+async fn resolve_installer_sha256(
+    client: &reqwest::Client,
+    assets: &[GitHubAsset],
+    installer: &GitHubAsset,
+) -> Option<String> {
+    if let Some(hex) = installer.digest.as_deref().and_then(parse_sha256_digest) {
+        return Some(hex);
+    }
+    // Fallback: companion `<installer>.sha256` release asset if published alongside the installer.
+    let expected_name = format!("{}.sha256", installer.name.to_ascii_lowercase());
+    let checksum_asset = assets
+        .iter()
+        .find(|a| a.name.to_ascii_lowercase() == expected_name)?;
+    if validate_github_download_url(&checksum_asset.browser_download_url).is_err() {
+        return None;
+    }
+    let resp = client
+        .get(&checksum_asset.browser_download_url)
+        .timeout(Duration::from_secs(6))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let text = resp.text().await.ok()?;
+    parse_sha256_digest(&text)
 }
 
 fn now_epoch_secs() -> u64 {
@@ -471,6 +562,13 @@ async fn check_stable(
                     (None, None)
                 };
 
+                let asset_sha256 = match (newer, asset) {
+                    (true, Some(installer)) => {
+                        resolve_installer_sha256(&client, &release.assets, installer).await
+                    }
+                    _ => None,
+                };
+
                 return Ok(UpdateCheckResult {
                     channel: UpdateChannel::Stable,
                     current_version: current_version.to_string(),
@@ -485,6 +583,7 @@ async fn check_stable(
                     release_url: Some(release.html_url),
                     asset_name: asset.map(|a| a.name.clone()),
                     asset_url: asset.map(|a| a.browser_download_url.clone()),
+                    asset_sha256,
                     repo_available: repo_dir.is_some(),
                     gateway_restart_needed: newer && base_gateway_needed,
                     plugin_changed: local_plugin_stale,
@@ -556,6 +655,7 @@ async fn check_stable(
             release_url: Some(format!("https://github.com/{GITHUB_REPO}/releases")),
             asset_name: None,
             asset_url: None,
+            asset_sha256: None,
             repo_available: true,
             gateway_restart_needed: (newer && plugin_changed) || base_gateway_needed,
             plugin_changed,
@@ -686,6 +786,7 @@ async fn check_main(
             release_url: Some(format!("https://github.com/{GITHUB_REPO}/commits/main")),
             asset_name: None,
             asset_url: None,
+            asset_sha256: None,
             repo_available: true,
             gateway_restart_needed,
             plugin_changed,
@@ -745,6 +846,7 @@ async fn check_main(
             .or_else(|| Some(format!("https://github.com/{GITHUB_REPO}/commits/main"))),
         asset_name: None,
         asset_url: None,
+        asset_sha256: None,
         repo_available: false,
         gateway_restart_needed: false,
         plugin_changed: false,
@@ -783,10 +885,13 @@ pub async fn apply_update(
         .await;
     let local_host_id = deploy_status.local_gateway_host_id.as_deref();
 
-    // 1. Standalone Windows installer download + launch (Stable channel).
+    // 1. Standalone Windows installer download + SHA-256 verification + launch (Stable channel).
     if check.mode == "installer" {
         if let (Some(asset_url), Some(asset_name)) = (check.asset_url.clone(), check.asset_name.clone()) {
-            let installer_path = download_installer(&asset_url, &asset_name).await?;
+            let expected_sha256 = check.asset_sha256.clone().ok_or_else(|| {
+                "Release did not provide a verifiable SHA-256 digest for this installer. Download it directly from GitHub Releases instead.".to_string()
+            })?;
+            let installer_path = download_installer(&asset_url, &asset_name, &expected_sha256).await?;
             if !gateway_host_ids.is_empty() {
                 let _ = handoff_companion_gateway_updates(
                     links,
@@ -1047,10 +1152,14 @@ fn prepare_git_checkout(
     }
 }
 
-async fn download_installer(asset_url: &str, asset_name: &str) -> Result<PathBuf, String> {
-    if !asset_url.starts_with("https://") {
-        return Err("Refused non-HTTPS update download URL.".to_string());
-    }
+async fn download_installer(
+    asset_url: &str,
+    asset_name: &str,
+    expected_sha256: &str,
+) -> Result<PathBuf, String> {
+    validate_github_download_url(asset_url)?;
+    let expected_hex = parse_sha256_digest(expected_sha256)
+        .ok_or_else(|| "Missing or invalid SHA-256 digest for installer verification.".to_string())?;
     let clean_name: String = asset_name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
@@ -1088,6 +1197,7 @@ async fn download_installer(asset_url: &str, asset_name: &str) -> Result<PathBuf
     if bytes.is_empty() {
         return Err("Downloaded installer file was empty.".to_string());
     }
+    verify_installer_sha256(&bytes, &expected_hex)?;
     std::fs::write(&dest, &bytes)
         .map_err(|e| format!("Failed to save installer to {}: {e}", dest.display()))?;
     Ok(dest)
@@ -1269,14 +1379,43 @@ mod tests {
             GitHubAsset {
                 name: "Iris_0.2.0_x64_en-US.msi".to_string(),
                 browser_download_url: "https://example.com/iris.msi".to_string(),
+                digest: None,
             },
             GitHubAsset {
                 name: "Iris_0.2.0_x64-setup.exe".to_string(),
                 browser_download_url: "https://example.com/iris-setup.exe".to_string(),
+                digest: Some("sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string()),
             },
         ];
         let picked = select_windows_installer_asset(&assets).unwrap();
         assert_eq!(picked.name, "Iris_0.2.0_x64-setup.exe");
+    }
+
+    #[test]
+    fn parses_and_verifies_installer_sha256_digests() {
+        let payload = b"iris-installer-bytes";
+        let mut hasher = Sha256::new();
+        hasher.update(payload);
+        let expected: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+
+        assert_eq!(parse_sha256_digest(&format!("sha256:{expected}")), Some(expected.clone()));
+        assert_eq!(parse_sha256_digest(&format!("SHA256:{}", expected.to_uppercase())), Some(expected.clone()));
+        assert_eq!(parse_sha256_digest(&format!("{expected}  Iris_0.7.0_x64-setup.exe")), Some(expected.clone()));
+        assert_eq!(parse_sha256_digest("sha256:short"), None);
+        assert_eq!(parse_sha256_digest(""), None);
+
+        assert!(verify_installer_sha256(payload, &format!("sha256:{expected}")).is_ok());
+        let err = verify_installer_sha256(b"tampered", &expected).unwrap_err();
+        assert!(err.contains("SHA-256 verification failed"));
+        assert!(verify_installer_sha256(payload, "").is_err());
+    }
+
+    #[test]
+    fn validates_github_installer_download_urls() {
+        assert!(validate_github_download_url("https://github.com/SmelterLabs/iris/releases/download/v0.7.0/Iris_0.7.0_x64-setup.exe").is_ok());
+        assert!(validate_github_download_url("https://objects.githubusercontent.com/file.exe").is_ok());
+        assert!(validate_github_download_url("http://github.com/SmelterLabs/iris/releases/download/v0.7.0/Iris.exe").is_err());
+        assert!(validate_github_download_url("https://evil.example/Iris.exe").is_err());
     }
 
     #[test]

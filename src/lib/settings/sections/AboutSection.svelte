@@ -7,6 +7,7 @@
     deleteBrowserLeftovers,
     getBrowserLeftovers,
     getDeployStatus,
+    getDiagnosticsSummary,
     openConfigFolder,
     type BrowserLeftovers,
   } from '../../ipc';
@@ -64,6 +65,10 @@
 
   let opening = $state(false);
   let openError = $state<string | null>(null);
+  let copyingDiagnostics = $state(false);
+  let diagnosticsCopied = $state(false);
+  let diagnosticsError = $state<string | null>(null);
+  let diagnosticsCopiedTimer: ReturnType<typeof setTimeout> | null = null;
 
   let checking = $state(false);
   let updating = $state(false);
@@ -101,7 +106,10 @@
     }, 1500);
   }
 
-  onDestroy(stopBuildPoll);
+  onDestroy(() => {
+    stopBuildPoll();
+    if (diagnosticsCopiedTimer) clearTimeout(diagnosticsCopiedTimer);
+  });
 
   async function runCheck(channel: UpdateChannel) {
     checking = true;
@@ -149,6 +157,48 @@
       openError = err instanceof Error ? err.message : String(err);
     } finally {
       opening = false;
+    }
+  }
+
+  async function writeClipboard(text: string): Promise<void> {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    if (typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(area);
+      if (ok) return;
+    }
+    throw new Error(
+      'Could not access the clipboard in this browser. Open Iris over HTTPS or copy from the desktop app.',
+    );
+  }
+
+  async function handleCopyDiagnostics() {
+    if (copyingDiagnostics) return;
+    copyingDiagnostics = true;
+    diagnosticsError = null;
+    diagnosticsCopied = false;
+    try {
+      const text = await getDiagnosticsSummary();
+      await writeClipboard(text);
+      diagnosticsCopied = true;
+      if (diagnosticsCopiedTimer) clearTimeout(diagnosticsCopiedTimer);
+      diagnosticsCopiedTimer = setTimeout(() => {
+        diagnosticsCopied = false;
+      }, 2500);
+    } catch (err) {
+      diagnosticsError = err instanceof Error ? err.message : String(err);
+    } finally {
+      copyingDiagnostics = false;
     }
   }
 </script>
@@ -261,6 +311,25 @@
       </p>
       {#if openError}
         <p class="iris-tint-err mt-2 rounded-lg px-3 py-2 text-xs" role="alert">{openError}</p>
+      {/if}
+    {/snippet}
+  </SettingRow>
+
+  <SettingRow
+    label="Diagnostics"
+    description="Version, platform, connection modes and recent log lines for bug reports. Gateway addresses, keys and file paths are left out."
+  >
+    <button
+      type="button"
+      class="iris-control px-3 py-1.5 text-xs disabled:opacity-50"
+      disabled={copyingDiagnostics}
+      onclick={handleCopyDiagnostics}
+    >
+      {copyingDiagnostics ? 'Copying…' : diagnosticsCopied ? 'Copied!' : 'Copy diagnostics'}
+    </button>
+    {#snippet below()}
+      {#if diagnosticsError}
+        <p class="iris-tint-err mt-2 rounded-lg px-3 py-2 text-xs" role="alert">{diagnosticsError}</p>
       {/if}
     {/snippet}
   </SettingRow>

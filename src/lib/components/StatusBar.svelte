@@ -481,7 +481,7 @@
           {#if tipLines.length > 0}
             {tipLines.join(' · ')}
           {:else}
-            Open Hosts &amp; gateways to inspect the installed bridge plugin.
+            Open Settings → Gateways to inspect the installed bridge plugin.
           {/if}
         </div>
       </button>

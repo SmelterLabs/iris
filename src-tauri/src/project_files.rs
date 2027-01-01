@@ -308,7 +308,7 @@ pub fn parse_remote_listing(raw: &Value, asked_root: &str) -> Option<(String, Ve
 fn describe_gateway_error(err: &GatewayError) -> String {
     match err {
         GatewayError::MissingSecret { .. } => {
-            "No access token is stored for this host. Add one under Settings, Hosts & gateways.".to_string()
+            "No access token is stored for this host. Add one under Settings → Gateways.".to_string()
         }
         GatewayError::Http(_) => "The host did not answer. Check that its gateway is running.".to_string(),
         other => other.to_string(),
