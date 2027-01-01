@@ -15,6 +15,7 @@ import {
   subagentModelName,
   summarizeAgentPane,
   SUBAGENT_FALLBACK_TITLE,
+  subagentTaskTitle,
   subagentTitle,
   summarizeSubagentBatch,
 } from './subagentView';
@@ -668,10 +669,17 @@ describe('cleanSubagentText', () => {
     expect(cleanSubagentText(null)).toBe('');
   });
 
-  it('titles a worker by its cleaned goal, with a fallback', () => {
+  it('titles a worker by its cleaned goal, with a fallback, and omits unknown tasks', () => {
     expect(subagentTitle({ goal: 'Subagent: **Audit** the transport' })).toBe('Audit the transport');
     expect(subagentTitle({ goal: 'Subagent: CONTEXT:' })).toBe(SUBAGENT_FALLBACK_TITLE);
     expect(subagentTitle({ goal: 'Subagent: CONTEXT: #88' })).toBe(SUBAGENT_FALLBACK_TITLE);
+
+    expect(subagentTaskTitle({ goal: 'Subagent: **Audit** the transport' })).toBe('Audit the transport');
+    expect(subagentTaskTitle({ goal: '' })).toBeNull();
+    expect(subagentTaskTitle({ goal: undefined })).toBeNull();
+    expect(subagentTaskTitle({ goal: 'Subagent: CONTEXT:' })).toBeNull();
+    expect(subagentTaskTitle({ goal: 'Subagent: CONTEXT: #88' })).toBeNull();
+    expect(subagentTaskTitle({ goal: SUBAGENT_FALLBACK_TITLE })).toBeNull();
   });
 
   it('cleans thoughts and summaries and translates tool calls into plain English', () => {

@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Lettered lists continue in the message box:** `Shift+Enter` now continues lettered items (`a. `, `A) `) with the next letter, keeping case, punctuation and indentation, rolling over from `z` to `aa` (`Z` to `AA`) and moving following items on when you insert in the middle. Two-letter markers only continue when they carry on a list directly above, so words like `ok. ` or `No) ` never start a list.
 
+### Changed
+
+- **Sub-agents show what each one is for:** pills under a reply show the model name followed by the worker's task (`Fable 5.2 · Audit theme colors for contrast`), while rows in the work pane, the **Agents** tab and the opened worker header show the task on the first line with the model name and status underneath (`Fable 5.2 · Returned · 2 steps`). Two workers on the same model can now be told apart without hovering or clicking, and workers with no known task fall back to the model name as before.
+
 ## [0.8.1] - 2027-01-01
 
 ### Changed

@@ -33,6 +33,7 @@
     subagentDisplayState,
     subagentModelName,
     subagentStatusLabel,
+    subagentTaskTitle,
   } from '../subagentView';
   import { formatDuration, formatToolArgs, formatToolResult } from '../transcript';
   import type { PersistedMessage } from '../types';
@@ -374,6 +375,8 @@
 
   const look = $derived(worker ? subagentDisplayState(worker) : 'returned');
   const liveWorker = $derived(worker ? isSubagentActive(worker.status) : false);
+  const headerModel = $derived(worker ? subagentModelName(worker) : '');
+  const headerTask = $derived(worker ? subagentTaskTitle(worker) : null);
   const view = $derived(
     worker ? buildSubagentStream(worker, messages, { complete: olderCursor === null }) : null,
   );
@@ -715,7 +718,9 @@
     style="{worker
       ? modelTintStyle(modelTint(worker.model, { provider: worker.provider }))
       : ''}"
-    aria-label={worker ? `Sub-agent stream: ${subagentModelName(worker)}` : 'Sub-agent stream'}
+    aria-label={worker
+      ? `Sub-agent stream: ${headerModel}${headerTask ? `: ${headerTask}` : ''}`
+      : 'Sub-agent stream'}
     inert={!open}
     data-stream-pane
     data-open={open ? 'true' : 'false'}
@@ -732,10 +737,20 @@
           decorative
         />
         <div class="iris-stream-who">
-          <div class="iris-stream-name text-scaled-[13.5px]" data-stream-model>{subagentModelName(worker)}</div>
-          <div class="iris-stream-status text-scaled-[11px]" data-stream-status data-subagent-state={look}>
+          {#if headerTask}
+            <div class="iris-stream-name text-scaled-[13.5px]" data-stream-task-title title={headerTask}>
+              {headerTask}
+            </div>
+          {:else}
+            <div class="iris-stream-name text-scaled-[13.5px]" data-stream-model>{headerModel}</div>
+          {/if}
+          <div class="iris-stream-status text-scaled-[11px]">
             <span class="iris-stream-dot iris-stream-dot-{look}" data-step-motion aria-hidden="true"></span>
-            <span>{statusLine}</span>
+            {#if headerTask}
+              <span class="iris-stream-status-model" data-stream-model>{headerModel}</span>
+              <span class="iris-stream-status-sep" aria-hidden="true">·</span>
+            {/if}
+            <span class="iris-stream-status-text" data-stream-status data-subagent-state={look}>{statusLine}</span>
           </div>
         </div>
         <button
@@ -1071,9 +1086,22 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    min-width: 0;
     margin-top: 2px;
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
+  }
+  .iris-stream-status-model {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .iris-stream-status-sep,
+  .iris-stream-status-text {
+    flex: none;
+    white-space: nowrap;
   }
   .iris-stream-dot {
     flex: none;

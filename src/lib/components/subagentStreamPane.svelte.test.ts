@@ -198,7 +198,7 @@ describe('SubagentStreamPane', () => {
     expect(view.api.getTail).not.toHaveBeenCalled();
   });
 
-  it('opens from a pill on that sub-agent, with its model, status and elapsed time', async () => {
+  it('opens from a pill on that sub-agent, with its task, model, status and elapsed time', async () => {
     const view = render([worker(), returned()]);
     click(pill('sub-a'));
     await settle();
@@ -206,14 +206,30 @@ describe('SubagentStreamPane', () => {
     expect(isOpen()).toBe(true);
     expect(document.querySelectorAll('[data-agents-tab] [data-stream-pane]')).toHaveLength(1);
     expect(shownWorker()).toBe('sub-a');
+    expect(q('[data-stream-task-title]')?.textContent?.trim()).toBe('Audit transport reconnect logic');
+    expect(q('[data-stream-task-title]')?.getAttribute('title')).toBe('Audit transport reconnect logic');
     expect(q('[data-stream-model]')?.textContent).toBe('Opus 5.5');
     expect(q('[data-stream-status]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Working · 8s');
+    expect(stream().getAttribute('aria-label')).toBe(
+      'Sub-agent stream: Opus 5.5: Audit transport reconnect logic',
+    );
     // The header's logo orbits while the worker runs.
     expect(stream().querySelector('header [data-working="true"]')).not.toBeNull();
     expect(view.api.getTranscript).toHaveBeenCalledTimes(1);
     expect(view.api.getTranscript).toHaveBeenCalledWith('agent-alpha', 'sess-1', 'sub-a', 200, null);
     expect(q('[data-stream-task]')?.textContent).toContain('Task for sub-a');
     expect(q('[data-stream-reasoning]')?.textContent?.trim()).toBe('Start with the transport module.');
+  });
+
+  it('shows the model name on the first line of the stream header when a worker has no known task', async () => {
+    render([worker({ goal: 'Subagent: CONTEXT: #88' })]);
+    click(pill('sub-a'));
+    await settle();
+
+    expect(q('[data-stream-task-title]')).toBeNull();
+    expect(q('.iris-stream-name[data-stream-model]')?.textContent).toBe('Opus 5.5');
+    expect(q('[data-stream-status]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Working · 8s');
+    expect(stream().getAttribute('aria-label')).toBe('Sub-agent stream: Opus 5.5');
   });
 
   it('opens from a row of the agent pane, without moving the floating list', async () => {
