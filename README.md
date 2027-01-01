@@ -60,16 +60,15 @@ Iris is a client, not a bundled model or agent server. Your Hermes gateways run 
 - **Made for touch:** Every screen fits a phone, with thumb-sized controls, long-press and **⋮** menus, large approval buttons, dialogs that stay above the keyboard, and a **Status** page for gateways, GPUs, account usage, and versions.
 - **Security by default:** Gateway bearer tokens stay in your OS credential store, are tied to the host address you saved them for, and never touch browser `localStorage` or the frontend webview; paired browsers authenticate with device-bound keys; external media in replies waits for a click; and sensitive files (`.env`, SSH/cloud keys, Hermes and Iris secrets, `.git`, and links to network shares) are refused across previews, diffs, downloads, and file listings.
 
-## What's new in v0.8.0
+## What's new in v0.8.1
 
-- **Iris for Mac and Linux (beta):** the same desktop app, now with downloads for Apple Silicon Macs and recent Linux systems.
-- **A calmer, slimmer chat:** a smaller message box, one floating panel for sub-agents and background tasks instead of two, and a status bar that shows only what it knows.
-- **Remote gateways work like local ones:** connect to a current Hermes on another computer over HTTPS and get live updates, message search, sub-agents, and mid-turn questions there too.
-- **Setup that tells you what is missing:** a new chat lists the steps still open, such as starting the gateway or signing in to a provider, each with a button that does it.
-- **Reply to a finished sub-agent:** ask a follow-up in the same conversation instead of starting a new worker.
-- **Safer updates:** Iris verifies a Windows update before running it, and **Copy diagnostics** gives you a bug report without addresses, keys, or paths.
+- **Linux works from the applications menu:** installing the bridge plugin, restarting the gateway, desktop alerts, and pasting a copied file now work there.
+- **A restarted gateway is noticed right away,** instead of a long "Stopping gateway" followed by a false error.
+- **Files and Changes keep up with the agent:** the file list refreshes after each turn, and files a command changed or deleted are pointed out.
+- **Copied replies keep their formatting** in mail and documents.
+- **Report a problem** in **Updates & about** takes you to the right place.
 
-See the [changelog](CHANGELOG.md) and [Releases](https://github.com/SmelterLabs/iris/releases) for full v0.8.0 notes and earlier releases.
+See the [changelog](CHANGELOG.md) and [Releases](https://github.com/SmelterLabs/iris/releases) for full v0.8.1 notes and earlier releases, including Iris for Mac and Linux in v0.8.0.
 
 ## Install and first steps
 
@@ -78,7 +77,7 @@ See the [changelog](CHANGELOG.md) and [Releases](https://github.com/SmelterLabs/
 Want to click around first? **[Try the live demo](https://smelterlabs.github.io/iris/)** in your browser — it runs on sample data with no install, gateway, or account required. Ready to install? The [1-page Quickstart](docs/quickstart.md) takes about five minutes.
 
 1. Have a running local [Hermes Agent](https://hermes-agent.nousresearch.com/docs) gateway (native connection works out of the box), a remote HTTPS Hermes gateway (`webapp.enabled: true` on port `9120` or an HTTPS reverse proxy, plus its `~/.hermes/webapp/session-token`), or an older remote `:8642` gateway's address and API key. A model must be available on the gateway to get a reply.
-2. Download Iris from [Releases](https://github.com/SmelterLabs/iris/releases) — **Iris_0.8.0_x64-setup.exe** for Windows, **Iris_0.8.0_aarch64.dmg** for Mac, or **Iris_0.8.0_amd64.deb** / **Iris_0.8.0_amd64.AppImage** for Linux — and follow the [install steps](docs/quickstart.md#1-install-iris); Windows and macOS ask you to confirm the first start. Already have Iris? Click **Update available** inside it. Want Iris on your phone too? Once it runs on your computer, see [Use your own Iris from a phone or tablet](USER-GUIDE.md#use-your-own-iris-from-a-phone-or-tablet). Using someone else's `iris-web` server instead? Open the private address its operator gave you.
+2. Download Iris from [Releases](https://github.com/SmelterLabs/iris/releases) — **Iris_0.8.1_x64-setup.exe** for Windows, **Iris_0.8.1_aarch64.dmg** for Mac, or **Iris_0.8.1_amd64.deb** / **Iris_0.8.1_amd64.AppImage** for Linux — and follow the [install steps](docs/quickstart.md#1-install-iris); Windows and macOS ask you to confirm the first start. Already have Iris? Click **Update available** inside it. Want Iris on your phone too? Once it runs on your computer, see [Use your own Iris from a phone or tablet](USER-GUIDE.md#use-your-own-iris-from-a-phone-or-tablet). Using someone else's `iris-web` server instead? Open the private address its operator gave you.
 3. In **Settings → Gateways**, review **Local Gateway** or add a remote gateway, test the connection, and save it. In **Agents** and **Projects**, verify your agents and project folders.
 4. Start in the new chat (or choose **Sessions → + New**), pick the agent, folder, model, and effort level, and send a message. See the [Quickstart](docs/quickstart.md) or [First conversation](USER-GUIDE.md#first-conversation) for the full setup.
 
@@ -103,6 +102,6 @@ For an installable build, a web-only server, or an isolated test instance, see t
 - [Security policy](SECURITY.md) — vulnerability reporting and security architecture
 - [Changelog](CHANGELOG.md) — release history
 
-The guides on this branch describe current development; browse a release tag (such as [`v0.8.0`](https://github.com/SmelterLabs/iris/tree/v0.8.0)) for an exact match to a published installer.
+The guides on this branch describe current development; browse a release tag (such as [`v0.8.1`](https://github.com/SmelterLabs/iris/tree/v0.8.1)) for an exact match to a published installer.
 
 Licensed under the [MIT License](LICENSE).
