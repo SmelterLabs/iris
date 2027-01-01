@@ -58,8 +58,8 @@ jobs:
       - name: Open each one
         run: |
           opens() {
-            export IRIS_CONFIG_PATH="$RUNNER_TEMP/$1/config.json"
-            mkdir -p "$RUNNER_TEMP/$1"; shift
+            export IRIS_CONFIG_PATH="$RUNNER_TEMP/config-$1/config.json"
+            mkdir -p "$RUNNER_TEMP/config-$1"; shift
             "$@" & local app=$!
             sleep 20
             kill -0 "$app"

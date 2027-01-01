@@ -135,6 +135,23 @@ def test_each_installer_is_unpacked_with_its_own_tool(
     assert check.main([str(tmp_path / name)]) == 1
 
 
+@pytest.mark.parametrize("name", ["iris.deb", "Iris.AppImage", "Iris.dmg"])
+def test_only_the_libraries_of_a_linux_package_are_left_out(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / name).write_bytes(b"")
+    names = ["libgtk-3.so.0"]
+
+    def unpack(_: Path, out: Path) -> None:
+        (out / "iris").write_bytes(b"")
+        (out / names[0]).write_bytes(b"/home/alex/a.c")
+
+    monkeypatch.setattr(check, "unpack", unpack)
+    assert check.main([str(tmp_path / name)]) == (1 if name.endswith(".dmg") else 0)
+    names[0] = "iris-helper"
+    assert check.main([str(tmp_path / name)]) == 1
+
+
 def test_a_release_needs_exactly_one_file_of_each_kind(tmp_path: Path) -> None:
     kinds = {"deb": "*.deb", "appimage": "*.AppImage"}
     for kind in kinds:

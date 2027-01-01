@@ -18,6 +18,9 @@ Two things count as a leak, in UTF-8 or UTF-16, in any letter case, with either 
   - any other user profile path (`C:\\Users\\<name>`, `/home/<name>/`, `/Users/<name>/`), so an
     installer built on another machine can be checked too.
 
+The shared libraries in a Linux package are left out: Iris builds none, and those the packager adds
+are published by other projects, with their authors' folders in them.
+
 Exit status: 0 clean, 1 a path was found, 2 the check could not be carried out.
 """
 
@@ -32,6 +35,7 @@ import tarfile
 import tempfile
 import zlib
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -172,9 +176,16 @@ def scan_archive(archive: Path, folders: list[Path]) -> tuple[int, dict[str, Cou
     return count, hits
 
 
-def scan_folder(folder: Path, folders: list[Path]) -> tuple[int, dict[str, Counter[str]]]:
+def _shared_library(path: Path) -> bool:
+    return ".so" in path.suffixes
+
+
+def scan_folder(
+    folder: Path, folders: list[Path], skip: Callable[[Path], bool] = lambda _: False
+) -> tuple[int, dict[str, Counter[str]]]:
     # A link is scanned where it points, if that is inside the folder.
     files = [p for p in sorted(folder.rglob("*")) if p.is_file() and not p.is_symlink()]
+    files = [path for path in files if not skip(path)]
     if not files:
         raise CheckError(f"nothing to check in {folder}")
     hits = {
@@ -192,8 +203,12 @@ def check(target: Path, folders: list[Path]) -> bool:
     elif target.is_file() and target.suffix.lower() in INSTALLERS:
         with tempfile.TemporaryDirectory(prefix="iris-installer-") as temporary:
             unpack(target, Path(temporary))
-            count, hits = scan_folder(Path(temporary), folders)
-        if found := find_paths(target.read_bytes(), folders):
+            linux = target.suffix.lower() in {".deb", ".appimage"}
+            skip = _shared_library if linux else lambda _: False
+            count, hits = scan_folder(Path(temporary), folders, skip)
+        # An AppImage is those same files again, the libraries among them.
+        raw = b"" if target.suffix.lower() == ".appimage" else target.read_bytes()
+        if found := find_paths(raw, folders):
             hits[target.name] = found
     elif target.is_file() and target.name.lower().endswith(".tar.gz"):
         count, hits = scan_archive(target, folders)
