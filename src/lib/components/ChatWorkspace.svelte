@@ -3458,7 +3458,7 @@
       Array.from(data.items).some((item) => item.kind === 'file') ||
       // Of files copied in a Linux file manager the webview gives only the paths, as text. Rust
       // can tell them from a path that was copied as text, and then returns that text.
-      (!inBrowser && /^(\/[^/\n]+\/.+\n?)+$/.test(data.getData('text/plain').replaceAll('\r', '')));
+      (!inBrowser && data.getData('text/plain').trim().split(/\r?\n/).every((line) => /^\/[^/]+\/./.test(line)));
     if (hasFiles) {
       e.preventDefault();
       composerError = null;
