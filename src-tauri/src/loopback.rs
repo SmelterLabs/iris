@@ -1327,4 +1327,86 @@ mod tests {
         mixed_srv.await.unwrap();
         blocked_srv.await.unwrap();
     }
+
+    #[tokio::test]
+    async fn diag_reproduce_failure_and_verify_socket_guard() {
+        use crate::sandboxes::{probe_sandbox, SandboxProbeOutcome};
+        use crate::workspace_settings::{probe_connection, ConnectionOutcome};
+        use tokio::net::TcpSocket;
+
+        let client = configure_client(
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(4))
+                .timeout(Duration::from_secs(8)),
+        )
+        .build()
+        .unwrap();
+
+        // 1. Reproduce exact failure via unbound 127.0.0.1 collision on a [::1] listener's port.
+        let v6 = TcpListener::bind("[::1]:0").await.unwrap();
+        let port = v6.local_addr().unwrap().port();
+        let base = format!("http://localhost:{port}");
+        let server = serve_n_ok(v6, 4).await;
+        let conn = probe_connection(&client, &base, None).await;
+        assert_eq!(conn.outcome, ConnectionOutcome::Healthy, "probe_connection before collision: {conn:?}");
+
+        // Simulate a parallel test binding 127.0.0.1:<port> and closing an accepted socket (or dropping).
+        let collider = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).await.unwrap();
+        let collider_task = tokio::spawn(async move {
+            if let Ok((sock, _)) = collider.accept().await {
+                drop(sock);
+            }
+        });
+        let sb = probe_sandbox(&base, None).await;
+        eprintln!("COLLISION_REPRO: {sb:?}");
+        assert_eq!(sb.outcome, SandboxProbeOutcome::Unreachable);
+        assert_eq!(
+            sb.message,
+            "The sandbox could not be reached. Check the address and that the sandbox is running."
+        );
+        collider_task.await.unwrap();
+        server.abort();
+
+        // 2. Verify TcpSocket bind-without-listen reserves the other family while staying refused & non-LISTEN.
+        let v6 = TcpListener::bind("[::1]:0").await.unwrap();
+        let p = v6.local_addr().unwrap().port();
+        let v4_guard = TcpSocket::new_v4().unwrap();
+        v4_guard.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, p))).unwrap();
+
+        let dup = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, p))).await;
+        eprintln!("DUP_V4_BIND_ERR: {:?}", dup.as_ref().err().map(|e| e.kind()));
+        assert!(dup.is_err(), "bound TcpSocket must block TcpListener::bind on the same IP:port");
+
+        #[cfg(windows)]
+        {
+            eprintln!("WIN_TABLE_V4_GUARD: {:?}", tcp_table_may_listen(SocketAddr::from((Ipv4Addr::LOCALHOST, p))));
+            eprintln!("WIN_FAMILIES_V4_GUARD: {:?}", listening_families(p));
+            assert_eq!(tcp_table_may_listen(SocketAddr::from((Ipv4Addr::LOCALHOST, p))), Some(false));
+            assert_eq!(listening_families(p), Some((false, true)));
+        }
+
+        let conn_err = TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, p))).await.unwrap_err();
+        eprintln!("CONNECT_V4_GUARD_ERR: {:?}", conn_err.kind());
+        assert_eq!(conn_err.kind(), io::ErrorKind::ConnectionRefused);
+
+        drop(v4_guard);
+        drop(v6);
+
+        // 3. Same check for v6_guard when v4 is listening, and both guards for a closed port.
+        let v4 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p4 = v4.local_addr().unwrap().port();
+        let v6_guard = TcpSocket::new_v6().unwrap();
+        v6_guard.bind(SocketAddr::from((Ipv6Addr::LOCALHOST, p4))).unwrap();
+        assert!(TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, p4))).await.is_err());
+        #[cfg(windows)]
+        {
+            assert_eq!(tcp_table_may_listen(SocketAddr::from((Ipv6Addr::LOCALHOST, p4))), Some(false));
+            assert_eq!(listening_families(p4), Some((true, false)));
+        }
+        let conn6_err = TcpStream::connect(SocketAddr::from((Ipv6Addr::LOCALHOST, p4))).await.unwrap_err();
+        assert_eq!(conn6_err.kind(), io::ErrorKind::ConnectionRefused);
+        drop(v6_guard);
+        drop(v4);
+    }
 }
