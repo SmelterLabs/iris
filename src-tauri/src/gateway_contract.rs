@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 pub const CONTRACT_TITLE: &str = "Hermes TUI/Desktop gateway";
 pub const CONTRACT_OPENRPC_VERSION: &str = "1.3.2";
 pub const CONTRACT_VERSION: &str = "1";
-pub const CONTRACT_SHA256: &str = "0611953bacfb05cdcae22104a5450f59d4592505efc51ad930842f3a85cf9c7b";
+pub const CONTRACT_SHA256: &str = "b33c2b39278c5d6816c6e54fae22fe38f1173d1b720b76da5b250b1632353291";
 pub const SURFACE_FINGERPRINT: &str = "2ea2bea585976c03a993ef2741996084173eea03a2b0b9345a088fc2fbf4da71";
 
 pub const REQUIRED_CAPABILITIES: &[&str] = &[
@@ -72,6 +72,7 @@ pub const GATEWAY_EVENT_TYPES: &[&str] = &[
     "pet.hatch.progress",
     "platforms.changed",
     "plugin.card",
+    "plugins.changed",
     "preview.close",
     "preview.open",
     "preview.restart.complete",
@@ -82,6 +83,7 @@ pub const GATEWAY_EVENT_TYPES: &[&str] = &[
     "reaction",
     "reasoning.available",
     "reasoning.delta",
+    "reasoning.started",
     "request.cancel",
     "review.summary",
     "session.control.update",
@@ -110,6 +112,7 @@ pub const GATEWAY_EVENT_TYPES: &[&str] = &[
     "tool.output_risk",
     "tool.progress",
     "tool.start",
+    "turn.finishing",
     "voice.interrupted",
     "voice.partial",
     "voice.status",
@@ -214,6 +217,8 @@ pub struct ClientHelloParams {
     pub session_epochs: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_profiles: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_budget_bytes: Option<i64>,
 }
 
 /// Generated from OpenRPC schema `CanonicalCreateParams`.
@@ -350,6 +355,8 @@ pub struct PromptSubmitParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_aside: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hud_origin: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_preview: Option<String>,
@@ -367,6 +374,8 @@ pub struct PromptSubmitParams {
     pub clarify_batch: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observe_computer: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic: Option<bool>,
 }
 
 /// Generated from OpenRPC schema `CanonicalApprovalParams`.
@@ -529,6 +538,8 @@ pub struct SessionEventsSinceParams {
     pub last_seen: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_epoch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<i64>,
 }
 
 /// Generated from OpenRPC schema `ImageAttachBytesParams`.
