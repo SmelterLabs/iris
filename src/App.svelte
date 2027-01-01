@@ -151,6 +151,7 @@
     isCoalescableStreamDelta,
   } from './lib/streamCoalescer';
   import {
+    keepAlertsAllowed,
     parseMutedAlerts,
     raiseAlert,
     windowInFront,
@@ -4214,6 +4215,8 @@
     })();
     return bootstrapPromise;
   }
+
+  onMount(keepAlertsAllowed);
 
   onMount(async () => {
     // Requests of an earlier run may have been settled since; those still open are raised anew.
