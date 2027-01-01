@@ -1013,27 +1013,11 @@ select optgroup {
     inset 0 1px 0 var(--glass-edge);
 }
 
-/* The message box: a solid sheet with an accent edge. Nothing here clips, because the resize
-   handle stands on the edge; the bar rounds its own lower corners. */
+/* The message box. Nothing here clips, because the resize handle stands on the edge. */
 .iris-composer {
   --iris-composer-pad: 10px;
   padding: var(--iris-composer-pad) var(--iris-composer-pad) 0;
-  border: 1.5px solid transparent;
-  border-radius: 18px;
-  background:
-    linear-gradient(var(--glass-option-bg), var(--glass-option-bg)) padding-box,
-    linear-gradient(120deg, var(--accent), var(--info) 60%, var(--accent-hover)) border-box;
-  box-shadow:
-    0 18px 40px -20px var(--glass-lift),
-    0 0 26px -12px var(--accent);
-  transition: box-shadow var(--g-ease);
-}
-
-.iris-composer:focus-within {
-  box-shadow:
-    0 18px 40px -20px var(--glass-lift),
-    0 0 0 1px var(--glass-input-focus),
-    0 0 30px -8px var(--accent);
+  transition: border-color var(--g-ease), box-shadow var(--g-ease);
 }
 
 .iris-composer textarea::placeholder {
@@ -1041,42 +1025,13 @@ select optgroup {
   opacity: 1;
 }
 
-.iris-composer [data-composer-bar] {
-  margin: 4px calc(-1 * var(--iris-composer-pad)) 0;
-  padding: 8px;
-  border-top: 1px solid var(--glass-hairline);
-  border-radius: 0 0 16px 16px;
-  background: var(--glass-wash);
-}
-
-/* Attach, agent, folder, model and speed: one strip of cells, each with its name above. */
-.iris-composer:not(.iris-composer-one-line) [data-composer-setup] {
-  gap: 0;
-  border-radius: 11px;
-  background: var(--glass-wash);
-  box-shadow: inset 0 0 0 1px var(--glass-hairline-strong);
+.iris-composer [data-composer-setup] [data-picker-trigger-effort] {
+  color: var(--text-muted);
 }
 
 .iris-composer:not(.iris-composer-one-line) [data-composer-setup] > * {
   position: relative;
-  min-height: calc(42px * var(--iris-text-scale, 1));
-  padding: calc(17px * var(--iris-text-scale, 1)) 11px calc(4px * var(--iris-text-scale, 1));
-  border-radius: 0;
-  color: var(--ink);
-  font-size: calc(12px * var(--iris-text-scale, 1));
   font-weight: 500;
-}
-
-.iris-composer:not(.iris-composer-one-line) [data-composer-setup] > * + * {
-  border-left: 1px solid var(--glass-hairline-strong);
-}
-
-.iris-composer:not(.iris-composer-one-line) [data-composer-setup] > :first-child {
-  border-radius: 11px 0 0 11px;
-}
-
-.iris-composer:not(.iris-composer-one-line) [data-composer-setup] > :last-child {
-  border-radius: 0 11px 11px 0;
 }
 
 .iris-composer:not(.iris-composer-one-line) [data-composer-setup] > .iris-control {
@@ -1092,96 +1047,117 @@ select optgroup {
   box-shadow: none;
 }
 
-.iris-composer:not(.iris-composer-one-line) [data-composer-setup] > :is([data-attach-trigger], [role='status']) {
-  padding-block: 0;
-  align-self: stretch;
-}
-
 .iris-composer:not(.iris-composer-one-line) [data-composer-setup] > [role='status'] {
   display: inline-flex;
   align-items: center;
 }
 
-.iris-composer:not(.iris-composer-one-line) [data-composer-setup] > [data-fast-toggle] {
-  min-width: calc(58px * var(--iris-text-scale, 1));
-  text-align: left;
-}
-
-.iris-composer:not(.iris-composer-one-line)
-  :is([data-session-agent], [data-session-folder], [data-model-picker-trigger], [data-fast-toggle])::before {
-  position: absolute;
-  top: calc(5px * var(--iris-text-scale, 1));
-  left: 11px;
-  color: var(--text-muted);
-  font-size: calc(10px * var(--iris-text-scale, 1));
-  line-height: 1.1;
-}
-
-.iris-composer:not(.iris-composer-one-line) [data-session-agent]::before {
-  content: 'Agent';
-}
-
-.iris-composer:not(.iris-composer-one-line) [data-session-folder]::before {
-  content: 'Folder';
-}
-
-.iris-composer:not(.iris-composer-one-line)
-  [data-composer-setup]
-  > [data-session-folder][data-folder-certainty='requested']
-  [data-folder-requested-badge] {
-  position: absolute;
-  top: calc(3.5px * var(--iris-text-scale, 1));
-  left: calc(46px * var(--iris-text-scale, 1));
-  max-width: calc(100% - 54px * var(--iris-text-scale, 1));
-  padding-block: 0;
-  font-size: calc(9px * var(--iris-text-scale, 1));
-  line-height: 1.25;
-}
-
-.iris-composer:not(.iris-composer-one-line) [data-model-picker-trigger]::before {
-  content: 'Model';
-}
-
-.iris-composer:not(.iris-composer-one-line) [data-fast-toggle]::before {
-  content: 'Speed';
-}
-
-.iris-composer [data-composer-setup] [data-picker-trigger-effort] {
-  color: var(--text-muted);
-}
-
+/* Beside a pointer: a calm sheet whose edge lights up while you write, and one quiet row of
+   controls in it. A finger gets the same row at its own size. */
 @media (min-width: 768px) and (min-height: 500px) {
-  .iris-composer [data-composer-actions] > :is(.iris-btn-primary, .iris-btn-info, .iris-btn-danger) {
-    min-height: calc(42px * var(--iris-text-scale, 1));
-    padding-inline: calc(18px * var(--iris-text-scale, 1));
-    border-radius: 11px;
-    font-size: calc(13px * var(--iris-text-scale, 1));
-    font-weight: 600;
+  .iris-composer {
+    --iris-composer-control: calc(26px * var(--iris-text-scale, 1));
+    --iris-composer-pad: 9px;
+    padding-bottom: 7px;
+    border: 1px solid var(--glass-hairline-strong);
+    border-radius: 14px;
+    background: var(--glass-option-bg);
+    box-shadow: 0 10px 26px -18px var(--glass-lift);
   }
 
-  /* One button more while an approval waits: closer together, so that Stop stays on the line. */
-  .iris-composer [data-composer-actions]:has([data-deny-send-button]) > :is(.iris-btn-primary, .iris-btn-info, .iris-btn-danger) {
-    padding-inline: calc(11px * var(--iris-text-scale, 1));
+  .iris-composer:focus-within {
+    border-color: var(--glass-input-focus);
+    box-shadow:
+      0 0 0 1px var(--accent-soft),
+      0 12px 28px -16px var(--glass-lift);
+  }
+
+  .iris-composer [data-composer-bar] {
+    margin-top: 4px;
+    gap: 6px;
+  }
+
+  .iris-composer [data-composer-setup] {
+    gap: 2px;
+  }
+
+  .iris-composer [data-composer-setup] > * {
+    min-height: var(--iris-composer-control);
+    padding: 0 7px;
+    border-radius: 7px;
+    font-size: calc(11.5px * var(--iris-text-scale, 1));
+  }
+
+  .iris-composer [data-composer-setup] > [data-attach-trigger] {
+    width: var(--iris-composer-control);
+    padding: 0;
+  }
+
+  .iris-composer [data-composer-setup] > .iris-control:not(.iris-control-active, [data-model-picker-trigger], [data-session-agent]):not(:hover) {
+    color: var(--text-muted);
+  }
+
+  /* A hairline before who works and before what they think with. */
+  .iris-composer [data-composer-setup] > :is([data-session-agent], [data-model-picker-trigger]) {
+    margin-left: 7px;
+  }
+
+  .iris-composer :is([data-session-agent], [data-model-picker-trigger])::before {
+    content: '';
+    position: absolute;
+    top: calc(50% - 6px);
+    left: -5px;
+    width: 1px;
+    height: 12px;
+    background: var(--glass-hairline-strong);
+  }
+
+  .iris-composer [data-composer-actions] {
+    gap: 5px;
+  }
+
+  .iris-composer [data-composer-actions] > :is(.iris-btn-primary, .iris-btn-info, .iris-btn-danger) {
+    min-height: var(--iris-composer-control);
+    padding-inline: calc(9px * var(--iris-text-scale, 1));
+    border-radius: 7px;
+    font-size: calc(11.5px * var(--iris-text-scale, 1));
   }
 
   .iris-composer [data-composer-actions] > [data-voice-start] {
-    width: calc(36px * var(--iris-text-scale, 1));
-    height: calc(36px * var(--iris-text-scale, 1));
+    width: var(--iris-composer-control);
+    height: var(--iris-composer-control);
+  }
+
+  /* The one filled circle of the row: send. */
+  .iris-composer [data-composer-actions] > [data-send-circle] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: calc(var(--iris-composer-control) + 2px);
+    height: calc(var(--iris-composer-control) + 2px);
+    padding: 0;
+    border-radius: var(--g-radius-pill);
+  }
+
+  @media (pointer: coarse) {
+    .iris-composer {
+      --iris-composer-control: 44px;
+    }
   }
 }
 
-/* The strip asks for the width at which its names can be read, or less when they are short.
-   Where the bar has no room for that beside the buttons, they take a second line. Within the
-   strip the folder's name shortens before the agent's and the model's. */
+/* The settings ask for the width at which their names can be read, or less when they are short.
+   Where the bar has no room for that beside the buttons, they take a second line. Among the
+   settings the folder's name shortens before the agent's and the model's. */
 @media (min-width: 640px) {
   .iris-composer:not(.iris-composer-one-line) [data-composer-setup] {
     flex: 1 1 auto;
-    width: calc(24rem * var(--iris-text-scale, 1));
+    width: calc(22rem * var(--iris-text-scale, 1));
     max-width: max-content;
   }
 
   .iris-composer:not(.iris-composer-one-line) [data-composer-setup] > [data-model-picker-trigger] {
-    min-width: calc(110px * var(--iris-text-scale, 1));
+    min-width: calc(86px * var(--iris-text-scale, 1));
   }
 
   .iris-composer:not(.iris-composer-one-line) [data-composer-setup] > [data-session-agent] {
@@ -1201,28 +1177,108 @@ select optgroup {
   }
 }
 
-/* The cells of a phone: closer together, and 48px for a thumb. */
+/* On a phone: a sheet with an accent edge, and the settings as one strip of cells, 48px for a
+   thumb, each with its name above. */
 @media (max-width: 767.98px), (max-height: 499.98px) {
+  .iris-composer {
+    border: 1.5px solid transparent;
+    border-radius: 18px;
+    background:
+      linear-gradient(var(--glass-option-bg), var(--glass-option-bg)) padding-box,
+      linear-gradient(120deg, var(--accent), var(--info) 60%, var(--accent-hover)) border-box;
+    box-shadow:
+      0 18px 40px -20px var(--glass-lift),
+      0 0 26px -12px var(--accent);
+  }
+
+  .iris-composer:focus-within {
+    box-shadow:
+      0 18px 40px -20px var(--glass-lift),
+      0 0 0 1px var(--glass-input-focus),
+      0 0 30px -8px var(--accent);
+  }
+
+  .iris-composer [data-composer-bar] {
+    margin: 4px calc(-1 * var(--iris-composer-pad)) 0;
+    padding: 8px;
+    border-top: 1px solid var(--glass-hairline);
+    border-radius: 0 0 16px 16px;
+    background: var(--glass-wash);
+  }
+
+  .iris-composer:not(.iris-composer-one-line) [data-composer-setup] {
+    gap: 0;
+    border-radius: 11px;
+    background: var(--glass-wash);
+    box-shadow: inset 0 0 0 1px var(--glass-hairline-strong);
+  }
+
   .iris-composer:not(.iris-composer-one-line) [data-composer-setup] > * {
     min-height: 48px;
     padding: 20px 8px 4px;
+    border-radius: 0;
+    color: var(--ink);
     font-size: min(12.5px * var(--iris-text-scale, 1), 15px);
+  }
+
+  .iris-composer:not(.iris-composer-one-line) [data-composer-setup] > * + * {
+    border-left: 1px solid var(--glass-hairline-strong);
+  }
+
+  .iris-composer:not(.iris-composer-one-line) [data-composer-setup] > :first-child {
+    border-radius: 11px 0 0 11px;
+  }
+
+  .iris-composer:not(.iris-composer-one-line) [data-composer-setup] > :last-child {
+    border-radius: 0 11px 11px 0;
+  }
+
+  .iris-composer:not(.iris-composer-one-line) [data-composer-setup] > :is([data-attach-trigger], [role='status']) {
+    padding-block: 0;
+    align-self: stretch;
+  }
+
+  .iris-composer:not(.iris-composer-one-line) [data-composer-setup] > [data-fast-toggle] {
+    min-width: calc(58px * var(--iris-text-scale, 1));
   }
 
   .iris-composer:not(.iris-composer-one-line)
     :is([data-session-agent], [data-session-folder], [data-model-picker-trigger], [data-fast-toggle])::before {
+    position: absolute;
     top: 6px;
     left: 8px;
+    color: var(--text-muted);
     font-size: 10px;
+    line-height: 1.1;
+  }
+
+  .iris-composer:not(.iris-composer-one-line) [data-session-agent]::before {
+    content: 'Agent';
+  }
+
+  .iris-composer:not(.iris-composer-one-line) [data-session-folder]::before {
+    content: 'Folder';
+  }
+
+  .iris-composer:not(.iris-composer-one-line) [data-model-picker-trigger]::before {
+    content: 'Model';
+  }
+
+  .iris-composer:not(.iris-composer-one-line) [data-fast-toggle]::before {
+    content: 'Speed';
   }
 
   .iris-composer:not(.iris-composer-one-line)
     [data-composer-setup]
     > [data-session-folder][data-folder-certainty='requested']
     [data-folder-requested-badge] {
+    position: absolute;
     top: 4.5px;
     left: 42px;
     max-width: calc(100% - 48px);
+    padding-block: 0;
+    font-size: calc(9px * var(--iris-text-scale, 1));
+    line-height: 1.25;
   }
 
   .iris-composer:not(.iris-composer-one-line) [data-composer-setup] > [data-model-picker-trigger] {
