@@ -313,7 +313,7 @@ In a phone-sized window (narrower than 768 pixels, or shorter than 500, which is
 
 ### Sending a message
 
-Type in the message box at the bottom of the chat (in the middle of a new one) and press `Enter` (or click **Send**). `Shift+Enter` starts a new line without sending.
+Type in the message box at the bottom of the chat (in the middle of a new one) and press `Enter` (or click **Send**, the round arrow button). `Shift+Enter` starts a new line without sending.
 
 - **While it is on its way** your message appears at once with the status **Sending**. If the gateway refuses it, your text and attachments come back into the box with the reason above it.
 - **A brand-new session** is created on the gateway with its first message. Until then you can still change its agent and folder beside the message box. Sidebar **+ New**, `Ctrl+N`, `Ctrl+K` New Session, and the phone **+** button all resolve the same target agent (respecting your active agent chip and project defaults), and new chats show the resolved target (`host › agent` when several hosts are configured) beside **Send**. On an HTTP host without gateway confirmation, the folder shows a dashed **Requested (not confirmed)** badge instead of a verified lock icon.
@@ -618,7 +618,7 @@ Hermes on each host owns your model providers, logins, API keys and fallback mod
 
 ### Fast mode
 
-Choose a supported model and press **Fast** beside the model button. **✓ Fast** means Iris requests priority processing for this chat. Press it again for normal speed. Fast can cost more or consume plan limits faster. Availability and actual speed depend on the provider and account. Changing reasoning effort keeps your choice; switching models does not turn Fast on for the new model. This does not change the agent default.
+Choose a supported model and press **Fast** beside the model button. While the button is highlighted, Iris requests priority processing for this chat. Press it again for normal speed. Fast can cost more or consume plan limits faster. Availability and actual speed depend on the provider and account. Changing reasoning effort keeps your choice; switching models does not turn Fast on for the new model. This does not change the agent default.
 
 ### Choosing a model for a session
 

@@ -435,6 +435,20 @@ describe('in the composer', () => {
     expect(ring().getAttribute('aria-label')).toContain('19% used, 76.8k of 400k tokens');
   });
 
+  it('shows Send as an arrow, and keeps the words when sending also forks', () => {
+    const props = renderChat({ directSend: true }) as Record<string, unknown>;
+    const send = () => actions().querySelector<HTMLButtonElement>('.iris-btn-primary')!;
+    expect(send().hasAttribute('data-send-circle')).toBe(true);
+    expect(send().querySelector('.sr-only')!.textContent).toBe('Send');
+    expect(send().title).toBe('Send (Enter)');
+
+    props.directSend = false;
+    flushSync();
+    expect(send().hasAttribute('data-send-circle')).toBe(false);
+    expect(send().querySelector('.sr-only')).toBeNull();
+    expect(send().textContent!.trim()).toBe('Fork & Send');
+  });
+
   it('stays beside the button through Send, Steer and Stop', () => {
     const props = renderChat({ sessionMetrics: metrics() });
     const before = ring();
