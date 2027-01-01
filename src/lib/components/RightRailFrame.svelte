@@ -48,6 +48,8 @@
     maximized?: boolean;
     /** Whether the desktop-only Terminal tab is shown in the tab strip (false in browsers). */
     showTerminalTab?: boolean;
+    /** Whether there is a sandbox to show. Without one its tab appears only while it is open. */
+    showSandboxTab?: boolean;
     /** Width of the other fixed panes beside the chat (the sidebar), kept free of the rail. */
     reservedWidth?: number;
     context?: RightRailContext;
@@ -81,6 +83,7 @@
     secondaryTab = defaultSecondaryRightRailTab(tab),
     maximized = false,
     showTerminalTab = true,
+    showSandboxTab = true,
     reservedWidth = 0,
     context = { session: null },
     bodies = RIGHT_RAIL_TAB_BODIES,
@@ -120,7 +123,12 @@
   // Over the whole phone the strip scrolls, so every tab can carry its name.
   const showLabels = $derived(overlay || rightRailShowsLabels(paneWidth));
   const nextPreset = $derived(nextRightRailPreset(shownWidth, viewportWidth, reservedWidth));
-  const stripTabs = $derived(visibleRightRailTabs({ terminalAvailable: showTerminalTab }));
+  const stripTabs = $derived(
+    visibleRightRailTabs({
+      terminalAvailable: showTerminalTab,
+      sandbox: showSandboxTab || tab === 'browser' || (isSplit && secondaryTab === 'browser'),
+    }),
+  );
   const splitShortcut = shortcutLabel('app.splitRightRail');
 
   // --- Tab bodies ---------------------------------------------------------------------

@@ -67,6 +67,7 @@
   import DiffView from './DiffView.svelte';
   import { activeTheme } from '../theme.svelte';
   import RightRailIcon, { type RightRailIconName } from './RightRailIcon.svelte';
+  import SandboxInvite from './SandboxInvite.svelte';
   import TextComments from './TextComments.svelte';
 
   /**
@@ -877,6 +878,11 @@
       <p class="max-w-[17rem] text-[11px] leading-relaxed iris-dim">
         Markdown, web pages, images, PDF files, code and diffs.
       </p>
+      {#if context.offerSandbox}
+        <div class="mt-6 max-w-[22rem]">
+          <SandboxInvite onSetup={() => context.openRailTab?.('browser')} />
+        </div>
+      {/if}
     </div>
   {:else}
     <div class="iris-artifact-shelf" role="toolbar" aria-label="Open artifacts" data-artifact-shelf>

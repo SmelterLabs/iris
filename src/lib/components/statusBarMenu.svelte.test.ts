@@ -150,7 +150,7 @@ describe('status bar right-click', () => {
 
   it('has no context item: the ring lives in the composer', async () => {
     render({ metrics: METRICS });
-    expect(segmentIds()).toEqual(['cache', 'turn-tokens', 'rate', 'hermes-version', 'version']);
+    expect(segmentIds()).toEqual(['turn-tokens', 'hermes-version', 'version']);
     expect(bar().querySelector('[data-context-ring]')).toBeNull();
     expect(bar().textContent).not.toMatch(/42%|Context/);
     rightClick(bar());
@@ -165,7 +165,7 @@ describe('status bar right-click', () => {
   it('ignores a stored choice to hide the context item', () => {
     // What a config saved by an older version still holds, read the way the app reads it.
     const { changes } = render({ hiddenItems: parseHiddenStatusItems(['context', 'rate']) });
-    expect(segmentIds()).toEqual(['cache', 'turn-tokens', 'hermes-version', 'version']);
+    expect(segmentIds()).toEqual(['turn-tokens', 'hermes-version', 'version']);
     rightClick(bar());
     expect(menuItemById('toggle-context')).toBeNull();
     chooseMenuItem('toggle-rate');
@@ -174,12 +174,12 @@ describe('status bar right-click', () => {
 
   it('draws the bar unchanged when a raw stored list still names the context item', () => {
     render({ hiddenItems: ['context'] });
-    expect(segmentIds()).toEqual(['cache', 'turn-tokens', 'rate', 'hermes-version', 'version']);
+    expect(segmentIds()).toEqual(['turn-tokens', 'hermes-version', 'version']);
   });
 
   it('shows the message count of the open session, on by default, and lets it be hidden', () => {
     const { changes } = render({ messageCount: 201 });
-    expect(segmentIds()).toEqual(['cache', 'turn-tokens', 'rate', 'messages', 'hermes-version', 'version']);
+    expect(segmentIds()).toEqual(['turn-tokens', 'messages', 'hermes-version', 'version']);
     const item = bar().querySelector<HTMLElement>('[data-segment="messages"]')!;
     expect(item.querySelector('[aria-hidden]')!.textContent).toBe('201 msgs');
     expect(item.title).toBe('201 messages in this session.');
@@ -189,6 +189,25 @@ describe('status bar right-click', () => {
     expect(segmentIds()).not.toContain('messages');
     rightClick(bar());
     expect(menuItemById('toggle-messages')!.textContent).toContain('Show message count');
+  });
+
+  it('leaves out figures it does not have, and keeps them with the reason on the Status page', () => {
+    const rate = { tokensPerSecond: 40, outputTokens: 400, generationMs: 10_000, timeToFirstTokenMs: null, approximate: false };
+    const { props } = render({ lastUsage: null });
+    expect(segmentIds()).toEqual(['hermes-version', 'version']);
+
+    // A first turn shows its rate once there is one, and the item then keeps its place.
+    Object.assign(props, { streaming: true, liveRate: rate });
+    flushSync();
+    expect(segmentIds()).toContain('rate');
+    Object.assign(props, { liveRate: null, lastRate: rate });
+    flushSync();
+    expect(segmentIds()).toContain('rate');
+
+    unmount(mounted!);
+    render({ lastUsage: null, asPage: true });
+    expect(segmentIds()).toEqual(expect.arrayContaining(['cache', 'turn-tokens', 'rate']));
+    expect(document.body.textContent).toContain('Shown after a turn finishes in this window.');
   });
 
   it('has no message count while no session is in view', () => {

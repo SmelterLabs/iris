@@ -17,8 +17,9 @@ import type {
  * and knows nothing about what a segment means, so a new item is one function plus one entry
  * in `COLLAPSE_STEPS`.
  *
- * Rule for every segment: a figure that is not known is shown as a dash with a tooltip saying
- * what is needed. Nothing is estimated silently and nothing defaults to zero.
+ * Rule for every segment: a figure that is not known is a dash with a tooltip saying what is
+ * needed, and a segment with no figure at all is marked `empty`: the bar leaves it out, and the
+ * Status page keeps it with its reason. Nothing is estimated silently or defaults to zero.
  */
 
 export const DASH = '—';
@@ -57,6 +58,8 @@ export interface StatusSegment {
   action: SegmentAction | null;
   /** Short name for assistive technology, e.g. "Prompt cache". */
   label: string;
+  /** There is no figure to show yet. */
+  empty?: boolean;
 }
 
 // --------------------------------------------------------------------------- formatting
@@ -327,6 +330,7 @@ export function describeCache(input: SessionSegmentInput, nowMs: number): Status
     ...base,
     icon: 'cache',
     text: `Cache ${DASH}`,
+    empty: true,
     compactText: '',
     tone: 'dim',
     tooltip: ['Prompt cache', reason, tokens].filter(Boolean).join('\n'),
@@ -361,6 +365,7 @@ export function describeTurnTokens(
     text: `${compact(input)} in · ${compact(output)} out`,
     compactText: null,
     tone: known(input) || known(output) ? 'normal' : 'dim',
+    empty: !known(input) && !known(output),
     action: 'show-details',
     label: 'Turn tokens',
     tooltip: lines.join('\n'),
@@ -402,6 +407,8 @@ export function describeRate(input: RateInput): StatusSegment {
     return {
       ...base,
       text: `${DASH} t/s`,
+      // After the first turn it keeps its place while the next one warms up.
+      empty: !input.last,
       tone: 'dim',
       tooltip: [
         'Tokens per second',

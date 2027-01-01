@@ -19,7 +19,9 @@ const sessions: SessionSummary[] = ['First', 'Second'].map((title) => ({
 let app: ReturnType<typeof mount>;
 let stream: (event: RunStreamPayload) => void;
 const query = (selector: string) => document.querySelector<HTMLElement>(selector)!;
-const tokens = () => query('footer [data-segment="turn-tokens"] [aria-hidden]').textContent;
+/** Null while the bar has no count to show. */
+const tokens = () =>
+  document.querySelector('footer [data-segment="turn-tokens"] [aria-hidden]')?.textContent ?? null;
 
 async function settle() {
   await vi.advanceTimersByTimeAsync(0);
@@ -92,14 +94,13 @@ it('follows the selected chat through live usage, a background completion and a 
   expect(tip.hidden).toBe(true);
 
   await select('Second');
-  expect(tokens()).toBe('— in · — out');
-  expect(tip.textContent).not.toMatch(/12,432|90,000|50,000/);
+  expect(tokens()).toBeNull();
   const json = { event: 'run.completed', output: 'Done', seq: 1,
     usage: { input_tokens: 12432, output_tokens: 830 } };
   stream({ kind: 'frame', agentId: 'local-root', runId: 'reply', error: null,
     frame: { id: '1', event: null, data: JSON.stringify(json), json } });
   await settle();
-  expect(tokens()).toBe('— in · — out');
+  expect(tokens()).toBeNull();
   await select('First');
   expect(tokens()).toBe('12.4k in · 830 out');
   expect(query('[role="tooltip"]').textContent).toContain('Last reported turn');
@@ -117,13 +118,13 @@ it('keeps turn usage out of the header even with the bar disabled', async () => 
 });
 
 it('captures lastRate on completion and preserves it across session switches and history reloads', async () => {
-  const rateText = () => query('footer [data-segment="rate"] span[aria-hidden]').textContent;
+  const rateText = () => document.querySelector('footer [data-segment="rate"] span[aria-hidden]')?.textContent ?? null;
   const rateTip = () => query('footer [data-segment="rate"]').getAttribute('title') ?? '';
 
   app = mount(App, { target: document.body });
   await settle();
   await select('First');
-  expect(rateText()).toBe('— t/s');
+  expect(rateText()).toBeNull();
 
   const input = document.querySelector('textarea')!;
   input.value = 'Run checks';
@@ -161,15 +162,15 @@ it('captures lastRate on completion and preserves it across session switches and
   expect(rateText()).toBe('~60 t/s');
   expect(rateTip()).toContain('300 output tokens in 5.0s of model time (tool and wait time excluded).');
 
-  // Switching to Second shows Second's dash; switching back to First preserves First's rate.
+  // Second has no rate yet, so the bar shows none; switching back to First preserves First's rate.
   await select('Second');
-  expect(rateText()).toBe('— t/s');
+  expect(rateText()).toBeNull();
   await select('First');
   expect(rateText()).toBe('~60 t/s');
 });
 
 it('rejects a previous turn bridge snapshot in the rate fallback and accepts only a newer snapshot', async () => {
-  const rateText = () => query('footer [data-segment="rate"] span[aria-hidden]').textContent;
+  const rateText = () => document.querySelector('footer [data-segment="rate"] span[aria-hidden]')?.textContent ?? null;
   const rateTip = () => query('footer [data-segment="rate"]').getAttribute('title') ?? '';
 
   // Fix fake clock to a known epoch so gateway seconds and local ms align cleanly.
@@ -239,7 +240,7 @@ it('rejects a previous turn bridge snapshot in the rate fallback and accepts onl
   await settle();
 
   // Bridge still returned Turn A's snapshot (captured 2s before Turn B started): MUST NOT apply Turn A's 900 tokens.
-  expect(rateText()).toBe('— t/s');
+  expect(rateText()).toBeNull();
 
   // Now simulate a fresh Turn C completing after 4s where the bridge DOES record a new snapshot for Turn C.
   vi.mocked(sendTurn).mockResolvedValueOnce({

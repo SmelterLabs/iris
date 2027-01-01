@@ -181,14 +181,17 @@ export function rightRailTab(id: RightRailTabId): RightRailTab {
  *
  * In a browser (`iris-web` / preview), the local PTY Terminal tab is omitted so browser and
  * phone users do not lose tab-strip width to a permanently disabled desktop-only slot.
+ * The Sandbox tab is left out until there is a sandbox or its setup is open; until then
+ * `SandboxInvite.svelte` offers it in words.
  */
 export function visibleRightRailTabs(
-  options: { terminalAvailable?: boolean } = {},
+  options: { terminalAvailable?: boolean; sandbox?: boolean } = {},
 ): readonly RightRailTab[] {
-  if (options.terminalAvailable === false) {
-    return RIGHT_RAIL_TABS.filter((tab) => tab.id !== 'terminal');
-  }
-  return RIGHT_RAIL_TABS;
+  return RIGHT_RAIL_TABS.filter(
+    (tab) =>
+      (tab.id !== 'terminal' || options.terminalAvailable !== false) &&
+      (tab.id !== 'browser' || options.sandbox !== false),
+  );
 }
 
 /** The tab `offset` places after `current` in `tabs` (defaulting to all tabs), wrapping at both ends. */

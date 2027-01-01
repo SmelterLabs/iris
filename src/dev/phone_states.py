@@ -505,13 +505,13 @@ def _(i):
 @state("chat-background-tasks", CONVERSATION)
 def _(i):
     i.chat("Add a dark mode toggle")
-    i.press("[data-header-tasks]" if i.phone else "[data-task-pane-handle], [data-task-pane-collapse]")
+    i.press("[data-header-work]" if i.phone else "[data-agent-pane-handle], [data-agent-pane-collapse]")
 
 
 @state("chat-sub-agents", CONVERSATION)
 def _(i):
     i.chat()
-    handle = i.page.locator("[data-agent-pane-handle]")
+    handle = i.page.locator("[data-header-work]" if i.phone else "[data-agent-pane-handle]")
     if handle.first.is_visible():
         i.press(handle)
 

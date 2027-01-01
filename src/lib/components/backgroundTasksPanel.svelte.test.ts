@@ -850,12 +850,12 @@ describe('hosts that cannot list background tasks', () => {
 });
 
 describe('floating background tasks on the chat stage', () => {
-  const pane = () => q('[data-task-pane]');
-  const tuck = '[data-task-pane-tuck]';
-  const handle = '[data-task-pane-handle]';
-  const collapse = '[data-task-pane-collapse]';
+  const pane = () => q('[data-agent-pane]');
+  const tuck = '[data-agent-pane-tuck]';
+  const handle = '[data-agent-pane-handle]';
+  const collapse = '[data-agent-pane-collapse]';
   const closedToggle = '[data-task-pane-closed-toggle]';
-  const storageKey = 'iris.taskPaneDismissed:agent-alpha::sess-1';
+  const storageKey = 'iris.workPaneDismissed:agent-alpha::sess-1';
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -895,7 +895,7 @@ describe('floating background tasks on the chat stage', () => {
     await stage(api);
 
     // Header has semibold "Background tasks" + quiet normal-weight count, no terminal SVG or pulse dot.
-    const summaryEl = q('[data-task-pane-summary]')!;
+    const summaryEl = q('[data-agent-pane-summary]')!;
     expect(summaryEl.querySelector('.iris-agent-pane-heading')?.textContent).toBe('Background tasks');
     expect(summaryEl.querySelector('.iris-agent-pane-count')?.textContent?.trim()).toBe('· 1 running · 1 paused');
     expect(q('.iris-agent-pane-head .iris-agent-pane-pulse')).toBeNull();
@@ -940,7 +940,7 @@ describe('floating background tasks on the chat stage', () => {
     await stage(api);
 
     // Active row at top; closed rows collapsed by default behind `3 finished`.
-    expect(q('[data-task-pane-summary]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Background tasks · 1 running');
+    expect(q('[data-agent-pane-summary]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Background tasks · 1 running');
     expect(rows().map((el) => el.dataset.backgroundTask)).toEqual(['proc_devserver001']);
     const toggle = q<HTMLButtonElement>(closedToggle)!;
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
@@ -965,7 +965,7 @@ describe('floating background tasks on the chat stage', () => {
     // When active tasks finish leaving only closed tasks, no duplicate sub-header appears and header collapse works cleanly.
     api.list.mockResolvedValue(listOf([doneOk, doneFail]));
     await poll();
-    expect(q('[data-task-pane-summary]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Background tasks · 2 finished');
+    expect(q('[data-agent-pane-summary]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Background tasks · 2 finished');
     expect(q(closedToggle)).toBeNull();
     expect(rows().map((el) => el.dataset.backgroundTask)).toEqual(['proc_done', 'proc_fail']);
     await click(collapse);
@@ -1012,7 +1012,7 @@ describe('floating background tasks on the chat stage', () => {
     api.list.mockResolvedValue(listOf([task()]));
     await poll();
     expect(pane()?.dataset.tucked).toBe('false');
-    expect(q('[data-agent-pane]')).toBeNull();
+    expect(q('[data-work-section]')).toBeNull();
     expect(q('[data-task-elapsed]')?.textContent).toBe('1m 05s');
     // Compact rows keep full command, status, and latest output on the hover tooltip.
     expect(q('[data-task-last-line]')).toBeNull();
@@ -1063,8 +1063,8 @@ describe('floating background tasks on the chat stage', () => {
     expect(rows()).toHaveLength(1);
     await click(tuck);
     expect(q(handle)?.getAttribute('aria-expanded')).toBe('false');
-    expect(q('[data-task-pane-spinner]')).not.toBeNull();
-    expect(q('[data-task-pane-count]')?.textContent?.trim()).toBe('1');
+    expect(q('[data-agent-pane-spinner]')).not.toBeNull();
+    expect(q('[data-agent-pane-count]')?.textContent?.trim()).toBe('1');
     await unmount(mounted!);
     document.body.innerHTML = '';
     await stage(api);
@@ -1077,23 +1077,23 @@ describe('floating background tasks on the chat stage', () => {
     api.list.mockResolvedValue(listOf([task({ status: 'paused' })]));
     await poll();
     expect(pane()?.dataset.tucked).toBe('true');
-    expect(q('[data-task-pane-count]')?.textContent?.trim()).toBe('1');
+    expect(q('[data-agent-pane-count]')?.textContent?.trim()).toBe('1');
     api.list.mockResolvedValue(listOf([task({ id: 'new' }), task()]));
     await poll();
     expect(pane()?.dataset.tucked).toBe('false');
     expect(rows()).toHaveLength(2);
     await click(tuck);
-    expect(q('[data-task-pane-count]')?.textContent?.trim()).toBe('2');
+    expect(q('[data-agent-pane-count]')?.textContent?.trim()).toBe('2');
     api.list.mockResolvedValue(listOf([task()]));
     await poll();
     expect(pane()?.dataset.tucked).toBe('true');
-    expect(q('[data-task-pane-count]')?.textContent?.trim()).toBe('1');
+    expect(q('[data-agent-pane-count]')?.textContent?.trim()).toBe('1');
     api.list.mockResolvedValue(listOf([task({ status: 'exited', exitCode: 0 })]));
     await poll();
     expect(pane()?.dataset.tucked).toBe('true');
     // Idle tucked handle switches to quiet chevron (no spinner or count).
-    expect(q('[data-task-pane-spinner]')).toBeNull();
-    expect(q('[data-task-pane-count]')).toBeNull();
+    expect(q('[data-agent-pane-spinner]')).toBeNull();
+    expect(q('[data-agent-pane-count]')).toBeNull();
     expect(q(handle)?.classList.contains('iris-agent-pane-handle-idle')).toBe(true);
     api.list.mockResolvedValue(listOf([]));
     window.dispatchEvent(new Event('focus'));
@@ -1133,19 +1133,31 @@ describe('floating background tasks on the chat stage', () => {
       const api = fakeApi();
       await stage(api);
       expect(pane()?.dataset.tucked).toBe('true');
-      expect(q('[data-task-pane-count]')?.textContent?.trim()).toBe('1');
+      expect(q('[data-agent-pane-count]')?.textContent?.trim()).toBe('1');
 
       // A new task only changes the count: the box still covers nothing.
       api.list.mockResolvedValue(listOf([task({ id: 'new' }), task()]));
       await poll();
       expect(pane()?.dataset.tucked).toBe('true');
-      expect(q('[data-task-pane-count]')?.textContent?.trim()).toBe('2');
+      expect(q('[data-agent-pane-count]')?.textContent?.trim()).toBe('2');
 
       await click(handle);
       expect(pane()?.dataset.tucked).toBe('false');
       await click(tuck);
       expect(pane()?.dataset.tucked).toBe('true');
       expect(localStorage.getItem(storageKey)).toBeNull();
+    });
+
+    it('does not slide a tucked pane over the messages for a new task beside workers', async () => {
+      widths = { stage: 1120, column: 768 };
+      const api = fakeApi();
+      await stage(api, workers('worker'));
+      expect(pane()?.dataset.tucked).toBe('false');
+      await click(tuck);
+      api.list.mockResolvedValue(listOf([task({ id: 'new' }), task()]));
+      await poll();
+      expect(pane()?.dataset.tucked).toBe('true');
+      expect(q('[data-agent-pane-count]')?.textContent?.trim()).toBe('3');
     });
 
     it('shows the box while it fits and tucks it when a panel takes the room', async () => {
@@ -1173,19 +1185,44 @@ describe('floating background tasks on the chat stage', () => {
     });
   });
 
-  it('stacks below workers and stays in place when inspecting one', async () => {
-    await stage(fakeApi(), { supported: true, items: [{
-      subagentId: 'worker', depth: 0, goal: 'Review logs', status: 'running',
+  const workers = (...ids: string[]): SessionSubagentRoster => ({
+    supported: true,
+    items: ids.map((id, index) => ({
+      subagentId: id, delegationId: `run-${id}`, depth: 0, goal: 'Review logs', status: 'running',
       live: true, acceptingSteer: false, toolCount: 0, recentTools: [], filesRead: [],
-      filesWritten: [], startedAt: Date.now(), updatedAt: Date.now(),
-    }] });
-    const layer = q('.iris-working-stack > [data-agent-pane-layer] + [data-task-pane-layer]')!;
-    expect(layer.isConnected).toBe(true);
+      filesWritten: [], startedAt: Date.now() + index, updatedAt: Date.now(),
+    })),
+  });
+  const sections = () =>
+    [...document.querySelectorAll('[data-work-section]')].map((el) => el.textContent?.replace(/\s+/g, ' ').trim());
+
+  it('lists workers and tasks in one pane, each under its heading', async () => {
+    await stage(fakeApi(), workers('worker'));
+    expect(document.querySelectorAll('[data-agent-pane]')).toHaveLength(1);
+    expect(q('[data-agent-pane-summary]')?.textContent?.trim()).toBe('Work in this chat');
+    expect(sections()).toEqual(['Agents · 1 working', 'Background tasks · 1 running']);
     await click('[data-agent-pane-row]');
     expect(q('[data-stream-pane]')).toBeNull();
     expect(pane()?.dataset.tucked).toBe('false');
-    expect(layer.isConnected).toBe(true);
-    expect(q('[data-agent-pane]')?.dataset.tucked).toBe('false');
+
+    await click(tuck);
+    expect(q('[data-agent-pane-count]')?.textContent?.trim()).toBe('2');
+    expect(q(handle)?.getAttribute('aria-label')).toBe('Work in this chat: 1 agent working, background tasks 1 running');
+  });
+
+  it('comes back after a tuck for a new task and for a new run, and for nothing else', async () => {
+    const api = fakeApi();
+    const props = await stage(api, workers('worker'));
+    await click(tuck);
+    await poll();
+    expect(pane()?.dataset.tucked).toBe('true');
+    api.list.mockResolvedValue(listOf([task(), task({ id: 'new' })]));
+    await poll();
+    expect(pane()?.dataset.tucked).toBe('false');
+    await click(tuck);
+    props.roster = workers('worker', 'next');
+    await settle();
+    expect(pane()?.dataset.tucked).toBe('false');
   });
 
   it('requests rail detail from the drawer without mounting another output reader', async () => {

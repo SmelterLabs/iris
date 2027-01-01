@@ -22,6 +22,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **One pane for work beside the chat:** sub-agents and background tasks now share a single floating pane with a heading for each, instead of two panes with their own buttons. One button tucks it away, one count at the edge (or beside the title on a phone) says how much is still running, and it comes back for a new run or a new task.
+- **The Sandbox tab appears once you have a sandbox:** until then, a card in **Environment** and in an empty **Artifacts** tab explains what a sandbox is for and opens its setup. Hide the card with **Customize sections**.
+- **A calmer status bar in new chats:** prompt cache, turn tokens and tokens per second appear once there is a figure, instead of showing dashes.
 - **A slimmer message box on the desktop:** Agent, folder, model and **Fast** are one quiet row of small controls instead of a tall strip of labelled cells, **Send** is a round arrow button, and **Send when done**, **Steer** and **Stop** are smaller to match. The thin edge lights up only while you write. Touch screens keep finger-sized buttons, and the phone layout is unchanged.
 - **The voice button calls right away:** A click starts the call on the engine set in the agent's **Voice** settings instead of asking which engine to use each time. Right-click the button to use another engine for one call.
 - **New icon for voice calls:** The voice button shows a sound wave instead of a microphone, which reads as dictation.
