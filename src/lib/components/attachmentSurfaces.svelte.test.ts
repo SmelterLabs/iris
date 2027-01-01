@@ -533,7 +533,7 @@ describe('the composer', () => {
       value: {
         files: [],
         items: [{ kind: 'string' }],
-        getData: (type: string) => (type === 'text/uri-list' ? 'file:///workspace/a.txt' : '/workspace/a.txt'),
+        getData: (type: string) => (type === 'text/plain' ? '/workspace/a.txt' : ''),
       },
     });
     q('textarea')!.dispatchEvent(paste);

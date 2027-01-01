@@ -3456,8 +3456,9 @@
     const hasFiles =
       data.files.length > 0 ||
       Array.from(data.items).some((item) => item.kind === 'file') ||
-      // A Linux file manager copies addresses; the webview shows them as text only.
-      (!inBrowser && /^file:\/\//m.test(data.getData('text/uri-list')));
+      // Of files copied in a Linux file manager the webview gives only the paths, as text. Rust
+      // can tell them from a path that was copied as text, and then returns that text.
+      (!inBrowser && /^(\/[^/\n]+\/.+\n?)+$/.test(data.getData('text/plain').replaceAll('\r', '')));
     if (hasFiles) {
       e.preventDefault();
       composerError = null;
