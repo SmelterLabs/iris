@@ -583,7 +583,7 @@ mod desktop {
     pub fn web_access_set_start_at_login(app: AppHandle, enabled: bool) -> Result<WebAccessInfo, String> {
         let state = app.state::<AppState>();
         if enabled && !state.snapshot_config()?.web_access.enabled {
-            return Err("Turn on Web and mobile access first.".to_string());
+            return Err("Turn on Phone & web first.".to_string());
         }
         crate::keep_running::start_at_login(enabled)?;
         apply_and_save(&state.config_path, &state.config, |cfg| {
@@ -598,7 +598,7 @@ mod desktop {
     #[tauri::command]
     pub fn web_access_new_code(app: AppHandle) -> Result<WebAccessInfo, String> {
         if !matches!(app.state::<WebAccess>().status(), WebAccessStatus::On { .. }) {
-            return Err("Turn on Web and mobile access first.".to_string());
+            return Err("Turn on Phone & web first.".to_string());
         }
         devices(&app).new_code(now_secs())?;
         info(&app)

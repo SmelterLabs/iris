@@ -464,7 +464,7 @@ When an agent needs your consent for a tool, an amber **Approval required** card
 
 ### The waiting list
 
-When more than one thing waits for you, the amber count in the top bar opens a list over the chat you are in. You can also open it at any time — even when the count is 0 or 1 — from the **Needs attention** entry in the Sessions sidebar/view menu or `Ctrl+K`. Press **Esc** or click outside to close it. The same list is under the message box when Iris opens.
+When more than one thing waits for you, the amber count in the top bar opens a list over the chat you are in. You can also open it at any time — even when the count is 0 or 1 — from the **Needs attention** entry (**Nothing needs attention** while nothing waits) in the Sessions sidebar/view menu or `Ctrl+K`. Press **Esc** or click outside to close it. The same list is under the message box when Iris opens.
 
 - **Waiting for you:** approvals and questions from all your hosts, the one with the least time left on top. Every row names `host › agent` (as do approval cards and compact headers when several hosts are configured) so identically named agents on different machines cannot be confused. Each approval shows the full command and, for a turn this window follows, the time left. **Deny** and **Approve Once** answer it there. **Open chat** only opens the chat and answers nothing. **Allow Session** and **Always Allow** are only in the chat, and so are the answers to a question.
 - **Failed:** chats whose last reply failed while this window was following it, and scheduled jobs whose last run failed, with the reason. Click one to open the chat, or the job in **Schedules**. A failed job stays listed until it runs well again.
@@ -511,7 +511,7 @@ Click an alert to open its session. Turn each kind off at the bottom of **Settin
   - Iris has to stay open for the message to go out. If you close Iris or reload the page, the message is still there when you come back, and Iris asks before sending it. It is kept on the device where you wrote it.
 - **Undelivered steer:** if the turn ended before your steer reached the agent, a note shows **Undelivered steer: "…"** with **Restore to composer** to put the text back in the box.
 - **Stop:** click **Stop** (or type `/stop`) to cancel the turn. The summary then reads **Stopped after …**.
-- **Notes about a stopped or failed turn** have a **Dismiss** link; the turn itself stays in the conversation.
+- **Notes about a failed turn** have a **Dismiss** link; the turn itself stays in the conversation.
 
 ### Talking to a chat (voice)
 
@@ -1235,10 +1235,10 @@ A code works once and for five minutes. **Show a new code** replaces it. After f
 **Iris keeps running for your devices.** A phone can reach Iris only while this computer is on, you are signed in to it, and Iris is running. So while **Phone & web** is on:
 
 - **Closing the window does not quit Iris.** It keeps running, with an Iris icon in the tray (next to the clock on Windows, in the menu bar on a Mac). The first time, Iris tells you so. Click the icon to open Iris again, or start Iris as usual.
-- **To quit,** right-click the Iris icon and choose **Quit Iris**. The same menu can turn Web and mobile access off.
+- **To quit,** right-click the Iris icon and choose **Quit Iris**. The same menu can turn Phone & web off.
 - **Start Iris when I sign in to this computer** (off unless you turn it on) starts Iris quietly in the tray after the computer restarts, without opening its window.
 
-When Web and mobile access is off, none of this applies: closing the window quits Iris as it always did, and Iris does not start by itself.
+When Phone & web is off, none of this applies: closing the window quits Iris as it always did, and Iris does not start by itself.
 
 **Your devices.** The same Settings section lists every paired device with when it was paired and last used. **Rename** gives one a name you recognise. **Remove** signs a device out at once, even if Iris is open on it; **Remove all devices** does that for every device. Turning the switch off stops all access and keeps the list, so nobody has to pair again when you turn it back on. Something a device had just asked for gets two seconds to finish; after that it is cut off.
 
@@ -1263,7 +1263,7 @@ Iris gets it from [Tailscale](https://tailscale.com), a free app that links your
 4. **In Iris:** open **Settings → Phone & web**, choose **Check again**, then **Set up private address**. Iris shows the address and puts it in the pairing code.
 5. Pair the phone as usual. Then add Iris to its home screen.
 
-**Remove private address** takes it away again. Turning Web and mobile access off takes it away too, and turning it on brings the same address back; your devices stay paired. If Tailscale does not allow that, Iris tells you that the address still leads to its port.
+**Remove private address** takes it away again. Turning Phone & web off takes it away too, and turning it on brings the same address back; your devices stay paired. If Tailscale does not allow that, Iris tells you that the address still leads to its port.
 
 **While a private address is in use, Iris answers only through it.** It stops answering on your home network, where the connection is not encrypted. A device that paired at the home-network address pairs once more at the private one.
 
@@ -1336,7 +1336,7 @@ Chats, approvals, jobs and project views use the server's resources. File paths 
 | **Settings → Phone & web** (the switch, pairing, the device list, the private address, starting with the computer, port under Advanced) | On the computer only. A paired device cannot pair or remove devices or turn access on or off. |
 | A host's **restart command** and **Hermes folder** | Shown, but can be changed only on the computer Iris runs on: in the desktop app, or, for an `iris-web` server, by its operator in the config file. Everything else about hosts, agents and projects can be changed from the browser. |
 
-**"This computer" means the computer Iris runs on.** Folder choosers, local file previews and **Sync & Restart Gateway** act on that computer (your own, with Web and mobile access; the server, with `iris-web`), not on the device in your hand.
+**"This computer" means the computer Iris runs on.** Folder choosers, local file previews and **Sync & Restart Gateway** act on that computer (your own, with Phone & web; the server, with `iris-web`), not on the device in your hand.
 
 **Everyone shares one Iris.** All browsers connected to the same Iris share its settings, unread markers and live replies. Refresh if a change from another device is missing.
 

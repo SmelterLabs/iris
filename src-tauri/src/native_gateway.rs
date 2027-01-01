@@ -265,7 +265,7 @@ pub async fn host_health_native(
             bridge_plugin: None,
         });
     }
-    Some(probe_native_host_health_inner(&host_link, &state.gateway, host).await)
+    Some(probe_native_host_health_inner(&host_link, &state.gateway, host).await.0)
 }
 
 /// Live health probe for deploy/updater checks without touching `session-cache.json`.
@@ -276,25 +276,37 @@ pub async fn probe_host_health_live(
     cfg: &IrisConfig,
     host_id: &str,
 ) -> HostHealthStatus {
+    probe_gateway_process(links, gateway, cfg, host_id).await.0
+}
+
+/// `probe_host_health_live` with the process id of the gateway that gave this very answer, for a
+/// natively connected host. Another id than before means that the gateway was restarted.
+pub async fn probe_gateway_process(
+    links: &crate::session_link::SessionLinks,
+    gateway: &crate::gateway::GatewayClient,
+    cfg: &IrisConfig,
+    host_id: &str,
+) -> (HostHealthStatus, Option<u64>) {
     if let Some(host) = cfg.hosts.iter().find(|h| h.id == host_id) {
         if let Some(host_link) = links.host_link(cfg, host_id) {
             return probe_native_host_health_inner(&host_link, gateway, host).await;
         }
     }
-    gateway.host_health(cfg, host_id).await
+    (gateway.host_health(cfg, host_id).await, None)
 }
 
 async fn probe_native_host_health_inner(
     host_link: &std::sync::Arc<HostLink>,
     gateway: &crate::gateway::GatewayClient,
     host: &crate::config::HostConfig,
-) -> HostHealthStatus {
+) -> (HostHealthStatus, Option<u64>) {
+    let mut pid = None;
     let has_secret = gateway
         .secret_store()
         .has_secret(&host.secret_ref)
         .unwrap_or(false);
     let started = Instant::now();
-    match host_link
+    let health = match host_link
         .native_http(
             gateway.http_client(),
             Method::GET,
@@ -310,6 +322,7 @@ async fn probe_native_host_health_inner(
             let latency_ms = started.elapsed().as_millis() as u64;
             match parse_native_http_json(&resp, "/api/status") {
                 Ok(val) => {
+                    pid = val.get("gateway_pid").and_then(Value::as_u64);
                     let running = val
                         .get("gateway_running")
                         .and_then(Value::as_bool)
@@ -400,7 +413,8 @@ async fn probe_native_host_health_inner(
                 bridge_plugin: None,
             }
         }
-    }
+    };
+    (health, pid)
 }
 
 pub async fn all_hosts_health_hybrid(

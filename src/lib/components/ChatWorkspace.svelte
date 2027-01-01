@@ -3304,7 +3304,7 @@
     if (activeRun) return describeLiveStatus(activeRun);
     return {
       label: 'Sending',
-      detail: 'waiting for the gateway to accept the turn',
+      detail: 'waiting for Hermes; the first message after it starts can take a minute',
       needsInput: false,
     };
   });
@@ -3453,7 +3453,12 @@
   function handlePaste(e: ClipboardEvent) {
     const data = e.clipboardData;
     if (!data) return;
-    const hasFiles = data.files.length > 0 || Array.from(data.items).some((item) => item.kind === 'file');
+    const hasFiles =
+      data.files.length > 0 ||
+      Array.from(data.items).some((item) => item.kind === 'file') ||
+      // Of files copied in a Linux file manager the webview says only that there are addresses,
+      // and withholds them. A copied web link has its text too.
+      (!inBrowser && data.types.includes('text/uri-list') && !data.getData('text/plain') && !data.getData('text/uri-list'));
     if (hasFiles) {
       e.preventDefault();
       composerError = null;
@@ -4591,7 +4596,7 @@
                   </button>
                 </div>
               {/if}
-              {#if isRunTerminal(activeRun.status) && (activeRun.status !== 'completed' || activeRun.pendingSteer)}
+              {#if isRunTerminal(activeRun.status) && (activeRun.status === 'failed' || activeRun.status === 'interrupted' || activeRun.pendingSteer)}
                 <div class="flex justify-end">
                   <button
                     type="button"

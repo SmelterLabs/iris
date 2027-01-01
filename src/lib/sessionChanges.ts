@@ -1203,10 +1203,19 @@ export function sessionCountLabel(count: number): string {
   return `${count} changed ${count === 1 ? 'file' : 'files'}`;
 }
 
-/** Quiet secondary hint when this session has no edits yet, but the repo has dirty files. */
-export function repoUncommittedHint(changes: SessionChanges | null): string | null {
-  if (!changes || changes.status !== 'ok' || changes.files.length === 0) return null;
-  const count = changes.files.length;
+/**
+ * Quiet hint about uncommitted files of the repository that are not in the session's list:
+ * changes made by a command (`rm`, a build) cannot be told from someone else's.
+ */
+export function repoUncommittedHint(
+  changes: SessionChanges | null,
+  listed: readonly SessionChangeRow[] = [],
+): string | null {
+  if (!changes || changes.status !== 'ok') return null;
+  const shown = new Set(listed.map((row) => row.path));
+  const count = changes.files.filter((file) => !shown.has(file.path)).length;
+  if (count === 0) return null;
   const suffix = changes.truncated ? '+' : '';
-  return `${count}${suffix} uncommitted ${count === 1 ? 'file' : 'files'} in repo`;
+  const files = `${listed.length > 0 ? 'more ' : ''}uncommitted ${count === 1 ? 'file' : 'files'}`;
+  return `${count}${suffix} ${files} in repo`;
 }

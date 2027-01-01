@@ -23,6 +23,9 @@ const MAX_HTML_PREVIEW_BYTES: usize = 26 * 1024 * 1024;
 const MAX_HTML_PREVIEW_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 const HTML_PREVIEW_CSP: &str = "sandbox allow-scripts; frame-ancestors http://tauri.localhost https://tauri.localhost tauri://localhost http://localhost:* http://127.0.0.1:*";
 
+/// What a link out of an HTML preview shows. The preview holds one page, not its folder.
+const LINKED_PAGE: &str = "<!doctype html><meta charset=utf-8><style>body{font:14px system-ui,sans-serif;margin:3rem auto;max-width:28rem;color:#555;text-align:center}</style><p>Links to other files do not open in this preview.</p><p>Press Reload to go back to the page.</p>";
+
 type Entries = Arc<Mutex<HashMap<String, Arc<Grant>>>>;
 type HtmlPreviews = Arc<Mutex<HashMap<String, Arc<HtmlPreview>>>>;
 
@@ -77,7 +80,9 @@ impl Registry {
         let port = listener.local_addr()?.port();
         let router = self
             .router("/media/{token}")
-            .merge(self.html_preview_router("/html-preview/{token}"));
+            .merge(self.html_preview_router("/html-preview/{token}"))
+            // A link from a page in the preview to another file of its folder ends here.
+            .fallback(no_linked_page);
         tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;
         });
@@ -382,29 +387,35 @@ async fn serve(
         .unwrap())
 }
 
+async fn no_linked_page() -> Response {
+    html_page(StatusCode::NOT_FOUND, LINKED_PAGE)
+}
+
 async fn serve_html_preview(
     State(entries): State<HtmlPreviews>,
     Path(token): Path<String>,
 ) -> Result<Response, StatusCode> {
-    let preview = entries
-        .lock()
-        .unwrap()
-        .get(&token)
-        .cloned()
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let found = entries.lock().unwrap().get(&token).cloned();
+    let Some(preview) = found else {
+        return Ok(html_page(StatusCode::NOT_FOUND, LINKED_PAGE));
+    };
     if preview.expires <= Instant::now() {
         entries.lock().unwrap().remove(&token);
         return Err(StatusCode::NOT_FOUND);
     }
-    Ok(Response::builder()
-        .status(StatusCode::OK)
+    Ok(html_page(StatusCode::OK, preview.bytes.clone()))
+}
+
+fn html_page(status: StatusCode, body: impl Into<Body>) -> Response {
+    Response::builder()
+        .status(status)
         .header("Content-Type", "text/html; charset=utf-8")
         .header("X-Content-Type-Options", "nosniff")
         .header("Cache-Control", "private, no-store")
         .header("Referrer-Policy", "no-referrer")
         .header("Content-Security-Policy", HTML_PREVIEW_CSP)
-        .body(Body::from(preview.bytes.clone()))
-        .unwrap())
+        .body(body.into())
+        .unwrap()
 }
 
 #[cfg(test)]
@@ -600,6 +611,15 @@ pub(crate) mod tests {
         assert!(csp.contains("frame-ancestors"));
         assert!(!csp.contains("script-src"));
         assert_eq!(resp.text().await.unwrap(), page);
+
+        // A relative link of the page ends on a page that says so, not on a blank one.
+        for link in ["recipes/chili.md", "about.html", "../other/x.html"] {
+            let target = reqwest::Url::parse(&url).unwrap().join(link).unwrap();
+            let resp = client.get(target).send().await.unwrap();
+            assert_eq!(resp.status(), 404);
+            assert!(resp.headers()["content-security-policy"].to_str().unwrap().contains("sandbox"));
+            assert!(resp.text().await.unwrap().contains("do not open in this preview"));
+        }
 
         // Expire entry and confirm 404.
         let token = url.rsplit('/').next().unwrap();

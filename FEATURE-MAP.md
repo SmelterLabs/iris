@@ -345,7 +345,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Send when done** — holds the next message, with attachments, until the agent has finished; it waits above the message box with **Edit** and **Remove**. After failed or stopped work, or a restart of Iris, it asks before sending.
 - **Undelivered steer** — a steer that missed the turn can be restored to the composer.
 - **Stop** — Stop or `/stop` cancels the running turn.
-- **Dismiss** — notes about a stopped or failed turn can be cleared without removing the turn.
+- **Dismiss** — notes about a failed turn can be cleared without removing the turn.
 
 ## Recover from drops
 
@@ -491,7 +491,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Open files from the chat** — File links, path-like inline code and previewable `MEDIA:` chips open in Artifacts; relative paths resolve against the session's working folder.
 - **Markdown viewer** — GFM with highlighted code, Mermaid diagrams, local pictures and links that open further artifacts.
-- **Isolated HTML viewer** — Script-only sandboxed `srcdoc` frame with a Preview/Source switch and no access to Iris; self-contained pages up to 25 MB, with embedded data left out of a large page's source.
+- **Isolated HTML viewer** — Script-only sandboxed frame with a Preview/Source switch and no access to Iris; self-contained pages up to 25 MB, with embedded data left out of a large page's source.
 - **Image and PDF viewer** — Images with Fit/100% on a checkered backdrop; PDFs in the WebView's viewer.
 - **Code and diff viewer** — Highlighted read-only source with sticky line numbers, language badge and Copy.
 - **Comments** — [Comment on selected words or a changed line](docs/workspace.md#comments) and add the comments to the message box as a numbered list; a file that changed meanwhile is named first.

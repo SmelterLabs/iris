@@ -771,6 +771,7 @@ describe('SubagentCompareModal transcript', () => {
     });
     mounted = mount(SubagentCompareModal, { target: document.body, props });
     await settle();
+    expect(document.querySelector('[data-compare-worker="sub-b"] [data-compare-partial]')).toBeNull();
     await settle();
 
     expect(readTranscript).toHaveBeenCalledTimes(2);

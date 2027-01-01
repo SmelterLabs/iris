@@ -771,7 +771,7 @@
                 {/if}
 
                 <div class="mt-2 flex flex-wrap items-center gap-4 font-mono text-[10.5px] iris-dim">
-                  <span>Next: <span class="iris-text">{formatIsoShort(job.nextRunAt)}</span></span>
+                  <span>Next: <span class="iris-text">{stopped === 'paused' ? 'when resumed' : formatIsoShort(job.nextRunAt)}</span></span>
                   <span>Last: <span class="iris-muted">{formatIsoShort(job.lastRunAt)}</span></span>
                   {#if job.model}
                     <span class="inline-flex min-w-0 items-center gap-1.5">

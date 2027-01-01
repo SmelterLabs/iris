@@ -159,7 +159,7 @@ pub fn watch_close(window: &WebviewWindow) {
                     "Iris is still running, so your phone and other paired devices can reach it.\n\n\
                      To open it again, click the Iris icon {place}. To quit, right-click that icon \
                      and choose Quit Iris.\n\n\
-                     This happens while Web and mobile access is on. You will not be told again."
+                     This happens while Phone & web is on. You will not be told again."
                 ))
                 .title("Iris is still running")
                 .show(|_| {});
@@ -179,7 +179,7 @@ pub fn sync_tray(app: &AppHandle, access_on: bool) {
     if app.tray_by_id(TRAY_ID).is_some() {
         return;
     }
-    let built = CheckMenuItemBuilder::with_id("access", "Web and mobile access")
+    let built = CheckMenuItemBuilder::with_id("access", "Phone & web")
         .checked(true)
         .build(app)
         .and_then(|access| {

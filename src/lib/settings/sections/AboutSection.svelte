@@ -9,6 +9,7 @@
     getDeployStatus,
     getDiagnosticsSummary,
     openConfigFolder,
+    openExternalUrl,
     type BrowserLeftovers,
   } from '../../ipc';
   import { formatAppVersion } from '../../statusBar';
@@ -182,6 +183,8 @@
     );
   }
 
+  const REPORT_URL = 'https://github.com/SmelterLabs/iris/issues/new/choose';
+
   async function handleCopyDiagnostics() {
     if (copyingDiagnostics) return;
     copyingDiagnostics = true;
@@ -317,8 +320,16 @@
 
   <SettingRow
     label="Diagnostics"
-    description="Version, platform, connection modes and recent log lines for bug reports. Gateway addresses, keys and file paths are left out."
+    description="Copy the diagnostics, then paste them into your report on GitHub (needs a free account). They hold the version, platform, connection modes and recent log lines, without gateway addresses, keys and file paths."
   >
+    <button
+      type="button"
+      class="iris-control px-3 py-1.5 text-xs"
+      data-report-problem
+      onclick={() => void openExternalUrl(REPORT_URL).catch((err) => (diagnosticsError = String(err)))}
+    >
+      Report a problem
+    </button>
     <button
       type="button"
       class="iris-control px-3 py-1.5 text-xs disabled:opacity-50"

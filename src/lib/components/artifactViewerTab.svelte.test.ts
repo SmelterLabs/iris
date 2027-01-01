@@ -12,6 +12,7 @@ import {
   setArtifactSession,
   type FilePreview,
   type FilePreviewStatus,
+  usesOtherFiles,
 } from '../artifacts';
 import type { ArtifactFileActions, ArtifactLoader } from '../artifactsIpc';
 import type { RightRailContext } from '../rightRailTabs';
@@ -781,5 +782,14 @@ describe('Pin', () => {
     props.context = { ...props.context, projectPins: null };
     await settle();
     expect(pinButton()).toBeNull();
+  });
+});
+
+describe('usesOtherFiles', () => {
+  it('is true only for files beside the page', () => {
+    expect(usesOtherFiles('<link rel="stylesheet" href="style.css">')).toBe(true);
+    expect(usesOtherFiles('<a href="/about.html">About</a>')).toBe(true);
+    expect(usesOtherFiles('<a href="#top">x</a><img src="data:image/png;base64,AA"><script src="https://example.com/a.js"></script>')).toBe(false);
+    expect(usesOtherFiles('<style>h1{}</style><p>Alone</p>')).toBe(false);
   });
 });

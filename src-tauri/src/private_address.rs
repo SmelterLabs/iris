@@ -286,7 +286,7 @@ pub fn not_moved(port: u16, to: u16, why: &str) -> String {
 /// taken away.
 pub fn still_leads(port: u16, why: &str) -> String {
     format!(
-        "Web and mobile access is off, but the private address still leads to port {port} of this \
+        "Phone & web is off, but the private address still leads to port {port} of this \
          computer. Until you turn access on again, another program here could answer at that \
          address, so do not open Iris on your devices meanwhile. {why}"
     )

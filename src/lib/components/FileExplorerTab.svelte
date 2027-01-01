@@ -34,6 +34,7 @@
   import { fileEntryMenuItems } from '../contextMenus/files';
   import { provideRailTabActions } from '../contextMenus/rightRail';
   import { fileExplorerBackend, type FileExplorerBackend } from '../fileExplorerIpc';
+  import { isRunTerminal } from '../runs';
   import { railRequests } from '../railRequests.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
   import FileExplorerIcon from './FileExplorerIcon.svelte';
@@ -155,10 +156,18 @@
   }
 
   /** Read again what is on screen: the root, every expanded folder and the git status. */
+  /** Asked for while one was under way, which may have listed a folder before it changed. */
+  let refreshAgain = false;
+
   async function refresh() {
     const folder = root;
-    if (!folder || !agentId || refreshing) return;
+    if (!folder || !agentId) return;
+    if (refreshing) {
+      refreshAgain = true;
+      return;
+    }
     refreshing = true;
+    refreshAgain = false;
     const owner = generation;
     const paths = foldersToRefresh(folder, nodes, expanded);
     // Collapsed folders are read again the next time they are expanded.
@@ -168,6 +177,7 @@
     await Promise.all([...paths.map((path) => loadFolder(path)), loadGit()]);
     if (owner === generation) refreshing = false;
     if (query) runFilter(query);
+    if (refreshAgain && !refreshing) void refresh();
   }
 
   $effect(() => {
@@ -187,6 +197,17 @@
       }
       wasActive = on;
     });
+  });
+
+  /** The turn that runs in this session, if any. */
+  const runningTurn = $derived(
+    context.activeRun && !isRunTerminal(context.activeRun.status) ? context.activeRun.runId : null,
+  );
+  let lastTurn: string | null = null;
+  $effect(() => {
+    const ended = lastTurn !== null && runningTurn !== lastTurn;
+    lastTurn = runningTurn;
+    if (ended) untrack(() => active && !stale && void refresh());
   });
 
   function browse(path: string | null) {

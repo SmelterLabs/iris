@@ -413,13 +413,8 @@ it('does not duplicate a saved cancelled or failed normal turn after Dismiss or 
   expect(transcript().textContent?.match(/Write a long essay/g)).toHaveLength(1);
   expect(transcript().textContent?.match(/Partial essay start\./g)).toHaveLength(1);
 
-  // Clicking Dismiss on the saved cancelled turn must NOT duplicate it.
-  const dismissBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
-    (btn) => btn.textContent?.trim() === 'Dismiss',
-  )!;
-  expect(dismissBtn).toBeTruthy();
-  dismissBtn.click();
-  await settle();
+  // A turn the user stopped shows no notice, so there is nothing to dismiss.
+  expect([...document.querySelectorAll('button')].some((btn) => btn.textContent?.trim() === 'Dismiss')).toBe(false);
   expect(transcript().textContent?.match(/Write a long essay/g)).toHaveLength(1);
   expect(transcript().textContent?.match(/Partial essay start\./g)).toHaveLength(1);
 

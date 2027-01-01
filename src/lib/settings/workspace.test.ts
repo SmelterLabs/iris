@@ -396,7 +396,7 @@ describe('host status wording', () => {
     expect(describeHostHealth({ ...base, online: false, error: 'connection refused' })).toEqual({
       tone: 'err',
       label: 'Offline',
-      detail: 'connection refused',
+      detail: 'No answer. Check the address, and that Hermes is running on that computer. (connection refused)',
     });
   });
 

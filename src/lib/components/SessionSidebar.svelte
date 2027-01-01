@@ -2589,9 +2589,9 @@
         {#if hasAlert}
           <span class="iris-dot-warn-glow h-1.5 w-1.5 shrink-0 rounded-full" aria-hidden="true"></span>
         {:else}
-          <SidebarIcon name="warning" size={12} class="shrink-0 iris-dim" />
+          <SidebarIcon name="check" size={12} class="shrink-0 iris-dim" />
         {/if}
-        <span class="min-w-0 flex-1 truncate font-medium">Needs attention</span>
+        <span class="min-w-0 flex-1 truncate font-medium">{hasAlert ? 'Needs attention' : 'Nothing needs attention'}</span>
         {#if needsAttentionCount > 0}
           <span
             class="iris-tint-warn rounded-full px-1.5 py-0.5 font-mono text-[10.5px] font-medium tabular-nums"

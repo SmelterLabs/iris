@@ -594,6 +594,7 @@ it('keeps Needs attention reachable at 0 and 1 items from sidebar, view menu, an
   vi.mocked(ipc.listAgentJobs).mockResolvedValue([failedJob]);
   await start();
 
+  expect(query('[data-sidebar-needs-attention]')!.textContent).toMatch(/Needs attention/);
   // At 0 pending approvals, top-bar badge is hidden, but Needs attention is reachable from sidebar.
   expect(count()).toBeUndefined();
   query<HTMLButtonElement>('[data-sidebar-needs-attention]')!.click();

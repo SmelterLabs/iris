@@ -4,6 +4,7 @@
   import FolderChooser from '../../components/FolderChooser.svelte';
   import {
     cancelHostBridgeUpdate,
+    getDeployStatus,
     getHostHealth,
     getHostsHealth,
     getSessionLinks,
@@ -296,14 +297,6 @@
         clearInterval(activeUpdateTimer);
         activeUpdateTimer = null;
       }
-      if (localInstallPollTimer !== null) {
-        clearInterval(localInstallPollTimer);
-        localInstallPollTimer = null;
-      }
-      if (copiedInstallTimer !== null) {
-        clearTimeout(copiedInstallTimer);
-        copiedInstallTimer = null;
-      }
       return;
     }
     if (activeUpdateTimer === null) {
@@ -438,23 +431,35 @@
     }
   }
 
+  function stopPostInstallPolling() {
+    if (localInstallPollTimer !== null) clearInterval(localInstallPollTimer);
+    localInstallPollTimer = null;
+  }
+
+  /** Follow the restart after an install to its end, which can take as long as its chats do. */
   function startPostInstallPolling(hostId: string) {
-    if (localInstallPollTimer !== null) {
-      clearInterval(localInstallPollTimer);
-      localInstallPollTimer = null;
-    }
+    stopPostInstallPolling();
     let ticks = 0;
-    localInstallPollTimer = setInterval(() => {
+    const timer = setInterval(async () => {
       ticks += 1;
-      if (!alive || ticks > 24 || health[hostId]?.bridgePlugin?.state === 'current') {
-        if (localInstallPollTimer !== null) {
-          clearInterval(localInstallPollTimer);
-          localInstallPollTimer = null;
-        }
-        return;
-      }
+      if (health[hostId]?.bridgePlugin?.state === 'current') return stopPostInstallPolling();
       if (isOnScreen()) void probeHost(hostId, true);
+      const status = await getDeployStatus().catch(() => null);
+      if (!alive || timer !== localInstallPollTimer || status?.restartingGateway) return;
+      if (status?.lastError) showFailedRestart(hostId, status.lastError);
+      if (status?.lastError || ticks > 24) stopPostInstallPolling();
     }, 2_500);
+    localInstallPollTimer = timer;
+  }
+
+  /** Put the reason in place of "Restarting" when the restart after an install failed. */
+  function showFailedRestart(hostId: string, reason: string) {
+    const { [hostId]: _restarting, ...rest } = hostInstallNotices;
+    hostInstallNotices = rest;
+    hostInstallErrors = {
+      ...hostInstallErrors,
+      [hostId]: `The bridge is installed, but the gateway did not restart: ${reason}`,
+    };
   }
 
   async function installLocalBridge(host: HostView) {
@@ -475,11 +480,16 @@
     try {
       const res = await installLocalBridgePlugin(host.id);
       if (!alive) return;
+      if (res.action === 'already_in_progress') {
+        hostInstallErrors = {
+          ...hostInstallErrors,
+          [host.id]: `The bridge was not installed. ${res.message} Try again when it is done.`,
+        };
+        return;
+      }
       hostInstallNotices = { ...hostInstallNotices, [host.id]: res.message };
       void probeHost(host.id, true);
-      if (res.action === 'restarting_gateway' || res.action === 'already_in_progress') {
-        startPostInstallPolling(host.id);
-      }
+      if (res.action === 'restarting_gateway') startPostInstallPolling(host.id);
     } catch (err) {
       if (!alive) return;
       hostInstallErrors = {
@@ -656,10 +666,7 @@
         clearInterval(activeUpdateTimer);
         activeUpdateTimer = null;
       }
-      if (localInstallPollTimer !== null) {
-        clearInterval(localInstallPollTimer);
-        localInstallPollTimer = null;
-      }
+      stopPostInstallPolling();
       if (copiedInstallTimer !== null) {
         clearTimeout(copiedInstallTimer);
         copiedInstallTimer = null;
@@ -1568,7 +1575,8 @@
           {/if}
           {#if dependents.length === 0 && !editing && !removingThis}
             {@const foundProfiles = discoveredProfiles[host.id] ?? []}
-            {@const isFresh = justAddedHostId === host.id}
+            {@const unreachable = health[host.id]?.online === false}
+            {@const isFresh = justAddedHostId === host.id && !unreachable}
             <div
               class="{isFresh ? 'iris-tint-ok' : 'iris-card-subtle'} mt-2 rounded-lg px-3 py-2.5 text-xs"
               data-host-attach-prompt={host.id}
@@ -1576,7 +1584,9 @@
               <div class="font-medium iris-ink">
                 {isFresh
                   ? 'Gateway added — attach an agent to start chatting'
-                  : 'No agents attached to this gateway yet'}
+                  : justAddedHostId === host.id
+                    ? 'Gateway added, but it does not answer yet'
+                    : 'No agents attached to this gateway yet'}
               </div>
               <p class="mt-0.5 text-[11px] leading-relaxed iris-muted">
                 Attach the gateway's default profile with one click, or pick a named Hermes profile.

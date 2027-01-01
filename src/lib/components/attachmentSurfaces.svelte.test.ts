@@ -524,6 +524,26 @@ describe('the composer', () => {
     expect(qa('[data-attach-action]').map((i) => i.dataset.attachAction)).toEqual(['files', 'images', 'clipboard', 'screenshot', 'url']);
   });
 
+  it('attaches a file copied in a Linux file manager, which the webview shows as text', async () => {
+    rust.readClipboard.mockResolvedValue({ kind: 'files', attachments: [staged('a')], folders: [], errors: [], text: null });
+    const { state } = renderComposer();
+    await settle();
+    const paste = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, 'clipboardData', {
+      value: {
+        files: [],
+        // What WebKitGTK was seen to give.
+        items: [{ kind: 'string' }],
+        types: ['text/uri-list'],
+        getData: () => '',
+      },
+    });
+    q('textarea')!.dispatchEvent(paste);
+    await settle();
+    expect(paste.defaultPrevented).toBe(true);
+    expect(state.chips.map((c) => c.id)).toEqual(['a']);
+  });
+
   it('uploads files chosen in the system dialog as chips', async () => {
     rust.pickFiles.mockResolvedValue(['/workspace/demo-app/a.txt', '/workspace/demo-app/shot.png']);
     rust.stagePaths.mockResolvedValue({
@@ -700,7 +720,7 @@ describe('the composer', () => {
     const paste = (data: { files?: unknown[]; items?: unknown[]; text?: string }) => {
       const event = new Event('paste', { bubbles: true, cancelable: true });
       Object.defineProperty(event, 'clipboardData', {
-        value: { files: data.files ?? [], items: data.items ?? [], getData: () => data.text ?? '' },
+        value: { files: data.files ?? [], items: data.items ?? [], types: ['text/plain'], getData: () => data.text ?? '' },
       });
       textarea.dispatchEvent(event);
       return event;

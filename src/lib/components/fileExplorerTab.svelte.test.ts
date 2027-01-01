@@ -166,6 +166,42 @@ async function type(text: string) {
   await settle();
 }
 
+it('reads the open folders again when the agent ends a turn', async () => {
+  const fake = backend();
+  let slow = false;
+  const waiting: Array<() => void> = [];
+  const list = fake.list;
+  fake.list = async (agentId, path) => {
+    const listing = await list(agentId, path);
+    if (slow) await new Promise<void>((done) => waiting.push(done));
+    return listing;
+  };
+  const { props } = render(fake);
+  await settle();
+  const run = (status: string) => ({ runId: 'r1', status }) as unknown as RightRailContext['activeRun'];
+  props.context = { ...props.context, activeRun: run('running') };
+  await settle();
+  const before = fake.listed.length;
+  props.context = { ...props.context, activeRun: run('completed') };
+  await settle();
+  expect(fake.listed.length).toBeGreaterThan(before);
+
+  // A turn that ends while the folders are being read has them read once more.
+  slow = true;
+  for (const runId of ['r2', 'r3']) {
+    for (const status of ['running', 'completed']) {
+      props.context = { ...props.context, activeRun: { runId, status } as unknown as RightRailContext['activeRun'] };
+      await settle();
+    }
+  }
+  const during = fake.listed.length;
+  slow = false;
+  expect(waiting.length).toBeGreaterThan(0);
+  waiting.forEach((done) => done());
+  await settle();
+  expect(fake.listed.length).toBeGreaterThan(during);
+});
+
 async function openMenu(name: string) {
   rightClick(row(name), { x: 40, y: 60 });
   await settle();

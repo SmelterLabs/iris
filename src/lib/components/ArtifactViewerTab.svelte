@@ -14,6 +14,7 @@
     replaceArtifactText,
     selectArtifact,
     shelfFor,
+    usesOtherFiles,
     type ArtifactItem,
     type ArtifactProblem,
     type FilePreview,
@@ -1242,6 +1243,12 @@
              it has an origin of its own, and it cannot navigate the window or open others.
              On desktop, loading from the local loopback preview origin keeps the artifact's
              scripts isolated from Iris's webview CSP. -->
+        {#if usesOtherFiles(ready.text ?? ready.preview?.content ?? '')}
+          <p class="iris-hairline-b shrink-0 px-3 py-1.5 text-[11px] iris-muted" role="note" data-html-alone>
+            This preview shows the page alone: its own style sheets, pictures and links to other files
+            are not loaded.{fileActions.some((action) => action.label === 'Open in browser') ? ' Open it in the browser to see all of it.' : ''}
+          </p>
+        {/if}
         {#if ready.htmlUrl}
           <iframe
             class="iris-artifact-frame"

@@ -1,7 +1,7 @@
 use crate::config::{HostConfig, IrisConfig};
 use crate::gateway::{GatewayClient, HostHealthStatus};
 use crate::restart_resume::{self, RestartResumeContext};
-use crate::session_link::SessionLinks;
+use crate::session_link::{hermes_candidates, SessionLinks};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -104,6 +104,8 @@ pub struct StalenessFlags {
 pub enum GatewayProbe {
     /// The API server answers and reports nothing a restart would fix.
     Healthy,
+    /// As `Healthy`, from another process than before the restart.
+    Replaced,
     /// The API server answers but reports that it is starting, draining or restarting.
     Transitional,
     /// The API server answers and reports a degraded or failed state.
@@ -270,6 +272,9 @@ struct DeployRuntimeState {
     gateway_restart: GatewayRestartState,
     /// The most recent restart command launched by Iris; it is never killed.
     restart_command: Option<SharedCommandState>,
+    /// That command is Hermes's own, which goes on as the gateway where no service runs it.
+    /// A command of the user is waited for.
+    restart_command_may_serve: bool,
     /// Live sessions Hermes named when it last refused the restart, while Iris waits.
     restart_live_sessions: Option<u32>,
     /// Whether the waiting restart may be rerun with the interrupt flag (default command only).
@@ -286,6 +291,14 @@ impl DeployRuntimeState {
             .as_ref()
             .and_then(|c| c.lock().ok().map(|st| *st == CommandState::Running))
             .unwrap_or(false)
+    }
+
+    /// The gateway is healthy and no restart is in flight: a command that may have become the
+    /// gateway is not waited for, or it would block every later restart.
+    fn release_serving_command(&mut self) {
+        if self.restart_command_may_serve && !self.gateway_restart.in_flight() {
+            self.restart_command = None;
+        }
     }
 }
 
@@ -396,8 +409,12 @@ impl DeployManager {
     fn finish_restart(&self, outcome: RestartOutcome) {
         if let Ok(mut rt) = self.runtime.lock() {
             let started_at = rt.gateway_restart.started_at().unwrap_or_else(Instant::now);
+            let succeeded = outcome == RestartOutcome::Succeeded;
             let (state, error) = state_after_outcome(outcome, started_at);
             rt.gateway_restart = state;
+            if succeeded {
+                rt.release_serving_command();
+            }
             if error.is_some() {
                 rt.last_error = error;
             }
@@ -619,6 +636,9 @@ impl DeployManager {
             match self.runtime.lock() {
                 Ok(mut rt) => {
                     rt.gateway_restart = rt.gateway_restart.reconciled_with(local_probe);
+                    if local_probe == Some(GatewayProbe::Healthy) {
+                        rt.release_serving_command();
+                    }
                     let waiting = rt.gateway_restart.stage() == Some(RestartStage::WaitingForIdle);
                     (
                         rt.building_app,
@@ -1056,6 +1076,15 @@ impl DeployManager {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
             let can_interrupt = custom_command.is_none();
+            // A command of the user may go on after it has started the new gateway, so only
+            // Hermes's own is over as soon as another process answers.
+            let old_pid = if custom_command.is_none() {
+                crate::native_gateway::probe_gateway_process(&links, &gw, &cfg, &local_host.id)
+                    .await
+                    .1
+            } else {
+                None
+            };
             let mut waiting_since: Option<Instant> = None;
 
             let outcome = loop {
@@ -1065,9 +1094,12 @@ impl DeployManager {
                     .map(|rt| rt.restart_interrupt_requested)
                     .unwrap_or(false);
                 let command_str = restart_command_line(custom_command.as_deref(), interrupt);
-                let launched =
-                    tokio::task::spawn_blocking(move || spawn_gateway_restart_command(&command_str))
-                        .await;
+                let hermes_home = local_host.hermes_home.clone();
+                let launched = tokio::task::spawn_blocking(move || {
+                    let path = path_with_hermes(hermes_home.as_deref());
+                    spawn_gateway_restart_command(&command_str, path)
+                })
+                .await;
                 let command = match launched {
                     Ok(Ok(command)) => command,
                     Ok(Err(err)) => break RestartOutcome::Failed(err),
@@ -1079,6 +1111,7 @@ impl DeployManager {
                 };
                 if let Ok(mut rt) = mgr.runtime.lock() {
                     rt.restart_command = Some(Arc::clone(&command));
+                    rt.restart_command_may_serve = custom_command.is_none();
                 }
 
                 // Each attempt gets the full budget from the moment it is launched.
@@ -1090,11 +1123,18 @@ impl DeployManager {
                 let attempt = drive_restart_wait(
                     RestartWait::new(budget, GATEWAY_RESTART_SETTLE),
                     move || async move {
-                        let health = crate::native_gateway::probe_host_health_live(
+                        let (health, pid) = crate::native_gateway::probe_gateway_process(
                             links_ref, gw_ref, cfg_ref, host_id,
                         )
                         .await;
-                        classify_gateway_health(&health)
+                        match classify_gateway_health(&health) {
+                            GatewayProbe::Healthy
+                                if old_pid.is_some() && pid.is_some() && pid != old_pid =>
+                            {
+                                GatewayProbe::Replaced
+                            }
+                            probe => probe,
+                        }
                     },
                     || {
                         command
@@ -1297,13 +1337,18 @@ impl RestartWait {
                 live_sessions: *live_sessions,
             });
         }
+        // A gateway that is not a service can be back between two probes, and the restart
+        // command then is the new gateway: it does not return.
+        if probe == GatewayProbe::Replaced {
+            return RestartStep::Done(RestartOutcome::Succeeded);
+        }
         if *command == CommandState::Succeeded && self.command_done_at.is_none() {
             self.command_done_at = Some(elapsed);
         }
         match probe {
             GatewayProbe::Offline => self.seen_offline = true,
             GatewayProbe::Transitional => self.seen_transition = true,
-            GatewayProbe::Healthy | GatewayProbe::Unhealthy => {}
+            GatewayProbe::Healthy | GatewayProbe::Replaced | GatewayProbe::Unhealthy => {}
         }
 
         // Evidence that the old process went away, or announced that it is going.
@@ -2817,11 +2862,30 @@ fn create_restart_log(path: &Path) -> std::io::Result<fs::File> {
     options.open(path)
 }
 
+/// `PATH` with the folder of the installed `hermes` command at its end. An app opened from a
+/// Linux menu or the macOS Dock does not get the `PATH` of the user's shell, where the Hermes
+/// installer puts that command.
+fn path_with_hermes(hermes_home: Option<&str>) -> Option<std::ffi::OsString> {
+    let found = hermes_candidates(hermes_home)
+        .into_iter()
+        .find(|path| path.components().count() > 1 && path.is_file())?;
+    path_with_folder(std::env::var_os("PATH"), found.parent()?)
+}
+
+fn path_with_folder(path: Option<std::ffi::OsString>, folder: &Path) -> Option<std::ffi::OsString> {
+    let mut folders: Vec<PathBuf> = path.iter().flat_map(std::env::split_paths).collect();
+    folders.push(folder.to_path_buf());
+    std::env::join_paths(folders).ok()
+}
+
 /// Launch the gateway restart command and return at once. A helper thread waits for the
 /// command for as long as it takes and records how it ended; nothing ever kills it, because
 /// killing the shell wrapper would not stop the restart already under way and would only
 /// make Iris report a failure for a restart that then succeeds.
-fn spawn_gateway_restart_command(command_str: &str) -> Result<SharedCommandState, String> {
+fn spawn_gateway_restart_command(
+    command_str: &str,
+    path: Option<std::ffi::OsString>,
+) -> Result<SharedCommandState, String> {
     // stdout/stderr go to a temp file, never to pipes: on Windows the restart command spawns
     // a long-lived gateway process that inherits the handles, and a pipe would never reach
     // EOF. The name is unique per launch because that inherited handle can keep an earlier
@@ -2843,6 +2907,7 @@ fn spawn_gateway_restart_command(command_str: &str) -> Result<SharedCommandState
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(log_file_err))
             .creation_flags(CREATE_NO_WINDOW);
+        cmd.envs(path.map(|path| ("PATH", path)));
         cmd.spawn()
     };
 
@@ -2853,6 +2918,7 @@ fn spawn_gateway_restart_command(command_str: &str) -> Result<SharedCommandState
             .stdin(Stdio::null())
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(log_file_err));
+        cmd.envs(path.map(|path| ("PATH", path)));
         cmd.spawn()
     };
 
@@ -3604,6 +3670,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_restart_too_quick_to_be_seen_down_ends_at_the_new_process() {
+        // No service: the command turns into the new gateway and never returns.
+        let (outcome, _, finished_at) = run_scripted_wait(
+            BUDGET,
+            |t| if t < 4 { GatewayProbe::Healthy } else { GatewayProbe::Replaced },
+            |_| CommandState::Running,
+        )
+        .await;
+        assert_eq!((outcome, finished_at), (RestartOutcome::Succeeded, 4));
+    }
+
+    #[tokio::test]
     async fn wait_loop_stops_at_the_budget_when_the_gateway_is_still_booting() {
         let (outcome, stages, finished_at) = run_scripted_wait(
             secs(120),
@@ -3722,6 +3800,31 @@ mod tests {
         assert!(!rt.restart_command_running());
     }
 
+    #[test]
+    fn only_hermes_own_command_stops_blocking_once_the_gateway_is_back() {
+        let started_at = Instant::now();
+        let running = || Some(Arc::new(Mutex::new(CommandState::Running)));
+        for own in [true, false] {
+            let mgr = DeployManager::new(sample_stamps());
+            {
+                let mut rt = mgr.runtime.lock().unwrap();
+                rt.restart_command = running();
+                rt.restart_command_may_serve = own;
+                rt.gateway_restart = GatewayRestartState::StillStarting { started_at };
+                // Still starting: nothing may be launched beside it.
+                rt.release_serving_command();
+                assert!(rt.restart_command_running());
+                // Slow, but back: what a status poll does.
+                rt.gateway_restart = rt.gateway_restart.reconciled_with(Some(GatewayProbe::Healthy));
+                rt.release_serving_command();
+                assert_eq!(rt.restart_command_running(), !own);
+                rt.restart_command = running();
+            }
+            mgr.finish_restart(RestartOutcome::Succeeded);
+            assert_eq!(mgr.runtime.lock().unwrap().restart_command_running(), !own);
+        }
+    }
+
     fn wait_for_command(state: &SharedCommandState) -> CommandState {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -3734,12 +3837,35 @@ mod tests {
     }
 
     #[test]
+    fn the_restart_command_finds_hermes_outside_the_apps_own_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let (name, script) = if cfg!(windows) {
+            ("hermes-test.cmd", "@echo found-it&& exit /b 3\r\n")
+        } else {
+            ("hermes-test", "#!/bin/sh\necho found-it; exit 3\n")
+        };
+        let file = dir.path().join(name);
+        fs::write(&file, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = path_with_folder(std::env::var_os("PATH"), dir.path());
+        let ran = spawn_gateway_restart_command("hermes-test", path).expect("spawn");
+        let CommandState::Failed(message) = wait_for_command(&ran) else {
+            panic!("the command did not report its exit status");
+        };
+        assert!(message.contains("found-it"), "{message}");
+    }
+
+    #[test]
     fn restart_command_reports_exit_status_and_output_tail() {
-        let ok = spawn_gateway_restart_command("echo restarted").expect("spawn");
+        let ok = spawn_gateway_restart_command("echo restarted", None).expect("spawn");
         assert_eq!(wait_for_command(&ok), CommandState::Succeeded);
 
         let failed =
-            spawn_gateway_restart_command("echo gateway-boom && exit 3").expect("spawn");
+            spawn_gateway_restart_command("echo gateway-boom && exit 3", None).expect("spawn");
         let CommandState::Failed(message) = wait_for_command(&failed) else {
             panic!("expected a failed command");
         };
@@ -3750,7 +3876,7 @@ mod tests {
         let refusal = "Refusing to restart the gateway: 2 live session(s) would be interrupted.";
         let refusal = if cfg!(windows) { refusal.to_string() } else { format!("'{refusal}'") };
         let refused =
-            spawn_gateway_restart_command(&format!("echo {refusal} && exit 1")).expect("spawn");
+            spawn_gateway_restart_command(&format!("echo {refusal} && exit 1"), None).expect("spawn");
         assert_eq!(
             wait_for_command(&refused),
             CommandState::Refused { live_sessions: 2 }

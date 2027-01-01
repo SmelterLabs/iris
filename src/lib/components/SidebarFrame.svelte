@@ -135,6 +135,13 @@
     commit(next);
   }
 
+  /** Escape closes the drawer, unless a menu, a dialog or a field took the key. */
+  function closeOnEscape(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || e.defaultPrevented || !drawer || !mobileDrawerOpen) return;
+    if (document.querySelector('[role="menu"], [aria-modal="true"]')) return;
+    onCloseMobileDrawer?.();
+  }
+
   // The handle goes away with the docked sidebar, and with it the release that ends a drag.
   $effect(() => {
     if (drawer || collapsed) untrack(() => endDrag(false));
@@ -143,7 +150,7 @@
   onDestroy(() => endDrag(false));
 </script>
 
-<svelte:window bind:innerWidth={viewportWidth} />
+<svelte:window bind:innerWidth={viewportWidth} onkeydown={closeOnEscape} />
 
 {#if drawer && mobileDrawerOpen}
   <button
