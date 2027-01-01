@@ -385,11 +385,14 @@ impl AppState {
         let (web_events, _) = broadcast::channel(WEB_EVENT_SLOTS);
         let web_event_replay = Arc::new(WebEventReplay::new());
         let app_handle = Arc::new(RwLock::new(None));
-        let links = Arc::new(session_link::SessionLinks::new(EventEmitter {
-            web_tx: web_events.clone(),
-            web_replay: Some(Arc::clone(&web_event_replay)),
-            app_handle: Arc::clone(&app_handle),
-        }));
+        let links = Arc::new(session_link::SessionLinks::with_secrets(
+            EventEmitter {
+                web_tx: web_events.clone(),
+                web_replay: Some(Arc::clone(&web_event_replay)),
+                app_handle: Arc::clone(&app_handle),
+            },
+            Arc::clone(gateway.secret_store()),
+        ));
         Ok(Self {
             config_path,
             config: Arc::new(RwLock::new(cfg)),
@@ -432,12 +435,15 @@ impl AppState {
         let web_event_replay = Arc::new(WebEventReplay::new());
         #[cfg(feature = "desktop")]
         let app_handle = Arc::new(RwLock::new(None));
-        let links = Arc::new(session_link::SessionLinks::new(EventEmitter {
-            web_tx: web_events.clone(),
-            web_replay: Some(Arc::clone(&web_event_replay)),
-            #[cfg(feature = "desktop")]
-            app_handle: Arc::clone(&app_handle),
-        }));
+        let links = Arc::new(session_link::SessionLinks::with_secrets(
+            EventEmitter {
+                web_tx: web_events.clone(),
+                web_replay: Some(Arc::clone(&web_event_replay)),
+                #[cfg(feature = "desktop")]
+                app_handle: Arc::clone(&app_handle),
+            },
+            Arc::clone(gateway.secret_store()),
+        ));
         Ok(Self {
             config_path,
             config: Arc::new(RwLock::new(cfg)),

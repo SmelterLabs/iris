@@ -4,6 +4,7 @@
 //! running app. The Tauri commands at the bottom only load, apply, save and announce the change.
 //! Access tokens are written to the OS credential store here and are never returned to the webview.
 
+use crate::bridge_plugin::{extract_bridge_probe, ProfileBridgeProbe};
 use crate::config::{
     read_config, save_config, AgentConfig, ConfigError, HiddenProject, HostConfig,
     HostTransportMode, IrisConfig, ProjectConfig, SessionConnection,
@@ -15,19 +16,25 @@ use crate::private_files::lock_for_change;
 use crate::secrets::SecretStore;
 use crate::session_link::hermes_candidates;
 use crate::session_link::ticket_client::{
-    parse_attach_verdict, parse_probe, parse_serve_hello, parse_ticket_reply, AttachVerdict,
-    HelloVerdict, ProbeOutcome, TicketReply, SERVICE_SESSION_NOT_RUNNING,
+    parse_attach_verdict, parse_probe, parse_remote_socket_ticket, parse_serve_hello,
+    parse_ticket_reply, remote_ws_url_from_base_url, remote_wss_connect_target, AttachVerdict,
+    HelloVerdict, ProbeOutcome, TicketReply, MAX_TICKET_LINE_BYTES, REMOTE_CONNECT_TIMEOUT,
+    REMOTE_SOCKET_TICKET_PATH, SERVICE_SESSION_NOT_RUNNING, SESSION_TOKEN_HEADER,
 };
 use crate::AppState;
+use futures_util::{SinkExt, StreamExt};
 use reqwest::header::AUTHORIZATION;
 use reqwest::{Client, Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message as WsMessage};
 use crate::IrisState as State;
 
 #[cfg(windows)]
@@ -374,6 +381,24 @@ fn clean_host_input(
         }
     }
 
+    let session_connection = input
+        .session_connection
+        .as_deref()
+        .map(SessionConnection::parse)
+        .unwrap_or(SessionConnection::Auto);
+
+    if session_connection == SessionConnection::Native
+        && !base_url.is_empty()
+        && !is_local_base_url(&base_url)
+        && !base_url.to_ascii_lowercase().starts_with("https://")
+    {
+        push_field(
+            &mut errors,
+            "baseUrl",
+            "Remote native gateway connections require an https:// address.",
+        );
+    }
+
     if !errors.is_empty() {
         return Err(SettingsError::from_fields(errors));
     }
@@ -383,10 +408,7 @@ fn clean_host_input(
         hermes_home: clean_optional(input.hermes_home.as_deref()),
         gateway_restart_command: clean_optional(input.gateway_restart_command.as_deref()),
         gateway_restart_timeout_secs: input.gateway_restart_timeout_secs,
-        session_connection: match input.session_connection.as_deref().map(str::trim) {
-            Some(value) if value.eq_ignore_ascii_case("api") => SessionConnection::Api,
-            _ => SessionConnection::Auto,
-        },
+        session_connection,
     })
 }
 
@@ -1138,6 +1160,15 @@ pub struct ConnectionTestResult {
     pub token_checked: bool,
     /// Transport mode actually tested: `"native"` or `"http"`.
     pub transport_mode: String,
+    /// Served named profiles reported by the gateway, when available.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<String>,
+    /// Whether the optional `iris-gateway-bridge` plugin answered on this gateway, when probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge_installed: Option<bool>,
+    /// Installed `iris-gateway-bridge` plugin version reported by the gateway, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge_version: Option<String>,
 }
 
 impl ConnectionTestResult {
@@ -1158,6 +1189,9 @@ impl ConnectionTestResult {
             status: None,
             token_checked: false,
             transport_mode: transport_mode.to_string(),
+            profiles: Vec::new(),
+            bridge_installed: None,
+            bridge_version: None,
         }
     }
 }
@@ -1256,6 +1290,9 @@ pub async fn probe_connection(
         status,
         token_checked,
         transport_mode: "http".to_string(),
+        profiles: Vec::new(),
+        bridge_installed: None,
+        bridge_version: None,
     };
 
     let mut detailed_req = client.get(format!("{base}/health/detailed"));
@@ -1890,6 +1927,9 @@ pub(crate) async fn probe_native_connection_with_timeouts(
             status: None,
             token_checked: false,
             transport_mode: "native".to_string(),
+            profiles: Vec::new(),
+            bridge_installed: None,
+            bridge_version: None,
         };
     }
     if !resp.status().is_success() {
@@ -1904,6 +1944,9 @@ pub(crate) async fn probe_native_connection_with_timeouts(
             status: None,
             token_checked: false,
             transport_mode: "native".to_string(),
+            profiles: Vec::new(),
+            bridge_installed: None,
+            bridge_version: None,
         };
     }
 
@@ -1922,6 +1965,9 @@ pub(crate) async fn probe_native_connection_with_timeouts(
             status: Some("offline".to_string()),
             token_checked: false,
             transport_mode: "native".to_string(),
+            profiles: Vec::new(),
+            bridge_installed: None,
+            bridge_version: None,
         };
     }
     let version = body
@@ -1946,6 +1992,10 @@ pub(crate) async fn probe_native_connection_with_timeouts(
         })
         .map(ToString::to_string)
         .or_else(|| Some(if restart_wait { "draining" } else { "ok" }.to_string()));
+    let profiles = body
+        .as_ref()
+        .map(extract_gateway_profiles)
+        .unwrap_or_default();
     let message = if restart_wait {
         "Native gateway connection is ready (gateway is currently restarting). No gateway key is required.".to_string()
     } else {
@@ -1960,6 +2010,9 @@ pub(crate) async fn probe_native_connection_with_timeouts(
         status,
         token_checked: false,
         transport_mode: "native".to_string(),
+        profiles,
+        bridge_installed: None,
+        bridge_version: None,
     }
 }
 
@@ -1983,25 +2036,554 @@ pub(crate) async fn test_host_connection_with(
     };
     let saved_host = host_id.and_then(|id| cfg.hosts.iter().find(|h| h.id == id));
     let effective_conn = match session_connection.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(v) if v.eq_ignore_ascii_case("api") => SessionConnection::Api,
-        Some(_) => SessionConnection::Auto,
+        Some(v) => SessionConnection::parse(v),
         None => saved_host
             .map(|h| h.session_connection)
             .unwrap_or(SessionConnection::Auto),
     };
     let env_forces_api = std::env::var("IRIS_SESSION_CONNECTION")
         .is_ok_and(|v| v.trim().eq_ignore_ascii_case("api"));
-    let is_native = effective_conn != SessionConnection::Api
-        && is_local_base_url(&base)
-        && !env_forces_api;
+    let is_local = is_local_base_url(&base);
 
-    if is_native {
+    if !env_forces_api && effective_conn != SessionConnection::Api && is_local {
         let effective_home = clean_optional(hermes_home)
             .or_else(|| saved_host.and_then(|h| clean_optional(h.hermes_home.as_deref())));
         return probe_native_connection_with(client, effective_home.as_deref(), prober).await;
     }
 
+    if !env_forces_api && effective_conn == SessionConnection::Native && !is_local {
+        return probe_remote_native_connection(client, secrets, cfg, &base, entered_token, host_id)
+            .await;
+    }
+
     test_connection(client, secrets, cfg, &base, entered_token, host_id).await
+}
+
+/// Read the JSON-RPC response matching `expected_id` from an open WebSocket probe, skipping any
+/// unsolicited server notifications, with a bounded total timeout and frame size.
+async fn read_ws_rpc_response<S>(
+    socket: &mut S,
+    expected_id: u64,
+    timeout: Duration,
+) -> Result<Result<Value, (Option<i64>, String)>, String>
+where
+    S: futures_util::Stream<Item = Result<WsMessage, WsError>> + Unpin,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err("Remote gateway did not answer the WebSocket handshake in time.".to_string());
+        }
+        let next = tokio::time::timeout(deadline - now, socket.next())
+            .await
+            .map_err(|_| {
+                "Remote gateway did not answer the WebSocket handshake in time.".to_string()
+            })?;
+        let Some(frame) = next else {
+            return Err("Remote gateway closed the WebSocket before completing the handshake.".to_string());
+        };
+        let msg = frame.map_err(|err| format!("Remote gateway WebSocket read failed: {err}"))?;
+        let text = match msg {
+            WsMessage::Text(t) => t,
+            WsMessage::Ping(_) | WsMessage::Pong(_) => continue,
+            WsMessage::Close(_) => {
+                return Err(
+                    "Remote gateway closed the WebSocket before completing the handshake."
+                        .to_string(),
+                )
+            }
+            WsMessage::Binary(_) | WsMessage::Frame(_) => continue,
+        };
+        if text.len() > MAX_HEALTH_BYTES {
+            return Err("Remote gateway returned an oversized WebSocket handshake frame.".to_string());
+        }
+        let Ok(parsed) = serde_json::from_str::<Value>(text.as_str()) else {
+            continue;
+        };
+        if parsed.get("id").and_then(Value::as_u64) != Some(expected_id) {
+            continue;
+        }
+        if let Some(err_obj) = parsed.get("error") {
+            let code = err_obj.get("code").and_then(Value::as_i64);
+            let message = err_obj
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("gateway rejected the handshake")
+                .to_string();
+            return Ok(Err((code, message)));
+        }
+        return Ok(Ok(parsed.get("result").cloned().unwrap_or(Value::Null)));
+    }
+}
+
+/// Tests a remote native gateway (`https://` + `X-Hermes-Session-Token` +
+/// `POST /api/webapp/socket-ticket?socket=gateway` + `wss://<host>/api/ws` `runtime.describe` +
+/// bridge probe + `GET /api/status`) without following redirects and without sending a saved
+/// token to a different address.
+async fn probe_remote_native_connection(
+    client: &Client,
+    secrets: &dyn SecretStore,
+    cfg: &IrisConfig,
+    base_url: &str,
+    entered: Option<&str>,
+    host_id: Option<&str>,
+) -> ConnectionTestResult {
+    // Box the rustls WebSocket handshake future so callers like `web_server::dispatch_command`
+    // do not absorb its state-machine size into their stack frame.
+    Box::pin(probe_remote_native_connection_with(
+        client, secrets, cfg, base_url, entered, host_id, None,
+    ))
+    .await
+}
+
+pub(crate) async fn probe_remote_native_connection_with(
+    client: &Client,
+    secrets: &dyn SecretStore,
+    cfg: &IrisConfig,
+    base_url: &str,
+    entered: Option<&str>,
+    host_id: Option<&str>,
+    tls_connector: Option<tokio_tungstenite::Connector>,
+) -> ConnectionTestResult {
+    if !base_url.to_ascii_lowercase().starts_with("https://") {
+        return ConnectionTestResult::with_mode(
+            ConnectionOutcome::InvalidUrl,
+            "Remote native gateway connections require an https:// address. Use HTTPS or switch this host to HTTP API (older mode).",
+            "native",
+        );
+    }
+    let entered = entered.filter(|t| !t.trim().is_empty());
+    let saved = cfg
+        .hosts
+        .iter()
+        .find(|h| entered.is_none() && Some(h.id.as_str()) == host_id)
+        .and_then(|h| Some((h, secrets.get_secret(&h.secret_ref).ok().flatten()?)));
+    let same_address = saved
+        .as_ref()
+        .is_some_and(|(h, _)| canonical_address(&h.base_url) == canonical_address(base_url));
+    let token = match &saved {
+        Some((_, token)) if same_address => Some(token.as_str()),
+        _ => entered,
+    };
+    let Some(token) = token else {
+        let message = if saved.is_some() && !same_address {
+            "The saved session token belongs to the saved address and was not sent. Enter the session token for this address."
+        } else {
+            "This remote native gateway needs a session token."
+        };
+        return ConnectionTestResult::with_mode(ConnectionOutcome::TokenRequired, message, "native");
+    };
+
+    let started = Instant::now();
+    let trimmed_base = base_url.trim_end_matches('/');
+    let ticket_url = format!("{trimmed_base}{REMOTE_SOCKET_TICKET_PATH}");
+    let req = client
+        .post(&ticket_url)
+        .header(SESSION_TOKEN_HEADER, token);
+    let resp = match crate::loopback::send(req).await {
+        Ok(resp) => resp,
+        Err(err) => {
+            let classified =
+                crate::session_link::ticket_client::classify_reqwest_error(&err, "socket-ticket");
+            let outcome = if matches!(
+                classified,
+                crate::session_link::ticket_client::DialError::Refused(_)
+            ) {
+                ConnectionOutcome::Refused
+            } else {
+                ConnectionOutcome::Unreachable
+            };
+            return ConnectionTestResult::with_mode(outcome, classified.message(), "native");
+        }
+    };
+    let status = resp.status();
+    if status.is_redirection() {
+        return ConnectionTestResult::with_mode(
+            ConnectionOutcome::Refused,
+            format!(
+                "Remote gateway returned an unexpected redirect (HTTP {}). Redirects are not allowed for remote native connections; enter the final https:// address directly.",
+                status.as_u16()
+            ),
+            "native",
+        );
+    }
+    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        let mut res = ConnectionTestResult::with_mode(
+            ConnectionOutcome::TokenRejected,
+            format!(
+                "Remote gateway rejected the session token (HTTP {}). Check or update the session token.",
+                status.as_u16()
+            ),
+            "native",
+        );
+        res.token_checked = true;
+        return res;
+    }
+    if matches!(status, StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED) {
+        return ConnectionTestResult::with_mode(
+            ConnectionOutcome::NativeUnsupportedUseHttp,
+            format!(
+                "Remote gateway does not have the native webapp listener enabled (HTTP {}). Enable `webapp.enabled: true` on the remote Hermes gateway or switch this host to HTTP API (older mode).",
+                status.as_u16()
+            ),
+            "native",
+        );
+    }
+    if !status.is_success() {
+        return ConnectionTestResult::with_mode(
+            ConnectionOutcome::Refused,
+            format!(
+                "Remote gateway refused the native session ticket request (HTTP {}).",
+                status.as_u16()
+            ),
+            "native",
+        );
+    }
+    let ticket = match crate::gateway_answers::read_body(resp, MAX_TICKET_LINE_BYTES).await {
+        Ok(bytes) => match parse_remote_socket_ticket(&bytes) {
+            Ok((ticket, _expires_in)) => ticket,
+            Err(reason) => {
+                return ConnectionTestResult::with_mode(ConnectionOutcome::Refused, reason, "native")
+            }
+        },
+        Err(_) => {
+            return ConnectionTestResult::with_mode(
+                ConnectionOutcome::Refused,
+                "Remote gateway returned an unreadable or oversized socket ticket response.",
+                "native",
+            )
+        }
+    };
+
+    // Complete the real WSS `/api/ws` handshake with the minted one-use ticket.
+    let ws_url = match remote_ws_url_from_base_url(trimmed_base) {
+        Ok(url) => url,
+        Err(reason) => {
+            return ConnectionTestResult::with_mode(ConnectionOutcome::InvalidUrl, reason, "native")
+        }
+    };
+    let connect_target = match remote_wss_connect_target(&ws_url) {
+        Ok(target) => target,
+        Err(reason) => {
+            return ConnectionTestResult::with_mode(ConnectionOutcome::InvalidUrl, reason, "native")
+        }
+    };
+    let tcp_stream = match tokio::time::timeout(
+        REMOTE_CONNECT_TIMEOUT,
+        tokio::net::TcpStream::connect(&connect_target),
+    )
+    .await
+    {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(err)) => {
+            let mut res = ConnectionTestResult::with_mode(
+                ConnectionOutcome::Unreachable,
+                format!("Could not connect to remote gateway WebSocket ({err})."),
+                "native",
+            );
+            res.token_checked = true;
+            return res;
+        }
+        Err(_) => {
+            let mut res = ConnectionTestResult::with_mode(
+                ConnectionOutcome::Unreachable,
+                "Remote gateway WebSocket connection timed out.",
+                "native",
+            );
+            res.token_checked = true;
+            return res;
+        }
+    };
+    let _ = tcp_stream.set_nodelay(true);
+    let mut ws_req = match ws_url.as_str().into_client_request() {
+        Ok(req) => req,
+        Err(_) => {
+            return ConnectionTestResult::with_mode(
+                ConnectionOutcome::InvalidUrl,
+                "Remote gateway WebSocket URL could not be prepared.",
+                "native",
+            )
+        }
+    };
+    let offered_str = format!(
+        "{}, hermes-gateway-ticket.{ticket}",
+        crate::session_link::PROTOCOL
+    );
+    let Ok(offered) = HeaderValue::from_str(&offered_str) else {
+        return ConnectionTestResult::with_mode(
+            ConnectionOutcome::Refused,
+            "Remote gateway returned an unusable WebSocket ticket.",
+            "native",
+        );
+    };
+    ws_req
+        .headers_mut()
+        .insert("Sec-WebSocket-Protocol", offered);
+
+    let (mut socket, ws_resp) = match tokio::time::timeout(
+        REMOTE_CONNECT_TIMEOUT,
+        tokio_tungstenite::client_async_tls_with_config(ws_req, tcp_stream, None, tls_connector),
+    )
+    .await
+    {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(WsError::Http(resp))) => {
+            let code = resp.status().as_u16();
+            let (outcome, message) = if resp.status().is_redirection() {
+                (
+                    ConnectionOutcome::Refused,
+                    format!(
+                        "Remote gateway returned an unexpected redirect (HTTP {code}) on /api/ws. Redirects are not allowed for remote native connections."
+                    ),
+                )
+            } else if matches!(code, 401 | 403) {
+                (
+                    ConnectionOutcome::TokenRejected,
+                    format!(
+                        "Remote gateway rejected the WebSocket ticket (HTTP {code}). Check or update the session token."
+                    ),
+                )
+            } else if matches!(code, 404 | 405) {
+                (
+                    ConnectionOutcome::NativeUnsupportedUseHttp,
+                    format!(
+                        "Remote gateway WebSocket endpoint /api/ws is unavailable (HTTP {code}). Enable `webapp.enabled: true` on the remote Hermes gateway or switch this host to HTTP API (older mode)."
+                    ),
+                )
+            } else {
+                (
+                    ConnectionOutcome::Refused,
+                    format!("Remote gateway refused the WebSocket handshake (HTTP {code})."),
+                )
+            };
+            let mut res = ConnectionTestResult::with_mode(outcome, message, "native");
+            res.token_checked = true;
+            return res;
+        }
+        Ok(Err(WsError::Protocol(
+            tokio_tungstenite::tungstenite::error::ProtocolError::SecWebSocketSubProtocolError(_),
+        ))) => {
+            let mut res = ConnectionTestResult::with_mode(
+                ConnectionOutcome::NativeUnsupportedUseHttp,
+                "Remote gateway answered /api/ws, but does not speak the Hermes native session protocol (`hermes-gateway-v1`).",
+                "native",
+            );
+            res.token_checked = true;
+            return res;
+        }
+        Ok(Err(err)) => {
+            let mut res = ConnectionTestResult::with_mode(
+                ConnectionOutcome::Refused,
+                format!("Remote gateway WebSocket handshake failed: {err}"),
+                "native",
+            );
+            res.token_checked = true;
+            return res;
+        }
+        Err(_) => {
+            let mut res = ConnectionTestResult::with_mode(
+                ConnectionOutcome::Unreachable,
+                "Remote gateway did not accept the WebSocket handshake in time.",
+                "native",
+            );
+            res.token_checked = true;
+            return res;
+        }
+    };
+
+    let chosen_proto = ws_resp
+        .headers()
+        .get("Sec-WebSocket-Protocol")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if chosen_proto != crate::session_link::PROTOCOL {
+        let _ = socket.close(None).await;
+        let mut res = ConnectionTestResult::with_mode(
+            ConnectionOutcome::NativeUnsupportedUseHttp,
+            "Remote gateway answered /api/ws, but does not speak the Hermes native session protocol (`hermes-gateway-v1`).",
+            "native",
+        );
+        res.token_checked = true;
+        return res;
+    }
+
+    // Identify via JSON-RPC `runtime.describe`.
+    let describe_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "runtime.describe",
+        "params": {},
+    });
+    if let Err(err) = socket.send(WsMessage::Text(describe_req.to_string().into())).await {
+        let mut res = ConnectionTestResult::with_mode(
+            ConnectionOutcome::Refused,
+            format!("Failed to send runtime.describe handshake over /api/ws: {err}"),
+            "native",
+        );
+        res.token_checked = true;
+        return res;
+    }
+    let describe_body = match read_ws_rpc_response(&mut socket, 1, Duration::from_secs(5)).await {
+        Ok(Ok(result)) => result,
+        Ok(Err((code, msg))) => {
+            let _ = socket.close(None).await;
+            let outcome = if code == Some(-32601) {
+                ConnectionOutcome::NativeUnsupportedUseHttp
+            } else {
+                ConnectionOutcome::Refused
+            };
+            let mut res = ConnectionTestResult::with_mode(
+                outcome,
+                format!("Remote gateway rejected runtime.describe ({msg})."),
+                "native",
+            );
+            res.token_checked = true;
+            return res;
+        }
+        Err(reason) => {
+            let _ = socket.close(None).await;
+            let mut res = ConnectionTestResult::with_mode(ConnectionOutcome::Refused, reason, "native");
+            res.token_checked = true;
+            return res;
+        }
+    };
+    if let Some(sources) = describe_body
+        .pointer("/session_create/sources")
+        .and_then(Value::as_array)
+    {
+        if !sources.iter().any(|s| s.as_str() == Some("tui")) {
+            let _ = socket.close(None).await;
+            let mut res = ConnectionTestResult::with_mode(
+                ConnectionOutcome::NativeUnsupportedUseHttp,
+                "Remote gateway does not accept Iris native sessions (`tui` source unavailable). Update Hermes or switch this host to HTTP API (older mode).",
+                "native",
+            );
+            res.token_checked = true;
+            return res;
+        }
+    }
+
+    // Probe the optional iris-gateway-bridge plugin over the same native WebSocket.
+    let mut bridge_installed: Option<bool> = None;
+    let mut bridge_version: Option<String> = None;
+    let bridge_req = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "plugin.iris-gateway-bridge.approvals",
+        "params": {},
+    });
+    if socket
+        .send(WsMessage::Text(bridge_req.to_string().into()))
+        .await
+        .is_ok()
+    {
+        match read_ws_rpc_response(&mut socket, 2, Duration::from_secs(3)).await {
+            Ok(Ok(result)) => {
+                if let ProfileBridgeProbe::Installed { version, .. } = extract_bridge_probe(&result)
+                {
+                    bridge_installed = Some(true);
+                    bridge_version = version;
+                }
+            }
+            Ok(Err((Some(-32601), _))) => {
+                bridge_installed = Some(false);
+            }
+            _ => {}
+        }
+    }
+    let _ = socket.close(None).await;
+
+    // Fetch `/api/status` with `X-Hermes-Session-Token` for version, health, and served profiles.
+    let mut version = describe_body
+        .get("version")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
+        .map(ToString::to_string);
+    let mut status_text: Option<String> = None;
+    let mut gateway_running: Option<bool> = None;
+    let mut profile_names = extract_gateway_profiles(&describe_body);
+
+    let status_url = format!("{trimmed_base}/api/status");
+    if let Ok(status_resp) = crate::loopback::send(
+        client
+            .get(&status_url)
+            .header(SESSION_TOKEN_HEADER, token),
+    )
+    .await
+    {
+        if status_resp.status().is_success() {
+            if let Ok(body) = read_json_body::<Value>(status_resp, MAX_HEALTH_BYTES).await {
+                if version.is_none() {
+                    version = body
+                        .get("version")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
+                        .or_else(|| {
+                            body.get("release_date")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                        })
+                        .map(ToString::to_string);
+                }
+                status_text = body
+                    .get("overall")
+                    .or_else(|| body.get("gateway_state"))
+                    .or_else(|| body.get("status"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                gateway_running = body.get("gateway_running").and_then(Value::as_bool);
+                profile_names.extend(extract_gateway_profiles(&body));
+            }
+        }
+    }
+
+    let profiles = merge_profile_names(profile_names);
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let degraded = gateway_running == Some(false)
+        || status_text
+            .as_deref()
+            .is_some_and(status_reports_problem);
+    let outcome = if degraded {
+        ConnectionOutcome::Degraded
+    } else {
+        ConnectionOutcome::NativeReady
+    };
+
+    let mut summary = if gateway_running == Some(false) {
+        "Remote native gateway answered /api/ws, but reports that the gateway is not running."
+            .to_string()
+    } else if degraded {
+        format!(
+            "Remote native gateway connected, but reports status \"{}\".",
+            status_text.as_deref().unwrap_or("degraded")
+        )
+    } else {
+        "Remote native gateway connection is ready.".to_string()
+    };
+    if !profiles.is_empty() {
+        summary.push_str(&format!(" Profiles: {}.", profiles.join(", ")));
+    }
+    match (bridge_installed, bridge_version.as_deref()) {
+        (Some(true), Some(ver)) => summary.push_str(&format!(" Bridge v{ver}.")),
+        (Some(true), None) => summary.push_str(" Bridge plugin installed."),
+        (Some(false), _) => summary.push_str(" Bridge plugin not installed."),
+        (None, _) => {}
+    }
+
+    ConnectionTestResult {
+        outcome,
+        message: summary,
+        latency_ms: Some(latency_ms),
+        version,
+        status: status_text.or_else(|| Some("ok".to_string())),
+        token_checked: true,
+        transport_mode: "native".to_string(),
+        profiles,
+        bridge_installed,
+        bridge_version,
+    }
 }
 
 /// Tests an address for the host `host_id`, or for a new one. With no token entered, the host's
@@ -2140,13 +2722,14 @@ pub fn local_profile_names(hermes_home: &Path) -> Vec<String> {
 }
 
 /// Discover profile suggestions from local Hermes home when available.
+/// Only loopback hosts may read the local filesystem; non-loopback hosts always return `none`
+/// even if a stale `hermes_home` value is present in config.
 pub fn profile_suggestions(host: &HostConfig) -> ProfileSuggestions {
     let none = || ProfileSuggestions {
         profiles: Vec::new(),
         source: "none".to_string(),
     };
-    let explicit_home = clean_optional(host.hermes_home.as_deref()).is_some();
-    if !explicit_home && !is_local_base_url(&host.base_url) {
+    if !is_local_base_url(&host.base_url) {
         return none();
     }
     let Some(home) = resolve_hermes_home(host.hermes_home.as_deref()) else {
@@ -2174,7 +2757,7 @@ async fn discover_host_profiles(
 
     let mut gateway_profiles: Vec<String> = Vec::new();
     match host.transport_mode() {
-        HostTransportMode::Native => {
+        HostTransportMode::LocalNative | HostTransportMode::RemoteNative => {
             if let Some(host_link) = state.links.host_link(cfg, &host.id) {
                 if let Ok(resp) = host_link
                     .native_http(
@@ -2422,6 +3005,11 @@ pub fn update_host_checked<E>(
     Ok(saved.map(|(before, snapshot)| {
         if let Ok(cfg) = current_config(state) {
             forget_host_token(state.gateway.secret_store().as_ref(), &cfg, &before);
+            if let Some(after) = cfg.hosts.iter().find(|h| h.id == host_id) {
+                state.links.reconcile_host(after);
+            } else {
+                state.links.invalidate_host(host_id);
+            }
         }
         snapshot
     }))
@@ -2448,6 +3036,7 @@ pub fn settings_remove_host(
         if let Ok(cfg) = current_config(&state) {
             forget_host_token(secrets.as_ref(), &cfg, &removed);
         }
+        state.links.invalidate_host(&host_id);
         ((), snapshot)
     })?;
     Ok(snapshot)
@@ -2460,10 +3049,20 @@ pub fn settings_set_host_token(
     token: String,
     base_url: Option<String>,
 ) -> Result<WorkspaceSnapshot, SettingsError> {
-    let cfg = current_config(&state)?;
-    let host = find_host(&cfg, &host_id)?;
-    require_address(&host, base_url.as_deref())?;
-    store_host_token(state.gateway.secret_store().as_ref(), &host, &token)?;
+    set_host_token_inner(&state, &host_id, &token, base_url.as_deref())
+}
+
+pub(crate) fn set_host_token_inner(
+    state: &AppState,
+    host_id: &str,
+    token: &str,
+    base_url: Option<&str>,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let cfg = current_config(state)?;
+    let host = find_host(&cfg, host_id)?;
+    require_address(&host, base_url)?;
+    store_host_token(state.gateway.secret_store().as_ref(), &host, token)?;
+    state.links.clear_host_auth_backoff(host_id);
     state.emit_event(CONFIG_CHANGED_EVENT, &cfg);
     Ok(build_snapshot(&cfg, state.gateway.secret_store().as_ref()))
 }
@@ -2473,8 +3072,15 @@ pub fn settings_clear_host_token(
     state: State<'_, AppState>,
     host_id: String,
 ) -> Result<WorkspaceSnapshot, SettingsError> {
-    let cfg = current_config(&state)?;
-    let host = find_host(&cfg, &host_id)?;
+    clear_host_token_inner(&state, &host_id)
+}
+
+pub(crate) fn clear_host_token_inner(
+    state: &AppState,
+    host_id: &str,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let cfg = current_config(state)?;
+    let host = find_host(&cfg, host_id)?;
     if let Some(var) = env_var_of(&host.secret_ref) {
         return Err(SettingsError::general(format!(
             "This host reads its token from the environment variable {var}. Change it there."
@@ -2485,6 +3091,7 @@ pub fn settings_clear_host_token(
         .secret_store()
         .delete_secret(&host.secret_ref)
         .map_err(|e| SettingsError::general(e.to_string()))?;
+    state.links.clear_host_auth_backoff(host_id);
     state.emit_event(CONFIG_CHANGED_EVENT, &cfg);
     Ok(build_snapshot(&cfg, state.gateway.secret_store().as_ref()))
 }

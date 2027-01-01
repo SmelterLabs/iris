@@ -441,6 +441,7 @@ describe('helpers', () => {
     expect(isHttpHost(hosts[0])).toBe(false);
     expect(isHttpHost({ ...hosts[0], sessionConnection: 'api' })).toBe(true);
     expect(isHttpHost(hosts[1])).toBe(true);
+    expect(isHttpHost({ ...hosts[1], sessionConnection: 'native' })).toBe(false);
 
     // HTTP host draft or inferred folder -> requested (not confirmed).
     expect(

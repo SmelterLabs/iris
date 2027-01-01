@@ -88,6 +88,12 @@ export interface ConnectionTestResult {
   tokenChecked: boolean;
   /** Transport mode that was actually tested (`native` or `http`). */
   transportMode?: 'native' | 'http';
+  /** Served named profiles reported by the gateway, when available. */
+  profiles?: string[];
+  /** Whether the optional `iris-gateway-bridge` plugin answered on this gateway, when probed. */
+  bridgeInstalled?: boolean | null;
+  /** Installed `iris-gateway-bridge` plugin version reported by the gateway, when available. */
+  bridgeVersion?: string | null;
 }
 
 export interface ProfileSuggestions {
@@ -167,6 +173,31 @@ export function validateBaseUrl(raw: string): string | null {
   return null;
 }
 
+/** True when a non-loopback address is paired with Remote Native HTTPS mode. */
+export function isRemoteNativeMode(
+  baseUrl: string,
+  sessionConnection: SessionConnectionMode | undefined,
+): boolean {
+  return sessionConnection === 'native' && !isLocalBaseUrl(baseUrl);
+}
+
+/**
+ * Inline HTTPS error when Remote Native mode is chosen with a plain `http://` non-loopback address.
+ * Returns null when the URL is empty, invalid (handled by `validateBaseUrl`), local, or `https://`.
+ */
+export function remoteNativeHttpsError(
+  rawUrl: string,
+  sessionConnection: SessionConnectionMode | undefined,
+): string | null {
+  if (sessionConnection !== 'native') return null;
+  const url = parseHttpUrl(rawUrl);
+  if (!url || isLocalBaseUrl(rawUrl)) return null;
+  if (url.protocol !== 'https:') {
+    return 'Remote native gateway connections require an https:// address. Use HTTPS or switch to HTTP API — older mode (:8642).';
+  }
+  return null;
+}
+
 /**
  * Warning (not an error) for an address that would send the gateway key unencrypted over a
  * network. Loopback addresses are fine over plain http.
@@ -221,20 +252,27 @@ export function hostFormFrom(host: HostView): HostForm {
     gatewayRestartCommand: host.gatewayRestartCommand ?? '',
     gatewayRestartTimeoutSecs:
       host.gatewayRestartTimeoutSecs == null ? '' : String(host.gatewayRestartTimeoutSecs),
-    sessionConnection: host.sessionConnection === 'api' ? 'api' : 'auto',
+    sessionConnection:
+      host.sessionConnection === 'api'
+        ? 'api'
+        : host.sessionConnection === 'native'
+          ? 'native'
+          : 'auto',
   };
 }
 
 /**
- * How one host's conversations are run right now, for its card in Settings. Null for a host
- * with no agents or none on this computer (those always use the HTTP API and need no line).
+ * How one host's conversations are run right now, for its card in Settings. Shown for local
+ * hosts and remote hosts opted into Native gateway connection (HTTPS); null when a host has no
+ * agents or is a remote legacy HTTP API host.
  */
 export function describeHostSessionLink(
   host: Pick<HostView, 'id' | 'isLocal' | 'sessionConnection'>,
   agents: readonly Pick<AgentConfig, 'id' | 'hostId'>[],
   links: readonly SessionLinkStatus[],
 ): { text: string; detail: string | null; tone: Tone; contractWarning: string | null } | null {
-  if (!host.isLocal) return null;
+  const isRemoteNative = !host.isLocal && host.sessionConnection === 'native';
+  if (!host.isLocal && !isRemoteNative) return null;
   const ids = new Set(agents.filter((a) => a.hostId === host.id).map((a) => a.id));
   const own = links.filter((link) => ids.has(link.agentId));
   if (own.length === 0) return null;
@@ -253,7 +291,9 @@ export function describeHostSessionLink(
   }
   const unavailable = own.find((link) => link.state === 'unavailable');
   if (unavailable) {
-    const switchHint = 'Switch this gateway to HTTP API — older mode (:8642) in Edit → Advanced if the gateway does not support native ticket connections.';
+    const switchHint = isRemoteNative
+      ? 'Enable webapp.enabled: true on the remote Hermes gateway, or switch this gateway to HTTP API — older mode (:8642) in Edit.'
+      : 'Switch this gateway to HTTP API — older mode (:8642) in Edit → Advanced if the gateway does not support native ticket connections.';
     return {
       text: 'Native connection: unavailable',
       detail: unavailable.detail ? `${unavailable.detail} ${switchHint}` : switchHint,
@@ -341,7 +381,8 @@ export function validateHostForm(
     errors.name = 'Another gateway already uses this name.';
   }
 
-  const urlError = validateBaseUrl(form.baseUrl);
+  const urlError =
+    validateBaseUrl(form.baseUrl) ?? remoteNativeHttpsError(form.baseUrl, form.sessionConnection);
   if (urlError) errors.baseUrl = urlError;
   else if (others.some((h) => trimmedBaseUrl(h.baseUrl) === trimmedBaseUrl(form.baseUrl))) {
     errors.baseUrl = 'Another gateway already uses this address.';
@@ -364,7 +405,12 @@ export function toHostInput(form: HostForm): HostInput {
     hermesHome: orNull(form.hermesHome),
     gatewayRestartCommand: orNull(form.gatewayRestartCommand),
     gatewayRestartTimeoutSecs: parseTimeout(form.gatewayRestartTimeoutSecs).value,
-    sessionConnection: form.sessionConnection === 'api' ? 'api' : 'auto',
+    sessionConnection:
+      form.sessionConnection === 'api'
+        ? 'api'
+        : form.sessionConnection === 'native'
+          ? 'native'
+          : 'auto',
   };
 }
 

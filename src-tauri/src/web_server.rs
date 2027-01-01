@@ -408,7 +408,7 @@ async fn handle_command(
     body: Option<Json<Value>>,
 ) -> Response {
     let args = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
-    let mut resp = match dispatch_command(&ctx, &name, args, paired.is_some()).await {
+    let mut resp = match Box::pin(dispatch_command(&ctx, &name, args, paired.is_some())).await {
         Ok(val) => {
             let mut resp = Json(val).into_response();
             resp.headers_mut().insert(

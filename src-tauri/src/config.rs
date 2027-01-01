@@ -36,9 +36,12 @@ pub enum ConfigError {
 #[serde(rename_all = "lowercase")]
 pub enum SessionConnection {
     /// Over the gateway's own session connection when the gateway runs on this computer,
-    /// otherwise over the HTTP API.
+    /// otherwise over the HTTP API (preserves backward compatibility for existing remote hosts).
     #[default]
     Auto,
+    /// Explicitly over the native Hermes gateway connection (`LocalNative` for loopback hosts,
+    /// `RemoteNative` over HTTPS/WSS for non-loopback hosts). Never silently falls back to `:8642`.
+    Native,
     /// Always over the HTTP API.
     Api,
 }
@@ -47,17 +50,27 @@ impl SessionConnection {
     pub fn is_auto(&self) -> bool {
         matches!(self, Self::Auto)
     }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim() {
+            value if value.eq_ignore_ascii_case("api") => Self::Api,
+            value if value.eq_ignore_ascii_case("native") => Self::Native,
+            _ => Self::Auto,
+        }
+    }
 }
 
-/// Reads `sessionConnection` without ever failing the whole config: anything but `api` is `auto`.
+/// Reads `sessionConnection` without ever failing the whole config: `api` -> `Api`,
+/// `native` -> `Native`, anything else -> `Auto`.
 fn lenient_session_connection<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<SessionConnection, D::Error> {
     let raw = Option::<Value>::deserialize(deserializer)?;
-    Ok(match raw.as_ref().and_then(Value::as_str).map(str::trim) {
-        Some(value) if value.eq_ignore_ascii_case("api") => SessionConnection::Api,
-        _ => SessionConnection::Auto,
-    })
+    Ok(raw
+        .as_ref()
+        .and_then(Value::as_str)
+        .map(SessionConnection::parse)
+        .unwrap_or(SessionConnection::Auto))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -85,38 +98,66 @@ pub struct HostConfig {
 
 /// Authoritative transport mode for a configured Hermes host.
 ///
-/// A host uses EITHER the native Hermes gateway connection (`Native`) OR the explicit legacy
-/// HTTP API (`LegacyHttpApi`) — never both on the same host, and never silently falling back
-/// from `Native` to `LegacyHttpApi`.
+/// A host uses EITHER a native Hermes gateway connection (`LocalNative` or `RemoteNative`)
+/// OR the explicit legacy HTTP API (`LegacyHttpApi`) — never both on the same host, and
+/// never silently falling back from native to `:8642`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostTransportMode {
     /// Local host (loopback address) with `sessionConnection != "api"`. Communicates exclusively
     /// over Hermes's shared gateway socket (`/api/ws`) and authenticated loopback `native-http`
-    /// on `api_origin`; never touches port `:8642`.
-    Native,
-    /// Explicit legacy HTTP API mode (`:8642`): either a remote host or a local host explicitly
-    /// configured as `sessionConnection: "api"` (HTTP API — older mode) in Settings.
+    /// on `api_origin` via `hermes gateway tickets --serve`; never touches port `:8642`.
+    LocalNative,
+    /// Non-loopback host explicitly configured with `sessionConnection: "native"`. Requires
+    /// `https://`, authenticates REST routes with `X-Hermes-Session-Token`, mints single-use
+    /// gateway tickets via `POST /api/webapp/socket-ticket?socket=gateway`, and speaks JSON-RPC
+    /// over `wss://.../api/ws`. Never silently falls back to `:8642`.
+    RemoteNative,
+    /// Explicit legacy HTTP API mode (`:8642`): either a remote host without
+    /// `sessionConnection: "native"` or a local host explicitly configured as
+    /// `sessionConnection: "api"` (HTTP API — older mode) in Settings.
     LegacyHttpApi,
+}
+
+impl HostTransportMode {
+    pub fn is_native(self) -> bool {
+        matches!(self, Self::LocalNative | Self::RemoteNative)
+    }
+
+    pub fn is_local_native(self) -> bool {
+        matches!(self, Self::LocalNative)
+    }
+
+    pub fn is_remote_native(self) -> bool {
+        matches!(self, Self::RemoteNative)
+    }
 }
 
 impl HostConfig {
     /// Returns the single transport mode Iris uses for this host.
     pub fn transport_mode(&self) -> HostTransportMode {
         if self.session_connection == SessionConnection::Api
-            || !crate::deploy::is_local_base_url(&self.base_url)
             || std::env::var("IRIS_SESSION_CONNECTION")
                 .is_ok_and(|v| v.trim().eq_ignore_ascii_case("api"))
         {
-            HostTransportMode::LegacyHttpApi
+            return HostTransportMode::LegacyHttpApi;
+        }
+        if crate::deploy::is_local_base_url(&self.base_url) {
+            HostTransportMode::LocalNative
+        } else if self.session_connection == SessionConnection::Native {
+            HostTransportMode::RemoteNative
         } else {
-            HostTransportMode::Native
+            HostTransportMode::LegacyHttpApi
         }
     }
 
-    /// True only when this host is explicitly in legacy HTTP API mode (remote host or local
-    /// host configured to `sessionConnection: "api"`).
+    /// True only when this host uses legacy HTTP API mode (`:8642`).
     pub fn uses_legacy_http_api(&self) -> bool {
         self.transport_mode() == HostTransportMode::LegacyHttpApi
+    }
+
+    /// True when this host uses native gateway transport (`LocalNative` or `RemoteNative`).
+    pub fn uses_native_transport(&self) -> bool {
+        self.transport_mode().is_native()
     }
 }
 
@@ -2761,6 +2802,26 @@ mod tests {
             gateway_restart_timeout_secs: None,
             session_connection: SessionConnection::Auto,
         });
+        cfg.hosts.push(HostConfig {
+            id: "remote-native".to_string(),
+            name: "Remote Native".to_string(),
+            base_url: "https://gateway.example.test:9120".to_string(),
+            secret_ref: "iris-host:remote-native".to_string(),
+            hermes_home: None,
+            gateway_restart_command: None,
+            gateway_restart_timeout_secs: None,
+            session_connection: SessionConnection::Native,
+        });
+        cfg.hosts.push(HostConfig {
+            id: "remote-native-http".to_string(),
+            name: "Remote Native Plain HTTP".to_string(),
+            base_url: "http://gateway.example.test:9120".to_string(),
+            secret_ref: "iris-host:remote-native-http".to_string(),
+            hermes_home: None,
+            gateway_restart_command: None,
+            gateway_restart_timeout_secs: None,
+            session_connection: SessionConnection::Native,
+        });
         cfg.agents.push(AgentConfig {
             id: "legacy-agent".to_string(),
             host_id: "local-legacy".to_string(),
@@ -2777,20 +2838,87 @@ mod tests {
             color: "#0ea5e9".to_string(),
             default_project: None,
         });
+        cfg.agents.push(AgentConfig {
+            id: "remote-native-agent".to_string(),
+            host_id: "remote-native".to_string(),
+            profile: None,
+            name: "Remote Native".to_string(),
+            color: "#10b981".to_string(),
+            default_project: None,
+        });
 
-        assert_eq!(cfg.host_transport_mode("local"), HostTransportMode::Native);
+        assert_eq!(
+            cfg.host_transport_mode("local"),
+            HostTransportMode::LocalNative
+        );
         assert!(!cfg.host_uses_legacy_http_api("local"));
         assert!(!cfg.agent_uses_legacy_http_api("local-root"));
 
-        assert_eq!(cfg.host_transport_mode("local-legacy"), HostTransportMode::LegacyHttpApi);
+        assert_eq!(
+            cfg.host_transport_mode("local-legacy"),
+            HostTransportMode::LegacyHttpApi
+        );
         assert!(cfg.host_uses_legacy_http_api("local-legacy"));
         assert!(cfg.agent_uses_legacy_http_api("legacy-agent"));
 
-        assert_eq!(cfg.host_transport_mode("remote"), HostTransportMode::LegacyHttpApi);
+        // Existing remote host with `auto` preserves LegacyHttpApi for backward compatibility.
+        assert_eq!(
+            cfg.host_transport_mode("remote"),
+            HostTransportMode::LegacyHttpApi
+        );
         assert!(cfg.host_uses_legacy_http_api("remote"));
         assert!(cfg.agent_uses_legacy_http_api("remote-agent"));
 
+        // Remote host opted into `native` resolves to RemoteNative and never uses legacy HTTP API.
+        assert_eq!(
+            cfg.host_transport_mode("remote-native"),
+            HostTransportMode::RemoteNative
+        );
+        assert!(!cfg.host_uses_legacy_http_api("remote-native"));
+        assert!(!cfg.agent_uses_legacy_http_api("remote-native-agent"));
+
+        // Hand-edited plain http:// with `native` stays RemoteNative (refused by dialer)
+        // and NEVER silently falls back to LegacyHttpApi.
+        assert_eq!(
+            cfg.host_transport_mode("remote-native-http"),
+            HostTransportMode::RemoteNative
+        );
+        assert!(!cfg.host_uses_legacy_http_api("remote-native-http"));
+
         assert!(cfg.agent_uses_legacy_http_api("missing-agent"));
+    }
+
+    #[test]
+    fn session_connection_native_round_trips_and_parses_leniently() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.hosts.push(HostConfig {
+            id: "remote-native".to_string(),
+            name: "Remote Native".to_string(),
+            base_url: "https://gateway.example.test:9120".to_string(),
+            secret_ref: "iris:host:remote-native@https://gateway.example.test:9120".to_string(),
+            hermes_home: None,
+            gateway_restart_command: None,
+            gateway_restart_timeout_secs: None,
+            session_connection: SessionConnection::Native,
+        });
+        save_config(&path, &cfg).expect("save config");
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("\"sessionConnection\": \"native\""));
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(
+            loaded
+                .hosts
+                .iter()
+                .find(|h| h.id == "remote-native")
+                .unwrap()
+                .session_connection,
+            SessionConnection::Native
+        );
+        assert_eq!(SessionConnection::parse("NATIVE"), SessionConnection::Native);
+        assert_eq!(SessionConnection::parse("api"), SessionConnection::Api);
+        assert_eq!(SessionConnection::parse("unknown"), SessionConnection::Auto);
     }
 
     #[test]

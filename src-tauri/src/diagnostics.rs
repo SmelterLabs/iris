@@ -179,7 +179,7 @@ pub(crate) fn build_connection_readiness(
     bundled_bridge_available: bool,
 ) -> ConnectionReadiness {
     let mode_label = match transport_mode {
-        HostTransportMode::Native => "native",
+        HostTransportMode::LocalNative | HostTransportMode::RemoteNative => "native",
         HostTransportMode::LegacyHttpApi => "http",
     }
     .to_string();
@@ -195,7 +195,7 @@ pub(crate) fn build_connection_readiness(
     let mut gateway_detail: Option<String> = None;
 
     match transport_mode {
-        HostTransportMode::Native => match connection_result.outcome {
+        HostTransportMode::LocalNative => match connection_result.outcome {
             ConnectionOutcome::NativeReady | ConnectionOutcome::Healthy => {
                 hermes_installed = Some(true);
                 gateway_running = true;
@@ -222,6 +222,29 @@ pub(crate) fn build_connection_readiness(
                 gateway_detail = Some(connection_result.message.clone());
             }
         },
+        HostTransportMode::RemoteNative => {
+            hermes_installed = None;
+            match connection_result.outcome {
+                ConnectionOutcome::NativeReady | ConnectionOutcome::Healthy => {
+                    gateway_running = true;
+                    connected = true;
+                }
+                ConnectionOutcome::TokenRequired | ConnectionOutcome::TokenRejected => {
+                    gateway_running = true;
+                    auth_failed = true;
+                    gateway_detail = Some(connection_result.message.clone());
+                }
+                ConnectionOutcome::NativeUnsupportedUseHttp => {
+                    native_unsupported = true;
+                    can_switch_to_http = true;
+                    gateway_detail = Some(connection_result.message.clone());
+                }
+                ConnectionOutcome::Refused | _ => {
+                    can_switch_to_http = true;
+                    gateway_detail = Some(connection_result.message.clone());
+                }
+            }
+        }
         HostTransportMode::LegacyHttpApi => match connection_result.outcome {
             ConnectionOutcome::Healthy
             | ConnectionOutcome::Degraded
@@ -365,7 +388,7 @@ pub async fn get_connection_readiness(
     // extra CLI probes.
     let mut cached_health: Option<HostHealthStatus> = None;
     let connection_result = match transport_mode {
-        HostTransportMode::Native => {
+        HostTransportMode::LocalNative => {
             if let Some(health) = native_gateway::host_health_native(&state, &cfg, &host.id).await {
                 if health.online {
                     cached_health = Some(health);
@@ -387,6 +410,46 @@ pub async fn get_connection_readiness(
                 let client = probe_client();
                 probe_native_connection_with(
                     &client,
+                    host.hermes_home.as_deref(),
+                    Arc::clone(&prober),
+                )
+                .await
+            }
+        }
+        HostTransportMode::RemoteNative => {
+            if let Some(health) = native_gateway::host_health_native(&state, &cfg, &host.id).await {
+                if health.online {
+                    cached_health = Some(health);
+                    ConnectionTestResult::with_mode(
+                        ConnectionOutcome::NativeReady,
+                        "Remote native gateway connection is ready.",
+                        "native",
+                    )
+                } else {
+                    let client = probe_client();
+                    test_host_connection_with(
+                        &client,
+                        secrets.as_ref(),
+                        &cfg,
+                        &host.base_url,
+                        None,
+                        Some(&host.id),
+                        Some("native"),
+                        host.hermes_home.as_deref(),
+                        Arc::clone(&prober),
+                    )
+                    .await
+                }
+            } else {
+                let client = probe_client();
+                test_host_connection_with(
+                    &client,
+                    secrets.as_ref(),
+                    &cfg,
+                    &host.base_url,
+                    None,
+                    Some(&host.id),
+                    Some("native"),
                     host.hermes_home.as_deref(),
                     Arc::clone(&prober),
                 )
@@ -585,7 +648,7 @@ mod tests {
             &host,
             Some("agent-alpha".to_string()),
             true,
-            HostTransportMode::Native,
+            HostTransportMode::LocalNative,
             &conn,
             None,
             Some(Ok(&models)),
@@ -615,7 +678,7 @@ mod tests {
             &host,
             Some("agent-alpha".to_string()),
             true,
-            HostTransportMode::Native,
+            HostTransportMode::LocalNative,
             &conn,
             None,
             None,
@@ -644,7 +707,7 @@ mod tests {
             &host,
             Some("agent-alpha".to_string()),
             true,
-            HostTransportMode::Native,
+            HostTransportMode::LocalNative,
             &conn,
             None,
             None,
@@ -672,7 +735,7 @@ mod tests {
             &host,
             Some("agent-alpha".to_string()),
             true,
-            HostTransportMode::Native,
+            HostTransportMode::LocalNative,
             &conn,
             None,
             None,
@@ -708,7 +771,7 @@ mod tests {
             &host,
             Some("agent-alpha".to_string()),
             true,
-            HostTransportMode::Native,
+            HostTransportMode::LocalNative,
             &conn,
             None,
             Some(Ok(&models)),
@@ -751,6 +814,57 @@ mod tests {
         assert!(!readiness.connected);
         assert!(!readiness.can_start_local_gateway);
         assert_eq!(readiness.transport_mode, "http");
+    }
+
+    #[test]
+    fn remote_native_readiness_reports_auth_and_webapp_disabled_without_local_cli_actions() {
+        let host = sample_host(
+            "host-remote-native",
+            "https://gateway.example.test:9120",
+            SessionConnection::Native,
+        );
+        let auth_err = ConnectionTestResult::with_mode(
+            ConnectionOutcome::TokenRejected,
+            "Remote gateway rejected the session token (HTTP 401).",
+            "native",
+        );
+        let auth_readiness = build_connection_readiness(
+            &host,
+            Some("agent-remote".to_string()),
+            false,
+            HostTransportMode::RemoteNative,
+            &auth_err,
+            None,
+            None,
+            BridgePluginState::Unknown,
+            false,
+        );
+        assert_eq!(auth_readiness.transport_mode, "native");
+        assert_eq!(auth_readiness.hermes_installed, None);
+        assert!(auth_readiness.auth_failed);
+        assert!(!auth_readiness.can_start_local_gateway);
+
+        let no_webapp = ConnectionTestResult::with_mode(
+            ConnectionOutcome::NativeUnsupportedUseHttp,
+            "Remote gateway does not have the native webapp listener enabled (HTTP 404).",
+            "native",
+        );
+        let webapp_readiness = build_connection_readiness(
+            &host,
+            Some("agent-remote".to_string()),
+            false,
+            HostTransportMode::RemoteNative,
+            &no_webapp,
+            None,
+            None,
+            BridgePluginState::Unknown,
+            false,
+        );
+        assert_eq!(webapp_readiness.transport_mode, "native");
+        assert_eq!(webapp_readiness.hermes_installed, None);
+        assert!(webapp_readiness.native_unsupported);
+        assert!(webapp_readiness.can_switch_to_http);
+        assert!(!webapp_readiness.can_start_local_gateway);
     }
 
     #[test]

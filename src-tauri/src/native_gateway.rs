@@ -374,21 +374,32 @@ async fn probe_native_host_health_inner(
                 },
             }
         }
-        Err(err) => HostHealthStatus {
-            host_id: host.id.clone(),
-            name: host.name.clone(),
-            base_url: host.base_url.clone(),
-            online: false,
-            status: "offline".to_string(),
-            version: None,
-            gateway_state: None,
-            active_runs: 0,
-            latency_ms: started.elapsed().as_millis() as u64,
-            has_secret,
-            error: Some(map_native_err(err)),
-            issues: Vec::new(),
-            bridge_plugin: None,
-        },
+        Err(err) => {
+            let status_code = match &err {
+                LinkError::Refused { data, .. } => data.get("status").and_then(Value::as_u64),
+                _ => None,
+            };
+            let status = if matches!(status_code, Some(401 | 403)) {
+                "auth_error".to_string()
+            } else {
+                "offline".to_string()
+            };
+            HostHealthStatus {
+                host_id: host.id.clone(),
+                name: host.name.clone(),
+                base_url: host.base_url.clone(),
+                online: false,
+                status,
+                version: None,
+                gateway_state: None,
+                active_runs: 0,
+                latency_ms: started.elapsed().as_millis() as u64,
+                has_secret,
+                error: Some(map_native_err(err)),
+                issues: Vec::new(),
+                bridge_plugin: None,
+            }
+        }
     }
 }
 
@@ -3988,7 +3999,7 @@ mod tests {
                 self.tickets.fetch_add(1, Ordering::SeqCst);
                 let api_origin = self.origin.clone();
                 Box::pin(async move {
-                    Ok(HttpTicketGrant { api_origin, ticket: "t-1".into(), expires_in: 30 })
+                    Ok(HttpTicketGrant::gateway_ticket(api_origin, "t-1".into(), 30))
                 })
             }
             fn probe_succeeded(&self) -> bool {
@@ -4171,7 +4182,7 @@ mod tests {
             fn mint_http(&self, _profile: Option<String>) -> MintHttpFuture {
                 let api_origin = self.0.clone();
                 Box::pin(async move {
-                    Ok(HttpTicketGrant { api_origin, ticket: "t-1".into(), expires_in: 30 })
+                    Ok(HttpTicketGrant::gateway_ticket(api_origin, "t-1".into(), 30))
                 })
             }
             fn probe_succeeded(&self) -> bool {
@@ -5335,6 +5346,7 @@ mod tests {
                     Ok(DialGrant {
                         url,
                         protocols: vec!["hermes-gateway-v1".into()],
+                        transport: crate::session_link::ticket_client::NativeTransportKind::LocalLoopback,
                         api_origin,
                         instance_id: Some("inst-1".into()),
                         code_sha: None,
@@ -5346,11 +5358,11 @@ mod tests {
             fn mint_http(&self, _profile: Option<String>) -> MintHttpFuture {
                 let api_origin = self.http_origin.clone();
                 Box::pin(async move {
-                    Ok(HttpTicketGrant {
+                    Ok(HttpTicketGrant::gateway_ticket(
                         api_origin,
-                        ticket: "http-ticket-1".into(),
-                        expires_in: 30,
-                    })
+                        "http-ticket-1".into(),
+                        30,
+                    ))
                 })
             }
             fn probe_succeeded(&self) -> bool {
