@@ -169,7 +169,7 @@ describe('buildToolStepDetail: new files (write_file)', () => {
     expect(detail.kind).toBe('write');
     expect(detail.diffs).toHaveLength(1);
     const sec = detail.diffs[0];
-    expect(sec.action).toBe('created');
+    expect(sec.action).toBe('written');
     expect(sec.truncated).toBe(true);
     expect(sec.omittedLines).toBe(45);
     expect(sec.totalLines).toBe(total);
@@ -201,6 +201,90 @@ describe('buildToolStepDetail: new files (write_file)', () => {
     expect(detail.notMadeTitle).toBe('File not written — refused');
     expect(detail.diffs[0].diff).toBeNull();
     expect(detail.diffs[0].file.canOpen).toBe(false);
+  });
+
+  it('marks write_file as created only when the result explicitly reports creation', () => {
+    const overwrite = buildToolStepDetail({
+      name: 'write_file',
+      state: 'done',
+      args: JSON.stringify({ path: 'src/existing.ts', content: 'export const x = 2;\n' }),
+      result: JSON.stringify({ ok: true, bytes_written: 20 }),
+    });
+    expect(overwrite.diffs[0].action).toBe('written');
+
+    const created = buildToolStepDetail({
+      name: 'write_file',
+      state: 'done',
+      args: JSON.stringify({ path: 'src/brand-new.ts', content: 'export const y = 1;\n' }),
+      result: JSON.stringify({ ok: true, created: true, bytes_written: 20 }),
+    });
+    expect(created.diffs[0].action).toBe('created');
+  });
+
+  it('extracts file paths from live plain-text previews and sub-agent summaries without falling back to "file"', () => {
+    const liveWrite = buildToolStepDetail({
+      name: 'write_file',
+      state: 'done',
+      args: 'src/app.ts',
+      result: null,
+    });
+    expect(liveWrite.diffs).toHaveLength(1);
+    expect(liveWrite.diffs[0].file.path).toBe('src/app.ts');
+    expect(liveWrite.diffs[0].file.cleanPath).toBe('src/app.ts');
+    expect(liveWrite.diffs[0].file.canOpen).toBe(true);
+    expect(liveWrite.diffs[0].action).toBe('written');
+
+    const livePatch = buildToolStepDetail({
+      name: 'patch',
+      state: 'done',
+      args: 'src/app.ts',
+      result: null,
+    });
+    expect(livePatch.diffs).toHaveLength(1);
+    expect(livePatch.diffs[0].file.path).toBe('src/app.ts');
+    expect(livePatch.diffs[0].file.cleanPath).toBe('src/app.ts');
+    expect(livePatch.diffs[0].file.canOpen).toBe(true);
+
+    const subagentWrite = buildToolStepDetail({
+      name: 'write_file',
+      state: 'done',
+      args: null,
+      summary: 'src/app.ts',
+      result: null,
+    });
+    expect(subagentWrite.diffs[0].file.path).toBe('src/app.ts');
+    expect(subagentWrite.diffs[0].file.canOpen).toBe(true);
+
+    const subagentPatch = buildToolStepDetail({
+      name: 'patch',
+      state: 'done',
+      args: null,
+      summary: 'patch src/app.ts',
+      result: null,
+    });
+    expect(subagentPatch.diffs[0].file.path).toBe('src/app.ts');
+    expect(subagentPatch.diffs[0].file.canOpen).toBe(true);
+
+    const unknownWrite = buildToolStepDetail({
+      name: 'write_file',
+      state: 'done',
+      args: null,
+      summary: '',
+      result: null,
+    });
+    expect(unknownWrite.diffs[0].file.path).toBe('');
+    expect(unknownWrite.diffs[0].file.cleanPath).toBeNull();
+    expect(unknownWrite.diffs[0].file.canOpen).toBe(false);
+
+    const unknownPatch = buildToolStepDetail({
+      name: 'patch',
+      state: 'done',
+      args: JSON.stringify({ old_string: 'a', new_string: 'b' }),
+      result: null,
+    });
+    expect(unknownPatch.diffs[0].file.path).toBe('');
+    expect(unknownPatch.diffs[0].file.cleanPath).toBeNull();
+    expect(unknownPatch.diffs[0].file.canOpen).toBe(false);
   });
 });
 

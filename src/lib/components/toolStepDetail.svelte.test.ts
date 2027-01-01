@@ -99,6 +99,77 @@ describe('ToolStepDetail', () => {
     expect(root.querySelector('[data-step-see-changes]')).toBeNull();
   });
 
+  it('labels running and unrecorded edits as unconfirmed requested changes instead of done', () => {
+    const runningRoot = mountEl(ToolStepDetail, {
+      name: 'patch',
+      state: 'running',
+      args: JSON.stringify({
+        path: 'src/theme.ts',
+        old_string: 'light',
+        new_string: 'dark',
+      }),
+      result: null,
+    });
+    expect(runningRoot.querySelector('[data-step-action-badge]')?.textContent?.trim()).toBe('Not finished');
+    expect(runningRoot.querySelector('[data-step-pending-diff]')?.textContent).toContain('Requested change');
+    expect(runningRoot.querySelector('[data-step-pending-diff]')?.textContent).toContain('still running');
+
+    const unknownRoot = mountEl(ToolStepDetail, {
+      name: 'write_file',
+      state: 'unknown',
+      args: JSON.stringify({ path: 'src/theme.ts', content: 'export const x = 1;\n' }),
+      result: null,
+    });
+    expect(unknownRoot.querySelector('[data-step-action-badge]')?.textContent?.trim()).toBe('Result unknown');
+    expect(unknownRoot.querySelector('[data-step-pending-diff]')?.textContent).toContain('Requested change');
+    expect(unknownRoot.querySelector('[data-step-pending-diff]')?.textContent).toContain('no result was recorded');
+  });
+
+  it('uses Written for write_file unless the result reports creation, and hides file actions when path is unknown', () => {
+    const writtenRoot = mountEl(ToolStepDetail, {
+      name: 'write_file',
+      state: 'done',
+      args: JSON.stringify({ path: 'src/theme.ts', content: 'export const x = 1;\n' }),
+      result: JSON.stringify({ bytes_written: 20 }),
+      onOpenFile: vi.fn(),
+    });
+    expect(writtenRoot.querySelector('[data-step-action-badge]')?.textContent?.trim()).toBe('Written');
+    expect(writtenRoot.querySelector('[data-step-open-file="src/theme.ts"]')).not.toBeNull();
+
+    const createdRoot = mountEl(ToolStepDetail, {
+      name: 'write_file',
+      state: 'done',
+      args: JSON.stringify({ path: 'src/brand-new.ts', content: 'export const y = 1;\n' }),
+      result: JSON.stringify({ created: true, bytes_written: 20 }),
+    });
+    expect(createdRoot.querySelector('[data-step-action-badge]')?.textContent?.trim()).toBe('New file');
+
+    const liveRoot = mountEl(ToolStepDetail, {
+      name: 'write_file',
+      state: 'done',
+      args: 'src/app.ts',
+      result: null,
+      onOpenFile: vi.fn(),
+      onSeeInChanges: vi.fn(),
+      isFileInChanges: (p: string) => p === 'src/app.ts',
+    });
+    expect(liveRoot.querySelector('.iris-step-file-path')?.textContent).toContain('src/app.ts');
+    expect(liveRoot.querySelector('[data-step-open-file="src/app.ts"]')).not.toBeNull();
+    expect(liveRoot.querySelector('[data-step-see-changes="src/app.ts"]')).not.toBeNull();
+
+    const unknownPathRoot = mountEl(ToolStepDetail, {
+      name: 'write_file',
+      state: 'done',
+      args: null,
+      summary: '',
+      result: null,
+      onOpenFile: vi.fn(),
+    });
+    expect(unknownPathRoot.querySelector('.iris-step-file-path')).toBeNull();
+    expect(unknownPathRoot.querySelector('[data-step-open-file]')).toBeNull();
+    expect(unknownPathRoot.textContent).not.toContain('Open file');
+  });
+
   it('renders file content strictly as text, never as HTML', () => {
     const payload = '<script>window.__xss=1</script><img src="x" onerror="window.__xss=2">';
     const root = mountEl(ToolStepDetail, {
@@ -332,5 +403,29 @@ describe('ChangesTab focuses the requested file from See in Changes', () => {
     const targetRow = root.querySelector<HTMLButtonElement>('[data-change-file="src/theme.ts"]')!;
     expect(targetRow).not.toBeNull();
     expect(document.activeElement).toBe(targetRow);
+  });
+});
+
+describe('opened step actions layout', () => {
+  it('places step file actions immediately after the file name instead of pushing them under the right work pane', async () => {
+    const fsMod = 'node:fs';
+    const pathMod = 'node:path';
+    const urlMod = 'node:url';
+    const fs = (await import(/* @vite-ignore */ fsMod)) as {
+      readFileSync: (p: string, enc: 'utf8') => string;
+    };
+    const path = (await import(/* @vite-ignore */ pathMod)) as {
+      resolve: (...parts: string[]) => string;
+    };
+    const url = (await import(/* @vite-ignore */ urlMod)) as {
+      fileURLToPath: (u: string) => string;
+    };
+    const here = path.resolve(url.fileURLToPath(import.meta.url), '..');
+    const appCss = fs.readFileSync(path.resolve(here, '../../app.css'), 'utf8');
+    const fileBarRule = /\.iris-step-file-bar\s*\{[^}]*\}/.exec(appCss)?.[0] ?? '';
+    const fileIdRule = /\.iris-step-file-id\s*\{[^}]*\}/.exec(appCss)?.[0] ?? '';
+    expect(fileBarRule).toContain('justify-content: flex-start');
+    expect(fileBarRule).not.toContain('space-between');
+    expect(fileIdRule).toContain('flex: 0 1 auto');
   });
 });

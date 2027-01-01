@@ -868,22 +868,24 @@
 <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-artifacts-tab>
   {#if shelf.items.length === 0}
     <div
-      class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
+      class="flex min-h-0 flex-1 flex-col overflow-y-auto p-6 text-center"
       data-artifacts-empty
     >
-      <span class="iris-dim"><RightRailIcon name="artifacts" class="h-6 w-6" /></span>
-      <h2 class="text-sm font-medium iris-ink">No artifacts open</h2>
-      <p class="max-w-[17rem] text-xs leading-relaxed iris-muted">
-        {viewport.compact ? 'Tap' : 'Click'} a file path or a file link in the chat to read it here, beside the conversation.
-      </p>
-      <p class="max-w-[17rem] text-scaled-[11px] leading-relaxed iris-dim">
-        Markdown, web pages, images, PDF files, code and diffs.
-      </p>
-      {#if context.offerSandbox}
-        <div class="mt-6 max-w-[22rem]">
-          <SandboxInvite onSetup={() => context.openRailTab?.('browser')} />
-        </div>
-      {/if}
+      <div class="my-auto flex flex-col items-center gap-2">
+        <span class="iris-dim"><RightRailIcon name="artifacts" class="h-6 w-6" /></span>
+        <h2 class="text-sm font-medium iris-ink">No artifacts open</h2>
+        <p class="max-w-[17rem] text-xs leading-relaxed iris-muted">
+          {viewport.compact ? 'Tap' : 'Click'} a file path or a file link in the chat to read it here, beside the conversation.
+        </p>
+        <p class="max-w-[17rem] text-scaled-[11px] leading-relaxed iris-dim">
+          Markdown, web pages, images, PDF files, code and diffs.
+        </p>
+        {#if context.offerSandbox}
+          <div class="mt-6 max-w-[22rem]">
+            <SandboxInvite onSetup={() => context.openRailTab?.('browser')} />
+          </div>
+        {/if}
+      </div>
     </div>
   {:else}
     <div class="iris-artifact-shelf" role="toolbar" aria-label="Open artifacts" data-artifact-shelf>

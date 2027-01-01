@@ -166,6 +166,12 @@ describe('Dusk to Morning Glass theme', () => {
       /\.iris-modal-backdrop \.iris-float \{\s*(?:-webkit-backdrop-filter: none;\s*)?backdrop-filter: none;/,
     );
 
+    // Desktop modal scroll fallback stays inside @layer components with max-height: 100% so it
+    // never overrides SearchDialog's max-h-full (under pt-[12vh]) or pickers' max-h-[80vh].
+    expect(glassCss).toMatch(
+      /@layer components \{\s*\.iris-modal-backdrop:not\(button\) > :is\(\[role='dialog'\], \[role='alertdialog'\]\) \{\s*max-height: 100%;/,
+    );
+
     // Nothing but .iris-float and the modal backdrop reads the floating tokens.
     const components = await readComponentSources();
     for (const [file, source] of components) {

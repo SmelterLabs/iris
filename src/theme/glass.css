@@ -2001,11 +2001,13 @@ select optgroup {
   backdrop-filter: var(--float-scrim-filter);
 }
 
-/* Keep dialogs reachable and scrollable at larger text sizes and shorter desktop windows. */
-.iris-modal-backdrop:not(button) > :is([role='dialog'], [role='alertdialog']) {
-  max-height: calc(100dvh - 1.5rem);
-  overflow-y: auto;
-  overscroll-behavior: contain;
+/* Keep dialogs inside their backdrop's padding and scrollable when a dialog does not set its own limit. */
+@layer components {
+  .iris-modal-backdrop:not(button) > :is([role='dialog'], [role='alertdialog']) {
+    max-height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
 }
 
 /* Confirmation dialog (ConfirmDialogHost.svelte). */

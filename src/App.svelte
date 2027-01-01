@@ -570,6 +570,7 @@
   let chatTextSize = $state(TEXT_ZOOM_DEFAULT);
   let sidebarTextSize = $state(TEXT_ZOOM_DEFAULT);
   let appTextSize = $state(rememberedAppTextSize());
+  const topBarZoomed = $derived(appTextSize > 100);
   $effect(() => applyAppTextSize(appTextSize));
   let zoomIndicator = $state<{ region: ZoomRegion; percent: number; serial: number } | null>(null);
   let zoomIndicatorTimer: ReturnType<typeof setTimeout> | null = null;
@@ -6538,11 +6539,20 @@
 {/snippet}
 
 <div class="flex h-full w-full flex-col overflow-clip bg-transparent pb-[env(safe-area-inset-bottom)] iris-text">
-  <!-- Top Header Bar -->
-  <header class="iris-topbar flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2.5 py-1 compact:gap-x-1 compact:min-h-12 compact:pl-[max(0.625rem,env(safe-area-inset-left))] compact:pr-[max(0.625rem,env(safe-area-inset-right))] sm:px-3">
-    <!-- Left navigation and pending-approval badge. Wraps cleanly at larger app text sizes
-         so labels stay readable and never overlap or push right-side actions out of view. -->
-    <div class="flex min-w-0 shrink flex-wrap items-center gap-x-2 gap-y-1 compact:gap-x-[5px] sm:gap-x-3">
+  <!-- Top Header Bar: stays single-row at 100% text size; wraps only above 100% when larger text needs room. -->
+  <header
+    class="iris-topbar flex shrink-0 items-center justify-between px-2.5 compact:pl-[max(0.625rem,env(safe-area-inset-left))] compact:pr-[max(0.625rem,env(safe-area-inset-right))] sm:px-3 {topBarZoomed
+      ? 'min-h-11 flex-wrap gap-x-2 gap-y-1 py-1 compact:min-h-12 compact:gap-x-1'
+      : 'h-11 gap-2 compact:h-12 compact:gap-1'}"
+    data-topbar-wrap={topBarZoomed ? 'true' : undefined}
+  >
+    <!-- In a compact window at 100% this side gives way (and clips) before the actions on the right
+         do, so New session and Settings are always in reach. Above 100% it wraps so labels stay readable. -->
+    <div
+      class="flex min-w-0 items-center {topBarZoomed
+        ? 'shrink flex-wrap gap-x-2 gap-y-1 compact:gap-x-[5px] sm:gap-x-3'
+        : 'shrink-0 gap-2 compact:shrink compact:gap-[5px] sm:gap-3'}"
+    >
       <div class="flex shrink-0 items-center gap-2">
         <button
           type="button"
@@ -6579,9 +6589,15 @@
         {/if}
       </div>
 
-      <nav class="flex shrink-0 items-center gap-1 text-xs sm:ml-2">
+      <nav
+        class="flex shrink-0 items-center gap-1 text-xs sm:ml-2 {topBarZoomed
+          ? ''
+          : 'compact:min-w-0 compact:shrink'}"
+      >
         <button
-          class="iris-tab rounded-md px-2.5 py-1 whitespace-nowrap compact:min-h-11 compact:min-w-11 compact:px-2 compact:text-scaled-[13px] {activeView === 'sessions' ? 'iris-tab-active' : ''}"
+          class="iris-tab rounded-md px-2.5 py-1 compact:min-h-11 compact:min-w-11 compact:px-2 compact:text-scaled-[13px] {topBarZoomed
+            ? 'whitespace-nowrap'
+            : 'compact:truncate'} {activeView === 'sessions' ? 'iris-tab-active' : ''}"
           onclick={() => {
             setSettingsOpen(false);
             activeView = 'sessions';
@@ -6590,7 +6606,9 @@
           Sessions
         </button>
         <button
-          class="iris-tab rounded-md px-2.5 py-1 whitespace-nowrap compact:min-h-11 compact:min-w-11 compact:px-2 compact:text-scaled-[13px] {activeView === 'crons' ? 'iris-tab-active' : ''}"
+          class="iris-tab rounded-md px-2.5 py-1 compact:min-h-11 compact:min-w-11 compact:px-2 compact:text-scaled-[13px] {topBarZoomed
+            ? 'whitespace-nowrap'
+            : 'compact:truncate'} {activeView === 'crons' ? 'iris-tab-active' : ''}"
           onclick={() => {
             setSettingsOpen(false);
             activeView = 'crons';
@@ -6619,13 +6637,23 @@
     <!-- Live Host Health Strip, on the left after the view tabs. The host pills scroll inside
          their own slot when the window is narrow; All, Accounts and Settings keep their place,
          and the actions on the right always stand clear of the hosts. -->
-    <div class="flex min-w-[min(100%,14rem)] flex-1 items-center pl-1 text-scaled-[11px] compact:hidden sm:pl-3" data-topbar-hosts>
+    <div
+      class="flex flex-1 items-center pl-1 text-scaled-[11px] sm:pl-3 {topBarZoomed
+        ? 'min-w-[min(100%,14rem)] compact:hidden'
+        : 'min-w-0 compact:pl-0'}"
+      data-topbar-hosts
+    >
       {#if !isMobileViewport}
         {@render hostStrip()}
       {/if}
     </div>
 
-    <div class="ml-2 flex shrink-0 items-center gap-1.5 text-scaled-[11px] compact:ml-auto compact:gap-[9px] sm:ml-5" data-topbar-actions>
+    <div
+      class="ml-2 flex shrink-0 items-center gap-1.5 text-scaled-[11px] compact:gap-[9px] sm:ml-5 {topBarZoomed
+        ? 'compact:ml-auto'
+        : 'compact:ml-1'}"
+      data-topbar-actions
+    >
       {#if isMobileViewport}
         <!-- A phone has no room for the hosts and accounts here; they are in the drawer. -->
         <button
@@ -6764,7 +6792,7 @@
 
   <!-- Main Workspace. The Settings view covers this row while open; the workspace stays
        mounted (and inert) underneath so the open session keeps its scroll position. -->
-  <div class="relative flex min-h-0 flex-1">
+  <div class="relative flex min-h-0 flex-1 overflow-hidden">
    <div class="flex min-h-0 min-w-0 flex-1" inert={settingsOpen}>
     <SidebarFrame
       width={sidebarWidth}

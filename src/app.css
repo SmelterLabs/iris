@@ -1149,18 +1149,19 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 4px 10px;
   min-width: 0;
 }
 
 .iris-step-file-id {
   display: flex;
-  flex: 1 1 12rem;
+  flex: 0 1 auto;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 6px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .iris-step-file-path {

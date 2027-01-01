@@ -1336,7 +1336,7 @@
           {/if}
           {#if hermesUpdate}
             {@const detail = hermesUpdateDetail(hermesUpdate)}
-            <div class="mt-1 select-text break-words text-[11px] leading-relaxed iris-muted" data-hermes-update={host.id}>
+            <div class="mt-1 select-text break-words text-scaled-[11px] leading-relaxed iris-muted" data-hermes-update={host.id}>
               Hermes update available{detail ? ` (${detail})` : ''}.
               {#if hermesUpdate.command}
                 Update it there with <span class="font-mono iris-text">{hermesUpdate.command}</span>

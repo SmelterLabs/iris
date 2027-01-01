@@ -7,7 +7,7 @@
  * truncated or binary payloads never freeze the UI.
  */
 import { parseFileDiff, type DiffRow, type ParsedDiff } from './diffLines';
-import { cleanToolPath } from './sessionChanges';
+import { cleanToolPath, extractTargetsFromToolCall } from './sessionChanges';
 import { isToolResultError } from './transcript';
 
 // --- Display & safety bounds ------------------------------------------------------------
@@ -62,7 +62,7 @@ export interface ToolStepFileAction {
 
 export interface ToolStepDiffSection {
   file: ToolStepFileAction;
-  action: 'edited' | 'created' | 'deleted' | 'moved';
+  action: 'edited' | 'created' | 'written' | 'deleted' | 'moved';
   /** Parsed diff passed straight to `DiffView.svelte`, or null when no diff lines apply. */
   diff: ParsedDiff | null;
   /** True when at least one row carries an old or new line number. */
@@ -378,16 +378,74 @@ function formatTruncationNote(omittedLines: number, omittedChars: number, totalL
 }
 
 function makeFileAction(
-  path: string,
+  path: string | null,
   opts: { oldPath?: string | null; canOpen?: boolean } = {},
 ): ToolStepFileAction {
-  const cleaned = cleanToolPath(path);
+  const trimmed = typeof path === 'string' ? path.trim() : '';
+  if (!trimmed) {
+    return {
+      path: '',
+      oldPath: null,
+      cleanPath: null,
+      canOpen: false,
+    };
+  }
+  const cleaned = cleanToolPath(trimmed);
   return {
-    path: cleaned ?? path.trim(),
+    path: cleaned ?? trimmed,
     oldPath: opts.oldPath ? (cleanToolPath(opts.oldPath) ?? opts.oldPath.trim()) : null,
     cleanPath: cleaned,
     canOpen: Boolean(cleaned) && (opts.canOpen ?? true),
   };
+}
+
+/**
+ * Extracts a target file path from plain-text live previews (`args`) or live sub-agent
+ * summaries (`summary`) when arguments are not a JSON object.
+ */
+function extractFallbackFileTarget(
+  input: ToolStepInput,
+  baseName: string,
+): { path: string; oldPath: string | null } | null {
+  for (const raw of [input.args, input.summary]) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const direct = extractTargetsFromToolCall(input.name, trimmed);
+    if (direct.length > 0 && direct[0].path) {
+      return { path: direct[0].path, oldPath: direct[0].oldPath };
+    }
+    const prefix = `${baseName} `;
+    if (trimmed.toLowerCase().startsWith(prefix)) {
+      const stripped = extractTargetsFromToolCall(input.name, trimmed.slice(prefix.length));
+      if (stripped.length > 0 && stripped[0].path) {
+        return { path: stripped[0].path, oldPath: stripped[0].oldPath };
+      }
+    }
+  }
+  return null;
+}
+
+/** True only when the tool result explicitly says the file was newly created. */
+function resultIndicatesCreated(
+  resultObj: Record<string, unknown> | null,
+  rawResult: string | null,
+): boolean {
+  if (resultObj) {
+    if (resultObj.created === true || resultObj.is_new === true || resultObj.existed === false) {
+      return true;
+    }
+    const action = typeof resultObj.action === 'string' ? resultObj.action.trim().toLowerCase() : '';
+    const status = typeof resultObj.status === 'string' ? resultObj.status.trim().toLowerCase() : '';
+    if (action === 'created' || action === 'create' || status === 'created') return true;
+    const msg = typeof resultObj.message === 'string' ? resultObj.message : '';
+    if (/\bcreated\b/i.test(msg)) return true;
+    return false;
+  }
+  if (typeof rawResult === 'string' && /^\s*created\b/i.test(rawResult)) {
+    return true;
+  }
+  return false;
 }
 
 // --- Failure / refusal detection --------------------------------------------------------
@@ -599,7 +657,8 @@ function parseUnifiedDiffSections(
     const plus = chunk.newPath;
 
     let action: ToolStepDiffSection['action'] = 'edited';
-    let targetPath = plus && plus !== '/dev/null' ? plus : minus && minus !== '/dev/null' ? minus : fallbackPath ?? 'file';
+    let targetPath: string | null =
+      plus && plus !== '/dev/null' ? plus : minus && minus !== '/dev/null' ? minus : fallbackPath;
     let oldPath: string | null = null;
 
     if (minus === '/dev/null' && plus && plus !== '/dev/null') {
@@ -776,17 +835,18 @@ function buildReplaceRows(oldText: string, newText: string): { rows: DiffRow[]; 
   return { rows, note: cutNote };
 }
 
-/** Builds a new-file diff (`write_file` or V4A `*** Add File:`) with every line marked `+`. */
+/** Builds a written/added-file diff (`write_file` or V4A `*** Add File:`) with every line marked `+`. */
 function buildAddedFileSection(
-  path: string,
+  path: string | null,
   content: string,
-  opts: { bytesWritten?: number | null } = {},
+  opts: { bytesWritten?: number | null; action?: 'created' | 'written' } = {},
 ): ToolStepDiffSection {
+  const action = opts.action ?? 'created';
   const file = makeFileAction(path);
   if (looksBinary(content)) {
     return {
       file,
-      action: 'created',
+      action,
       diff: null,
       hasLineNumbers: false,
       addedCount: 0,
@@ -801,7 +861,7 @@ function buildAddedFileSection(
   if (content === '') {
     return {
       file,
-      action: 'created',
+      action,
       diff: { rows: [{ kind: 'note', oldLine: null, newLine: null, text: 'Empty file' }], note: '' },
       hasLineNumbers: false,
       addedCount: 0,
@@ -836,7 +896,7 @@ function buildAddedFileSection(
 
   return {
     file,
-    action: 'created',
+    action,
     diff: { rows, note: '' },
     hasLineNumbers: true,
     addedCount: capped.totalLines,
@@ -1249,13 +1309,16 @@ export function buildToolStepDetail(input: ToolStepInput): ToolStepDetail {
 
   // --- 1. File edits (`patch`, `edit_file`, `str_replace`, ...) -------------------------
   if (kind === 'edit') {
+    const fallbackTarget = argsObj ? null : extractFallbackFileTarget(input, baseName);
     const explicitPath =
       firstString(argsObj, PATH_KEYS) ??
       extractHeadStringField(input.args, PATH_KEYS) ??
       firstString(resultObj, ['resolved_path', 'path']) ??
       (Array.isArray(resultObj?.files_modified) && typeof resultObj.files_modified[0] === 'string'
         ? resultObj.files_modified[0]
-        : null);
+        : null) ??
+      fallbackTarget?.path ??
+      null;
 
     if (failed) {
       base.notMadeTitle = refused ? 'Change refused — not made' : 'Change not made';
@@ -1302,8 +1365,7 @@ export function buildToolStepDetail(input: ToolStepInput): ToolStepDetail {
     const oldStr = firstStringRaw(argsObj, OLD_STRING_KEYS);
     const newStr = firstStringRaw(argsObj, NEW_STRING_KEYS);
     if (oldStr !== null && newStr !== null) {
-      const targetPath = explicitPath ?? 'file';
-      const file = makeFileAction(targetPath);
+      const file = makeFileAction(explicitPath);
       if (looksBinary(oldStr) || looksBinary(newStr)) {
         base.diffs = [
           {
@@ -1352,7 +1414,7 @@ export function buildToolStepDetail(input: ToolStepInput): ToolStepDetail {
         combinedRows.push(...buildReplaceRows(o, n).rows);
       }
       if (combinedRows.length > 0) {
-        base.diffs = [finalizeDiffSection(makeFileAction(explicitPath ?? 'file'), 'edited', combinedRows)];
+        base.diffs = [finalizeDiffSection(makeFileAction(explicitPath), 'edited', combinedRows)];
         return base;
       }
     }
@@ -1371,7 +1433,7 @@ export function buildToolStepDetail(input: ToolStepInput): ToolStepDetail {
       }
     }
 
-    // Fallback when edit args were missing, cut off, or too large.
+    // Fallback when edit args were missing, plain-preview only, cut off, or too large.
     if (explicitPath) {
       base.diffs = [
         {
@@ -1381,7 +1443,9 @@ export function buildToolStepDetail(input: ToolStepInput): ToolStepDetail {
           hasLineNumbers: false,
           addedCount: 0,
           removedCount: 0,
-          note: notice ?? 'Edit details were not recorded in this step.',
+          note:
+            notice ??
+            (input.state === 'running' ? null : 'Edit details were not recorded in this step.'),
           truncated: false,
           omittedLines: 0,
           omittedChars: 0,
@@ -1389,18 +1453,24 @@ export function buildToolStepDetail(input: ToolStepInput): ToolStepDetail {
         },
       ];
       base.notice = null;
-    } else if (!base.notice) {
+    } else if (!base.notice && input.state !== 'running') {
       base.notice = 'Edit details were not recorded in this step.';
     }
     return base;
   }
 
-  // --- 2. New file / write (`write_file`, `create_file`, ...) ---------------------------
+  // --- 2. File write (`write_file`, `create_file`, ...) ---------------------------------
   if (kind === 'write') {
+    const fallbackTarget = argsObj ? null : extractFallbackFileTarget(input, baseName);
     const path =
       firstString(argsObj, PATH_KEYS) ??
       extractHeadStringField(input.args, PATH_KEYS) ??
-      firstString(resultObj, ['resolved_path', 'path']);
+      firstString(resultObj, ['resolved_path', 'path']) ??
+      fallbackTarget?.path ??
+      null;
+    const writeAction: 'created' | 'written' = resultIndicatesCreated(resultObj, input.result)
+      ? 'created'
+      : 'written';
 
     if (failed) {
       base.notMadeTitle = refused ? 'File not written — refused' : 'File not written';
@@ -1408,7 +1478,7 @@ export function buildToolStepDetail(input: ToolStepInput): ToolStepDetail {
         base.diffs = [
           {
             file: makeFileAction(path, { canOpen: false }),
-            action: 'created',
+            action: writeAction,
             diff: null,
             hasLineNumbers: false,
             addedCount: 0,
@@ -1426,10 +1496,9 @@ export function buildToolStepDetail(input: ToolStepInput): ToolStepDetail {
 
     const content = firstStringRaw(argsObj, CONTENT_KEYS);
     const bytesWritten = typeof resultObj?.bytes_written === 'number' ? resultObj.bytes_written : null;
-    const targetPath = path ?? 'file';
 
     if (content !== null) {
-      base.diffs = [buildAddedFileSection(targetPath, content, { bytesWritten })];
+      base.diffs = [buildAddedFileSection(path, content, { bytesWritten, action: writeAction })];
     } else {
       const noteParts: string[] = [];
       if (bytesWritten !== null) noteParts.push(`${bytesWritten.toLocaleString('en-US')} bytes written`);
@@ -1437,18 +1506,18 @@ export function buildToolStepDetail(input: ToolStepInput): ToolStepDetail {
         noteParts.push('File content is too large to preview inline.');
       } else if (argsParsed.incompleteJson) {
         noteParts.push('File content was cut off in the recorded arguments.');
-      } else {
+      } else if (input.state !== 'running') {
         noteParts.push('File content was not recorded in this step.');
       }
       base.diffs = [
         {
-          file: makeFileAction(targetPath),
-          action: 'created',
+          file: makeFileAction(path),
+          action: writeAction,
           diff: null,
           hasLineNumbers: false,
           addedCount: 0,
           removedCount: 0,
-          note: noteParts.join(' · '),
+          note: noteParts.length > 0 ? noteParts.join(' · ') : null,
           truncated: argsParsed.tooLarge,
           omittedLines: 0,
           omittedChars: 0,
@@ -1462,9 +1531,14 @@ export function buildToolStepDetail(input: ToolStepInput): ToolStepDetail {
 
   // --- 3. Delete / move file ------------------------------------------------------------
   if (kind === 'file_op') {
+    const fallbackTarget = argsObj ? null : extractFallbackFileTarget(input, baseName);
     const isDelete = DELETE_TOOLS.has(baseName);
     if (isDelete) {
-      const path = firstString(argsObj, PATH_KEYS) ?? extractHeadStringField(input.args, PATH_KEYS);
+      const path =
+        firstString(argsObj, PATH_KEYS) ??
+        extractHeadStringField(input.args, PATH_KEYS) ??
+        fallbackTarget?.path ??
+        null;
       if (failed) {
         base.notMadeTitle = refused ? 'File not deleted — refused' : 'File not deleted';
       }
@@ -1477,7 +1551,7 @@ export function buildToolStepDetail(input: ToolStepInput): ToolStepDetail {
             hasLineNumbers: false,
             addedCount: 0,
             removedCount: 0,
-            note: failed ? null : 'File deleted',
+            note: failed || input.state === 'running' ? null : 'File deleted',
             truncated: false,
             omittedLines: 0,
             omittedChars: 0,
@@ -1487,8 +1561,16 @@ export function buildToolStepDetail(input: ToolStepInput): ToolStepDetail {
       }
       return base;
     }
-    const src = firstString(argsObj, MOVE_SRC_KEYS) ?? extractHeadStringField(input.args, MOVE_SRC_KEYS);
-    const dest = firstString(argsObj, MOVE_DEST_KEYS) ?? extractHeadStringField(input.args, MOVE_DEST_KEYS);
+    const src =
+      firstString(argsObj, MOVE_SRC_KEYS) ??
+      extractHeadStringField(input.args, MOVE_SRC_KEYS) ??
+      fallbackTarget?.oldPath ??
+      null;
+    const dest =
+      firstString(argsObj, MOVE_DEST_KEYS) ??
+      extractHeadStringField(input.args, MOVE_DEST_KEYS) ??
+      fallbackTarget?.path ??
+      null;
     if (failed) {
       base.notMadeTitle = refused ? 'File not moved — refused' : 'File not moved';
     }
@@ -1502,7 +1584,7 @@ export function buildToolStepDetail(input: ToolStepInput): ToolStepDetail {
           hasLineNumbers: false,
           addedCount: 0,
           removedCount: 0,
-          note: !failed && src && dest ? `Moved from ${src}` : null,
+          note: !failed && input.state !== 'running' && src && dest ? `Moved from ${src}` : null,
           truncated: false,
           omittedLines: 0,
           omittedChars: 0,

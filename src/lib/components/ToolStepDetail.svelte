@@ -59,11 +59,19 @@
   const rawArgs = $derived(showRaw ? formatToolArgs(args) : '');
   const rawResult = $derived(showRaw ? formatToolResult(result) : null);
 
-  function actionBadge(action: 'edited' | 'created' | 'deleted' | 'moved', failed: boolean): string {
+  function actionBadge(
+    action: 'edited' | 'created' | 'written' | 'deleted' | 'moved',
+    failed: boolean,
+    state: Props['state'],
+  ): string {
     if (failed) return 'Not made';
+    if (state === 'running') return 'Not finished';
+    if (state === 'unknown') return 'Result unknown';
     switch (action) {
       case 'created':
         return 'New file';
+      case 'written':
+        return 'Written';
       case 'deleted':
         return 'Deleted';
       case 'moved':
@@ -72,6 +80,18 @@
         return 'Edited';
     }
   }
+
+  function unconfirmedDiffNote(state: Props['state']): string | null {
+    if (state === 'running') return 'Requested change — still running.';
+    if (state === 'unknown') return 'Requested change — no result was recorded for this call.';
+    return null;
+  }
+
+  const hasUnconfirmedDiffNote = $derived(
+    !detail.failed &&
+      (stepState === 'running' || stepState === 'unknown') &&
+      detail.diffs.some((section) => Boolean(section.diff)),
+  );
 
   function truncationLabel(omittedLines: number, omittedChars: number): string {
     if (omittedLines > 0) {
@@ -94,17 +114,20 @@
   counts: { added: number; removed: number } | null,
   meta: readonly string[],
 )}
-  {@const shown = splitChangePath(file.path)}
+  {@const hasPath = Boolean(file.path)}
+  {@const shown = hasPath ? splitChangePath(file.path) : null}
   {@const showOpen = Boolean(onOpenFile && file.canOpen && file.cleanPath)}
   {@const showChanges = canShowInChanges(file)}
   <div class="iris-step-file-bar" data-step-file-bar={file.path}>
     <div class="iris-step-file-id">
-      <span class="iris-step-file-path" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
-        {#if file.oldPath}
-          <span class="iris-dim">{file.oldPath} → </span>
-        {/if}
-        <span class="iris-dim">{shown.dir}</span><span class="iris-text">{shown.name}</span>
-      </span>
+      {#if shown}
+        <span class="iris-step-file-path" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
+          {#if file.oldPath}
+            <span class="iris-dim">{file.oldPath} → </span>
+          {/if}
+          <span class="iris-dim">{shown.dir}</span><span class="iris-text">{shown.name}</span>
+        </span>
+      {/if}
       {#if badge}
         <span
           class="iris-step-tag"
@@ -177,13 +200,17 @@
   {#if detail.diffs.length > 0}
     <div class="iris-step-diff-list">
       {#each detail.diffs as section, idx (`${section.file.path}:${idx}`)}
+        {@const pendingNote = !detail.failed && section.diff ? unconfirmedDiffNote(stepState) : null}
         <div class="iris-step-diff-card" data-step-diff-section={section.file.path}>
           {@render fileBar(
             section.file,
-            actionBadge(section.action, detail.failed),
+            actionBadge(section.action, detail.failed, stepState),
             detail.failed ? null : { added: section.addedCount, removed: section.removedCount },
             [],
           )}
+          {#if pendingNote}
+            <div class="iris-step-note" data-step-pending-diff>{pendingNote}</div>
+          {/if}
           {#if !detail.failed && section.diff}
             <div
               class="iris-step-diff-box"
@@ -280,9 +307,9 @@
     </div>
   {:else if emptyHint}
     <div class="iris-step-hint" data-step-empty-hint>{emptyHint}</div>
-  {:else if stepState === 'running'}
+  {:else if stepState === 'running' && !hasUnconfirmedDiffNote}
     <div class="iris-step-hint" data-step-empty-hint>Still running…</div>
-  {:else if stepState === 'unknown'}
+  {:else if stepState === 'unknown' && !hasUnconfirmedDiffNote}
     <div class="iris-step-hint" data-step-empty-hint>No result was recorded for this call.</div>
   {/if}
 

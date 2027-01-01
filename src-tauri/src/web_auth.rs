@@ -1506,6 +1506,9 @@ mod tests {
         assert!(!html.contains("src=") && !html.contains("href="));
         assert!(html.contains("fetch('/api/pair'"));
         assert!(html.contains("iris.openLatestAfterPair"));
+        assert!(html.contains("safeReturnDestination"));
+        assert!(html.contains("rawPath.startsWith('//')"));
+        assert!(html.contains("parsed.origin !== loc.origin"));
         // It speaks to a new device and to one that was removed alike.
         assert!(html.contains("This device is not paired with the Iris on your computer."));
         assert!(html.contains("Was this device paired before?"));
