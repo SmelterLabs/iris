@@ -41,7 +41,7 @@ jobs:
           pnpm run build:demo
           touch dist/.nojekyll
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@7b1f4a764d578901a3554cfc59d57a2f45f28c2c # v4.0.0
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: dist
 
@@ -86,8 +86,8 @@ jobs:
           echo "ready=true" >> "$GITHUB_OUTPUT"
       - name: Configure GitHub Pages
         if: steps.pages_check.outputs.ready == 'true'
-        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - name: Deploy to GitHub Pages
         if: steps.pages_check.outputs.ready == 'true'
         id: deployment
-        uses: actions/deploy-pages@d6db90164ac53930b77209709d436a5c1e7a4658 # v4.0.5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
