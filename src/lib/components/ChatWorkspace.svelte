@@ -3856,10 +3856,10 @@
   /** Height and text size of the message box, larger in an empty new chat. */
   const editorSize = $derived(
     newChat
-      ? 'h-[calc(3lh+2*var(--spacing))] min-h-[calc(3lh+2*var(--spacing))] text-scaled-[15px]'
+      ? 'h-[calc(3lh+2*var(--spacing))] min-h-[calc(3lh+2*var(--spacing))] text-scaled-[14px]'
       : oneLine
         ? 'h-[calc(1lh+6*var(--spacing))] min-h-[calc(1lh+6*var(--spacing))] text-scaled-[15px]'
-        : 'h-[calc(2lh+2*var(--spacing))] min-h-[calc(2lh+2*var(--spacing))] text-scaled-[15px]',
+        : 'h-[calc(2lh+2*var(--spacing))] min-h-[calc(2lh+2*var(--spacing))] text-scaled-[13.5px]',
   );
 
   // The agent and folder controls take the look of the model picker's trigger beside them.
@@ -5113,7 +5113,7 @@
             {#if canChooseSpeed}
               <button
                 type="button"
-                class="iris-control shrink-0 px-2 py-1 text-scaled-[11px] compact:py-2"
+                class="iris-control inline-flex shrink-0 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:py-2"
                 class:iris-control-active={session.fast === true}
                 aria-label="Fast mode"
                 data-fast-toggle
@@ -5126,7 +5126,12 @@
                     reasoningEffort: reasoningEffort ?? undefined, fast: !session.fast,
                   }).catch((err) => { composerError = err instanceof Error ? err.message : String(err); });
                 }}
-              >{session.fast ? '✓ Fast' : 'Fast'}</button>
+              >
+                <svg viewBox="0 0 16 16" class="h-3 w-3 shrink-0" fill={session.fast ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M9 1.8 3.8 9h4l-1 5.2L12.2 7h-4z" />
+                </svg>
+                Fast
+              </button>
             {/if}
             {/if}
           </div>
@@ -5223,13 +5228,25 @@
                   <span class="truncate">{newChatTargetLabel}</span>
                 </span>
               {/if}
+              {@const sendLabel = sending ? 'Sending…' : needsAutoFork ? 'Fork & Send' : 'Send'}
+              <!-- An arrow says "send" on its own; that sending also forks has to be said. -->
+              {@const sendCircle = !viewport.compact && !needsAutoFork}
               <button
                 type="button"
                 disabled={sending || held?.state === 'sending' || attachBusy > 0 || (!draft.trim() && attachments.length === 0)}
-                class="iris-btn-primary whitespace-nowrap px-3.5 py-1 text-xs disabled:opacity-40"
+                class="iris-btn-primary shrink-0 whitespace-nowrap px-3.5 py-1 text-xs disabled:opacity-40"
+                title={sendCircle ? `${sendLabel} (Enter)` : undefined}
+                data-send-circle={sendCircle ? '' : undefined}
                 onclick={() => void handleSubmit()}
               >
-                {sending ? 'Sending…' : needsAutoFork ? 'Fork & Send' : 'Send'}
+                {#if sendCircle}
+                  <span class="sr-only">{sendLabel}</span>
+                  <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M8 13V3M3.75 7.25 8 3l4.25 4.25" />
+                  </svg>
+                {:else}
+                  {sendLabel}
+                {/if}
               </button>
             {/if}
             {/if}

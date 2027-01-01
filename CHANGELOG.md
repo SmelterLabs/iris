@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **A slimmer message box on the desktop:** Agent, folder, model and **Fast** are one quiet row of small controls instead of a tall strip of labelled cells, **Send** is a round arrow button, and **Send when done**, **Steer** and **Stop** are smaller to match. The thin edge lights up only while you write. Touch screens keep finger-sized buttons, and the phone layout is unchanged.
 - **The voice button calls right away:** A click starts the call on the engine set in the agent's **Voice** settings instead of asking which engine to use each time. Right-click the button to use another engine for one call.
 - **New icon for voice calls:** The voice button shows a sound wave instead of a microphone, which reads as dictation.
 - **Opt-in remote gateway updates in the Update dialog:** Other connected gateways with behind bridge plugins now default to unchecked (opt-in) in the Iris update dialog with a **Select all / Clear all** toggle, so updating desktop Iris never restarts remote machines without explicit selection.
