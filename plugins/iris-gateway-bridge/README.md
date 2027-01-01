@@ -296,11 +296,11 @@ These routes (also under `/p/<profile>`) let Iris attach files to a message for 
 Uploads:
 
 - Files are stored in `<HERMES_HOME>/attachments` (the profile's home under `/p/<profile>`) as `iris_<random>_<name>`. Only the last segment of the caller's name is used, without control characters or `\ / : * ? " < > |`, cut to 120 characters. The name never selects a folder.
-- A file may be up to 256 MB (`too_large`, 413, above that). An empty body is refused (`empty_upload`), as is a missing name (`invalid_name`). Each upload folder is capped at 1 GiB total and 500 files (`storage_quota_exceeded`, 507, after pruning expired uploads), and per-client upload concurrency and rate limits return `429` (`rate_limited`).
+- A file may be up to 256 MB (`too_large`, 413, above that). An empty body is refused (`empty_upload`), as is a missing name (`invalid_name`). Each upload folder is capped at 1 GiB total and 500 files. When space is needed, the oldest finished uploads are removed first, sparing any from the last 5 minutes; only when that is not enough is the upload refused (`storage_quota_exceeded`, 507), and per-client upload concurrency and rate limits return `429` (`rate_limited`).
 - The body is read as a stream into a temporary file that is renamed when complete, so a large file is not held in memory and an interrupted upload leaves nothing behind.
 - The gateway refuses a request that declares more than 10 MB in `Content-Length`. Send larger files with chunked transfer encoding, as Iris does.
 - Only a file directly inside the upload folder whose name starts with `iris_` can be deleted; any other path is refused (`not_an_upload`).
-- Each upload removes `iris_*` files older than 14 days from the folder it writes to.
+- Each upload removes `iris_*` files older than 14 days from the folder it writes to. They can go sooner when the folder reaches its limit, so keep your own copy of anything you need later.
 - A picture sent with a steer (`kind=picture`) is stored in `<HERMES_HOME>/cache/iris-pictures` under the same naming rules, and only when its name and first bytes are those of a PNG, JPEG, GIF or WebP picture (the first 12 bytes are gathered across chunks before they are checked). Redeploy this plugin to a gateway whose agents run in a sandbox: an older copy keeps such pictures in `attachments`, which the vision tool there cannot read.
 
 File search:
