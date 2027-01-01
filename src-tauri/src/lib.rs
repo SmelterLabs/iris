@@ -2207,6 +2207,16 @@ pub fn run() {
                         if let Some(settings) = WebViewExt::settings(&webview) {
                             settings.set_enable_media_stream(true);
                         }
+                        // Until 2.50.4 WebKitGTK also asked for a page in a frame, such as the one
+                        // in the browser sandbox, without saying whose question it was.
+                        let asks_for_iris_only = unsafe {
+                            use webkit2gtk::ffi;
+                            (
+                                ffi::webkit_get_major_version(),
+                                ffi::webkit_get_minor_version(),
+                                ffi::webkit_get_micro_version(),
+                            ) >= (2, 50, 4)
+                        };
                         webview.connect_permission_request(move |webview, request| {
                             let media = request.downcast_ref::<UserMediaPermissionRequest>();
                             let alerts = request.downcast_ref::<NotificationPermissionRequest>();
@@ -2223,9 +2233,12 @@ pub fn run() {
                                                 .as_ref()
                                                 .is_some_and(|dev| dev.origin() == url.origin()))
                                 });
-                            let wanted = media.is_none_or(|media| {
-                                media.is_for_audio_device() && !media.is_for_video_device()
-                            });
+                            let wanted = match media {
+                                Some(media) => {
+                                    media.is_for_audio_device() && !media.is_for_video_device()
+                                }
+                                None => asks_for_iris_only,
+                            };
                             if iris_page && wanted {
                                 request.allow();
                             } else {

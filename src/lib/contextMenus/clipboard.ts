@@ -37,7 +37,21 @@ function portableHtml(source: string): string {
     pre.textContent = codeBlockText(block) ?? '';
     block.replaceWith(pre);
   }
+  // A picture or recording on the web stays what it is here: a link, loaded only by a click.
+  for (const el of page.querySelectorAll<HTMLElement>('[data-remote-url]')) {
+    const link = page.createElement('a');
+    link.setAttribute('href', el.dataset.remoteUrl!);
+    link.textContent = el.dataset.remoteLabel ?? el.dataset.remoteUrl!;
+    el.replaceWith(link);
+  }
   page.querySelectorAll('button, svg').forEach((el) => el.remove());
+  // An embedded picture is not in the copy, so its description stands for it; a task keeps its mark.
+  page.querySelectorAll('img').forEach((el) => el.replaceWith(el.alt));
+  page.querySelectorAll('input').forEach((el) => el.replaceWith(el.hasAttribute('checked') ? '☑' : '☐'));
+  // Elsewhere a link to a file could lead to another computer.
+  page.querySelectorAll('a').forEach((el) => {
+    if (!/^(https?|mailto):/i.test(el.getAttribute('href') ?? '')) el.removeAttribute('href');
+  });
   for (const el of page.body.querySelectorAll('*')) {
     for (const { name } of [...el.attributes]) {
       if (!['href', 'colspan', 'rowspan', 'start'].includes(name)) el.removeAttribute(name);
