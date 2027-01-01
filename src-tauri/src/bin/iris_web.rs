@@ -1,8 +1,8 @@
 //! Headless Iris web/PWA server binary (`iris-web`).
 //!
 //! Usage:
-//!   iris-web [--bind 127.0.0.1:8765] [--dist ./dist] [--config /path/to/config.json]
-//!   iris-web --no-pairing [--allow-host iris.example] [...]
+//!   iris-web [--bind 127.0.0.1:8765] [--dist ./dist] [--config /path/to/config.json] [--trust-proxy]
+//!   iris-web --no-pairing [--allow-host iris.example] [--trust-proxy] [...]
 //!   iris-web pair [--config /path/to/config.json]
 //!
 //! Environment overrides:
@@ -24,6 +24,9 @@ struct Args {
     /// Let in paired devices only. On unless it was turned off explicitly: the address is
     /// within reach of every account on this computer, a loopback one included.
     pairing: bool,
+    /// Honor `X-Forwarded-For` on loopback connections (default: false). Enable only behind a
+    /// trusted local reverse proxy.
+    trust_proxy: bool,
     /// Names a browser may open the server by over plain http when pairing is off.
     own_names: Vec<String>,
     /// `iris-web pair`: print a pairing code for the server that uses this config, and exit.
@@ -42,6 +45,7 @@ fn parse_args(
     let mut pairing = !pairing_env.is_some_and(|v| {
         matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off")
     });
+    let mut trust_proxy = false;
     let mut own_names = std::env::var("IRIS_WEB_ALLOW_HOST")
         .unwrap_or_default()
         .split(',')
@@ -76,6 +80,7 @@ fn parse_args(
             }
             "--pairing" => pairing = true,
             "--no-pairing" => pairing = false,
+            "--trust-proxy" => trust_proxy = true,
             "--allow-host" => {
                 let name = args.next().ok_or_else(|| "missing value for --allow-host".to_string())?;
                 own_names.push(own_name(&name)?);
@@ -83,14 +88,17 @@ fn parse_args(
             "--help" | "-h" => {
                 println!(
                     "iris-web {} — Headless Iris web & PWA server\n\n\
-                     USAGE:\n  iris-web [--bind 127.0.0.1:8765] [--dist ./dist] [--config /path/to/config.json]\n\
-                       iris-web --no-pairing [--allow-host iris.example] [...]\n\
+                     USAGE:\n  iris-web [--bind 127.0.0.1:8765] [--dist ./dist] [--config /path/to/config.json] [--trust-proxy]\n\
+                       iris-web --no-pairing [--allow-host iris.example] [--trust-proxy] [...]\n\
                        iris-web pair [--config /path/to/config.json]\n\n\
                      OPTIONS:\n  --pairing         Let in paired devices only (the default). A browser pairs\n\
                                          once with a six-digit code and is then remembered.\n\
                        --no-pairing      Let in anyone who can reach the address, every account\n\
                                          on this computer included. Only for a server with its\n\
                                          own access check in front of it.\n\
+                       --trust-proxy     Honor X-Forwarded-For on loopback connections (default: off).\n\
+                                         Enable only when iris-web runs behind a trusted local reverse\n\
+                                         proxy so pairing lockouts and rate limits track client IPs.\n\
                        --allow-host NAME With --no-pairing: a name browsers open this server by\n\
                                          over plain http. Not needed for an IP address,\n\
                                          localhost or https. May be repeated.\n\
@@ -112,7 +120,7 @@ fn parse_args(
     let addr: SocketAddr = bind_str
         .parse()
         .map_err(|e| format!("invalid bind address '{bind_str}': {e}"))?;
-    Ok(Args { addr, dist_dir, config_path, pairing, own_names, print_code })
+    Ok(Args { addr, dist_dir, config_path, pairing, trust_proxy, own_names, print_code })
 }
 
 fn own_name(name: &str) -> Result<String, String> {
@@ -136,7 +144,7 @@ fn print_pairing_code(devices: &DeviceAuth) -> Result<(), String> {
 async fn main() {
     let pairing_env = std::env::var("IRIS_WEB_PAIRING").ok();
     let parsed = parse_args(std::env::args().skip(1), pairing_env.as_deref());
-    let Args { addr, dist_dir, config_path, pairing, own_names, print_code } = match parsed {
+    let Args { addr, dist_dir, config_path, pairing, trust_proxy, own_names, print_code } = match parsed {
         Ok(v) => v,
         Err(err) => {
             eprintln!("iris-web: {err}");
@@ -212,7 +220,7 @@ async fn main() {
 
     #[cfg(feature = "desktop")]
     {
-        let _ = (state, attachments, addr, dist, devices, own_names);
+        let _ = (state, attachments, addr, dist, devices, own_names, trust_proxy);
         eprintln!(
             "iris-web must be built without the 'desktop' feature:\n  \
              cargo build --release --no-default-features --features web --bin iris-web"
@@ -221,7 +229,7 @@ async fn main() {
     }
 
     #[cfg(not(feature = "desktop"))]
-    if let Err(err) = serve(addr, ctx, dist.map(Frontend::Dir), devices, own_names).await {
+    if let Err(err) = serve(addr, ctx, dist.map(Frontend::Dir), devices, own_names, trust_proxy).await {
         eprintln!("iris-web: {err}");
         std::process::exit(1);
     }
@@ -266,5 +274,14 @@ mod tests {
             assert!(names(&["--allow-host", bad]).is_err(), "{bad:?}");
         }
         assert!(names(&["--allow-host"]).is_err());
+    }
+
+    #[test]
+    fn trust_proxy_defaults_to_false_and_requires_explicit_flag() {
+        let parsed = |args: &[&str]| parse_args(args.iter().map(|arg| arg.to_string()), None).unwrap();
+        assert!(!parsed(&[]).trust_proxy);
+        assert!(!parsed(&["--bind", "127.0.0.1:8765"]).trust_proxy);
+        assert!(parsed(&["--trust-proxy"]).trust_proxy);
+        assert!(parsed(&["--no-pairing", "--trust-proxy"]).trust_proxy);
     }
 }

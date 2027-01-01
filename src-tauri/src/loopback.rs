@@ -8,13 +8,9 @@
 //! non-localhost targets with clean fallback to ordinary `TcpStream::connect` / OS DNS.
 
 use std::io;
-#[cfg(any(windows, test))]
-use std::net::IpAddr;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-#[cfg(any(feature = "desktop", test))]
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 use tokio::net::TcpStream;
-#[cfg(any(feature = "desktop", test))]
 use tokio::time::timeout;
 
 #[cfg(any(windows, test))]
@@ -435,6 +431,229 @@ pub(crate) async fn send(
     {
         req.send().await
     }
+}
+
+// --- SSRF-safe DNS-pinned outbound probing --------------------------------------------------
+
+const PROBE_DNS_TIMEOUT: Duration = Duration::from_secs(4);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ProbeTargetError {
+    InvalidUrl(String),
+    BlockedAddress(String),
+    ResolveFailed,
+    ConnectionRefused,
+}
+
+/// Whether an IP address is allowed as an outbound probe destination (usage source or sandbox).
+///
+/// Blocks link-local / cloud metadata (`169.254.0.0/16`, `fe80::/10`), unspecified / "this
+/// network" (`0.0.0.0/8`, `::`), multicast, broadcast, and reserved ranges — including
+/// IPv4-mapped (`::ffff:`), IPv4-compatible (`::`), and NAT64 (`64:ff9b::/96`) encodings.
+/// Preserves loopback (`127.0.0.0/8`, `::1`), RFC1918 LAN, CGNAT/private-network
+/// (`100.64.0.0/10`), IPv6 ULA (`fc00::/7`), and normal unicast destinations.
+pub(crate) fn is_allowed_probe_ip(ip: IpAddr) -> bool {
+    let ip = match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+        v4 => v4,
+    };
+    match ip {
+        IpAddr::V4(v4) => {
+            if v4.is_loopback() {
+                return true;
+            }
+            let first = v4.octets()[0];
+            !(v4.is_unspecified()
+                || first == 0
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || first >= 240)
+        }
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                return true;
+            }
+            if v6.is_unspecified() || v6.is_multicast() {
+                return false;
+            }
+            if (v6.segments()[0] & 0xffc0) == 0xfe80 {
+                return false;
+            }
+            // Deprecated IPv4-compatible `::a.b.c.d` (e.g. `::169.254.169.254`).
+            if let Some(v4) = v6.to_ipv4() {
+                return is_allowed_probe_ip(IpAddr::V4(v4));
+            }
+            // Well-known NAT64 prefix `64:ff9b::/96`.
+            if v6.segments()[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
+                let octets = v6.octets();
+                let embedded = Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]);
+                return is_allowed_probe_ip(IpAddr::V4(embedded));
+            }
+            true
+        }
+    }
+}
+
+/// Validate a parsed URL's scheme, port, and literal host without touching the network.
+pub(crate) fn validate_probe_url_host(url: &reqwest::Url) -> Result<(), ProbeTargetError> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(ProbeTargetError::InvalidUrl(
+            "Enter an address that starts with http:// or https://.".to_string(),
+        ));
+    }
+    if url.port() == Some(0) {
+        return Err(ProbeTargetError::InvalidUrl("The address uses an invalid port.".to_string()));
+    }
+    let Some(host) = url.host_str().filter(|h| !h.is_empty()) else {
+        return Err(ProbeTargetError::InvalidUrl("The address is missing a host name.".to_string()));
+    };
+    let unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+        if !is_allowed_probe_ip(ip) {
+            return Err(ProbeTargetError::BlockedAddress(
+                "This address is not allowed.".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    let domain = unbracketed.trim_end_matches('.').to_ascii_lowercase();
+    if domain.is_empty() {
+        return Err(ProbeTargetError::InvalidUrl("The address is missing a host name.".to_string()));
+    }
+    if matches!(domain.as_str(), "metadata.google.internal" | "metadata.goog") {
+        return Err(ProbeTargetError::BlockedAddress(
+            "This address is not allowed.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+type TestProbeDnsLookup =
+    std::sync::Arc<dyn Fn(&str, u16) -> Option<Vec<SocketAddr>> + Send + Sync>;
+
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_PROBE_DNS_LOOKUP: TestProbeDnsLookup;
+}
+
+/// Keep only resolved addresses allowed by `is_allowed_probe_ip`, failing with `BlockedAddress`
+/// only when resolution produced addresses and none remain allowed.
+fn filter_allowed_probe_addrs(addrs: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, ProbeTargetError> {
+    if addrs.is_empty() {
+        return Err(ProbeTargetError::ResolveFailed);
+    }
+    let allowed: Vec<SocketAddr> = addrs
+        .into_iter()
+        .filter(|addr| is_allowed_probe_ip(addr.ip()))
+        .collect();
+    if allowed.is_empty() {
+        return Err(ProbeTargetError::BlockedAddress(
+            "This address is not allowed.".to_string(),
+        ));
+    }
+    Ok(allowed)
+}
+
+/// Resolve destination IPs for `url`, drop any address disallowed by `is_allowed_probe_ip`,
+/// and fail with `BlockedAddress` only when no allowed addresses remain.
+pub(crate) async fn resolve_probe_addrs(
+    url: &reqwest::Url,
+) -> Result<Vec<SocketAddr>, ProbeTargetError> {
+    validate_probe_url_host(url)?;
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| ProbeTargetError::InvalidUrl("The address uses an invalid port.".to_string()))?;
+    let host = url.host_str().unwrap_or("");
+    let unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    #[cfg(test)]
+    if let Ok(Some(mocked)) = TEST_PROBE_DNS_LOOKUP.try_with(|lookup| lookup(unbracketed, port)) {
+        return filter_allowed_probe_addrs(mocked);
+    }
+    if unbracketed.eq_ignore_ascii_case("localhost") {
+        #[cfg(windows)]
+        {
+            match resolve_localhost_target(Some(port), true) {
+                LocalhostResolution::Addrs([first, second]) => {
+                    return Ok(vec![
+                        SocketAddr::new(first.ip(), port),
+                        SocketAddr::new(second.ip(), port),
+                    ]);
+                }
+                LocalhostResolution::Refused => return Err(ProbeTargetError::ConnectionRefused),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            return Ok(vec![
+                SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+                SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+            ]);
+        }
+    }
+    let addrs: Vec<SocketAddr> =
+        match timeout(PROBE_DNS_TIMEOUT, tokio::net::lookup_host((unbracketed, port))).await {
+            Ok(Ok(iter)) => iter.collect(),
+            _ => return Err(ProbeTargetError::ResolveFailed),
+        };
+    filter_allowed_probe_addrs(addrs)
+}
+
+struct PinnedDnsResolver {
+    host: String,
+    addrs: Vec<SocketAddr>,
+}
+
+impl reqwest::dns::Resolve for PinnedDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let matches = name.as_str().eq_ignore_ascii_case(&self.host);
+        let addrs = self.addrs.clone();
+        Box::pin(async move {
+            if matches {
+                Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+            } else {
+                Err(Box::new(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "unexpected host during pinned probe",
+                )) as Box<dyn std::error::Error + Send + Sync>)
+            }
+        })
+    }
+}
+
+/// Build an outbound probe client pinned to pre-validated `addrs`, with redirects and proxies disabled.
+pub(crate) fn pinned_probe_client(
+    url: &reqwest::Url,
+    addrs: Vec<SocketAddr>,
+    connect_timeout: Duration,
+    request_timeout: Duration,
+    accept_invalid_certs: bool,
+    user_agent: Option<&str>,
+) -> Result<reqwest::Client, reqwest::Error> {
+    let host = url
+        .host_str()
+        .unwrap_or("")
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(connect_timeout)
+        .timeout(request_timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .danger_accept_invalid_certs(accept_invalid_certs)
+        .dns_resolver(std::sync::Arc::new(PinnedDnsResolver { host, addrs }));
+    if let Some(ua) = user_agent {
+        builder = builder.user_agent(ua);
+    }
+    builder.build()
 }
 
 #[cfg(test)]
@@ -890,5 +1109,222 @@ mod tests {
         let health = gateway.host_health(&cfg, "host-local").await;
         assert!(!health.online);
         assert_eq!(health.status, "offline");
+    }
+
+    #[test]
+    fn probe_ip_policy_blocks_metadata_and_link_local_while_preserving_loopback_lan_and_cgnat() {
+        for blocked in [
+            "169.254.169.254",
+            "169.254.0.1",
+            "169.254.170.2",
+            "0.0.0.0",
+            "0.10.20.30",
+            "224.0.0.1",
+            "255.255.255.255",
+            "240.0.0.1",
+            "::",
+            "fe80::1",
+            "febf::1234",
+            "ff02::1",
+            "::ffff:169.254.169.254",
+            "::ffff:0.0.0.0",
+            "::169.254.169.254",
+            "64:ff9b::169.254.169.254",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(!is_allowed_probe_ip(ip), "{blocked} must be blocked");
+        }
+
+        for allowed in [
+            "127.0.0.1",
+            "127.0.0.2",
+            "::1",
+            "::ffff:127.0.0.1",
+            "10.0.0.5",
+            "172.16.1.10",
+            "192.168.1.50",
+            "100.64.0.1",
+            "100.100.100.100",
+            "100.127.255.254",
+            "fd7a:115c:a1e0::1",
+            "93.184.216.34",
+            "2606:2800:220:1:248:1893:25c8:1946",
+        ] {
+            let ip: IpAddr = allowed.parse().unwrap();
+            assert!(is_allowed_probe_ip(ip), "{allowed} must be allowed");
+        }
+
+        for bad_url in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://2852039166/latest/meta-data/",
+            "http://0xa9fea9fe/latest/meta-data/",
+            "http://[fe80::1]/",
+            "http://[::ffff:169.254.169.254]/",
+            "http://0.0.0.0/",
+            "http://[::]/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "file:///etc/hosts",
+            "http://127.0.0.1:0/",
+        ] {
+            let parsed = reqwest::Url::parse(bad_url).unwrap();
+            assert!(validate_probe_url_host(&parsed).is_err(), "{bad_url} must be rejected");
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_probe_addrs_filters_blocked_ips_and_pins_only_allowed_ones() {
+        use reqwest::dns::Resolve;
+
+        let link_local: IpAddr = "fe80::1".parse().unwrap();
+        let metadata: IpAddr = "169.254.169.254".parse().unwrap();
+        let lan: IpAddr = "192.168.1.42".parse().unwrap();
+        let public_ip: IpAddr = "93.184.216.34".parse().unwrap();
+        let local_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local_port = local_listener.local_addr().unwrap().port();
+
+        let lookup: TestProbeDnsLookup = Arc::new(move |host, port| match host {
+            "workstation.local" => Some(vec![
+                SocketAddr::new(link_local, port),
+                SocketAddr::new(lan, port),
+            ]),
+            "blocked-only.local" => Some(vec![
+                SocketAddr::new(link_local, port),
+                SocketAddr::new(metadata, port),
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port),
+            ]),
+            "dual-public.example" => Some(vec![
+                SocketAddr::new(metadata, port),
+                SocketAddr::new(public_ip, port),
+            ]),
+            "dual-live.example" => Some(vec![
+                SocketAddr::new(metadata, port),
+                SocketAddr::new(link_local, port),
+                SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            ]),
+            _ => None,
+        });
+
+        TEST_PROBE_DNS_LOOKUP
+            .scope(lookup, async move {
+                // Mixed set (link-local + LAN): drops link-local and keeps only LAN.
+                let mixed_url = reqwest::Url::parse("http://workstation.local:8080/").unwrap();
+                let mixed = resolve_probe_addrs(&mixed_url).await.unwrap();
+                assert_eq!(mixed, vec![SocketAddr::new(lan, 8080)]);
+
+                // Only blocked addresses: fails with BlockedAddress.
+                let blocked_url = reqwest::Url::parse("http://blocked-only.local:80/").unwrap();
+                assert!(matches!(
+                    resolve_probe_addrs(&blocked_url).await,
+                    Err(ProbeTargetError::BlockedAddress(_))
+                ));
+
+                // Cloud-metadata IP next to a public IP: metadata IP is dropped and the pinned
+                // DNS resolver hands reqwest only the public IP.
+                let dual_url = reqwest::Url::parse("https://dual-public.example/").unwrap();
+                let dual = resolve_probe_addrs(&dual_url).await.unwrap();
+                assert_eq!(dual, vec![SocketAddr::new(public_ip, 443)]);
+                let resolver = PinnedDnsResolver {
+                    host: "dual-public.example".to_string(),
+                    addrs: dual,
+                };
+                let resolved: Vec<SocketAddr> = resolver
+                    .resolve("dual-public.example".parse().unwrap())
+                    .await
+                    .unwrap()
+                    .collect();
+                assert_eq!(resolved, vec![SocketAddr::new(public_ip, 443)]);
+
+                // Live request for a hostname returning [metadata, link-local, 127.0.0.1]:
+                // only the allowed loopback listener is contacted and succeeds.
+                let live_url =
+                    reqwest::Url::parse(&format!("http://dual-live.example:{local_port}/ok"))
+                        .unwrap();
+                let live_addrs = resolve_probe_addrs(&live_url).await.unwrap();
+                assert_eq!(
+                    live_addrs,
+                    vec![SocketAddr::from((Ipv4Addr::LOCALHOST, local_port))]
+                );
+                let server = serve_one_ok(local_listener).await;
+                let client = pinned_probe_client(
+                    &live_url,
+                    live_addrs,
+                    Duration::from_secs(3),
+                    Duration::from_secs(5),
+                    false,
+                    None,
+                )
+                .unwrap();
+                let resp = client.get(live_url).send().await.unwrap();
+                assert_eq!(resp.status(), 200);
+                server.await.unwrap();
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn sandbox_redirects_filter_mixed_dns_and_reject_blocked_only_targets() {
+        use crate::sandboxes::{probe_sandbox, SandboxProbeOutcome};
+
+        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target_listener.local_addr().unwrap().port();
+        let redirect_to_mixed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mixed_port = redirect_to_mixed.local_addr().unwrap().port();
+        let redirect_to_blocked = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let blocked_port = redirect_to_blocked.local_addr().unwrap().port();
+
+        async fn serve_redirect(listener: TcpListener, location: String) -> tokio::task::JoinHandle<()> {
+            tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            })
+        }
+
+        let target_srv = serve_one_ok(target_listener).await;
+        let mixed_srv = serve_redirect(
+            redirect_to_mixed,
+            format!("http://mixed-hop.local:{target_port}/app"),
+        )
+        .await;
+        let blocked_srv = serve_redirect(
+            redirect_to_blocked,
+            "http://blocked-hop.local:80/secret".to_string(),
+        )
+        .await;
+
+        let link_local: IpAddr = "fe80::1".parse().unwrap();
+        let metadata: IpAddr = "169.254.169.254".parse().unwrap();
+        let lookup: TestProbeDnsLookup = Arc::new(move |host, port| match host {
+            "mixed-hop.local" => Some(vec![
+                SocketAddr::new(link_local, port),
+                SocketAddr::new(metadata, port),
+                SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            ]),
+            "blocked-hop.local" => Some(vec![
+                SocketAddr::new(link_local, port),
+                SocketAddr::new(metadata, port),
+            ]),
+            _ => None,
+        });
+
+        TEST_PROBE_DNS_LOOKUP
+            .scope(lookup, async move {
+                let ok = probe_sandbox(&format!("http://127.0.0.1:{mixed_port}/"), None).await;
+                assert_eq!(ok.outcome, SandboxProbeOutcome::Reachable, "got {ok:?}");
+
+                let denied = probe_sandbox(&format!("http://127.0.0.1:{blocked_port}/"), None).await;
+                assert_eq!(denied.outcome, SandboxProbeOutcome::InvalidUrl, "got {denied:?}");
+                assert!(denied.message.contains("redirected"), "{}", denied.message);
+            })
+            .await;
+
+        target_srv.await.unwrap();
+        mixed_srv.await.unwrap();
+        blocked_srv.await.unwrap();
     }
 }

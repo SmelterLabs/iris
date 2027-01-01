@@ -565,10 +565,13 @@ pub fn load_item(staged: &StagedAttachment, on_this_computer: bool, agent_id: &s
         }
         AttachmentKind::File => {
             let host_path = if on_this_computer {
-                if !path.is_file() {
-                    return Err(format!("\"{}\" is no longer where it was. Remove it and attach it again.", staged.name));
-                }
-                open_attached(path).map_err(unreadable)?;
+                open_attached(path).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        format!("\"{}\" is no longer where it was. Remove it and attach it again.", staged.name)
+                    } else {
+                        unreadable(e)
+                    }
+                })?;
                 staged.path.clone()
             } else {
                 staged

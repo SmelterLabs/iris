@@ -52,13 +52,25 @@ class FakeContent:
 
 
 class FakeRequest:
-    def __init__(self, chunks=(), fail_with=None, content_length=None, **query):
+    def __init__(self, chunks=(), fail_with=None, content_length=None, remote=None, **query):
         self.query = query
         self.content = FakeContent(chunks, fail_with)
         self.content_length = content_length
+        self.remote = remote
 
     async def read(self):  # the handlers must stream instead
         raise AssertionError("the upload body must not be read in one piece")
+
+
+@pytest.fixture(autouse=True)
+def _reset_upload_limits():
+    at._UPLOAD_LIMITER.reset()
+    with at._QUOTA_LOCK:
+        at._IN_FLIGHT_UPLOADS.clear()
+    yield
+    at._UPLOAD_LIMITER.reset()
+    with at._QUOTA_LOCK:
+        at._IN_FLIGHT_UPLOADS.clear()
 
 
 class OpenAdapter:
@@ -947,3 +959,219 @@ def test_a_picture_shorter_than_its_header_is_checked_at_the_end(pictures):
     short_text = _call(at.handle_upload, FakeRequest([b"hi"], name="a.png", kind="picture"))
     assert short_text.status == 400 and _body(short_text)["error"]["code"] == "not_a_picture"
     assert [p.name for p in pictures.iterdir()] == [Path(_body(tiny_jpeg)["path"]).name]
+
+
+# --------------------------------------------------------------------------- quotas and rate limits
+
+
+def test_upload_enforces_storage_byte_and_file_quotas_and_cleans_up_partials(uploads, monkeypatch):
+    monkeypatch.setattr(at, "MAX_UPLOAD_STORAGE_BYTES", 50)
+    monkeypatch.setattr(at, "MAX_UPLOAD_FILES", 2)
+
+    first = _call(at.handle_upload, FakeRequest([b"a" * 30], name="a.txt", content_length=30))
+    assert first.status == 201
+
+    # Declared content_length exceeding remaining byte quota -> 507 before writing any temp file.
+    over_declared = _call(at.handle_upload, FakeRequest([b"b" * 25], name="b.txt", content_length=25))
+    assert over_declared.status == 507
+    assert _body(over_declared)["error"]["code"] == "storage_quota_exceeded"
+    assert len(list(uploads.iterdir())) == 1
+
+    # Chunked upload without content_length exceeding byte quota mid-stream -> 507 and partial .part removed.
+    over_streamed = _call(at.handle_upload, FakeRequest([b"c" * 10, b"c" * 15], name="c.txt"))
+    assert over_streamed.status == 507
+    assert _body(over_streamed)["error"]["code"] == "storage_quota_exceeded"
+    assert len(list(uploads.iterdir())) == 1
+
+    # A 15-byte upload fits (45/50 bytes, 2/2 files).
+    second = _call(at.handle_upload, FakeRequest([b"d" * 15], name="d.txt"))
+    assert second.status == 201
+
+    # A third upload hits MAX_UPLOAD_FILES (2) -> 507 and leaves no partial file.
+    over_files = _call(at.handle_upload, FakeRequest([b"e"], name="e.txt"))
+    assert over_files.status == 507
+    assert _body(over_files)["error"]["code"] == "storage_quota_exceeded"
+    assert len(list(uploads.iterdir())) == 2
+
+
+def test_upload_prunes_expired_files_before_rejecting_on_quota(uploads, monkeypatch):
+    monkeypatch.setattr(at, "MAX_UPLOAD_STORAGE_BYTES", 40)
+    monkeypatch.setattr(at, "MAX_UPLOAD_FILES", 1)
+
+    old_resp = _call(at.handle_upload, FakeRequest([b"x" * 35], name="old.txt"))
+    assert old_resp.status == 201
+    old_path = Path(_body(old_resp)["path"])
+
+    # While fresh, another upload is rejected with 507.
+    refused = _call(at.handle_upload, FakeRequest([b"y" * 35], name="new.txt"))
+    assert refused.status == 507
+
+    # Once aged past UPLOAD_MAX_AGE_SECONDS, the expired file is pruned so the new upload succeeds.
+    expired = time.time() - at.UPLOAD_MAX_AGE_SECONDS - 60
+    os.utime(old_path, (expired, expired))
+    accepted = _call(at.handle_upload, FakeRequest([b"y" * 35], name="new.txt"))
+    assert accepted.status == 201
+    assert not old_path.exists()
+    assert Path(_body(accepted)["path"]).exists()
+
+
+def test_upload_enforces_rate_and_concurrency_limits_429(uploads, monkeypatch):
+    monkeypatch.setattr(at, "MAX_CONCURRENT_UPLOADS", 1)
+    monkeypatch.setattr(at, "MAX_UPLOADS_PER_WINDOW", 2)
+    monkeypatch.setattr(at, "UPLOAD_RATE_WINDOW_SECONDS", 60.0)
+
+    # Concurrency limit: hold one upload mid-stream while another from the same client arrives.
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class BlockingContent:
+        def iter_chunked(self, _size):
+            async def _stream():
+                yield b"part1"
+                started.set()
+                await release.wait()
+                yield b"part2"
+
+            return _stream()
+
+    class BlockingRequest:
+        def __init__(self, remote: str, name: str):
+            self.query = {"name": name}
+            self.content = BlockingContent()
+            self.content_length = 10
+            self.remote = remote
+
+    async def run_concurrency():
+        adapter = OpenAdapter()
+        task1 = asyncio.create_task(at.handle_upload(adapter, BlockingRequest("192.0.2.10", "first.txt")))
+        await started.wait()
+        # Second concurrent upload from same client gets 429.
+        blocked = await at.handle_upload(adapter, FakeRequest([b"x"], name="dup.txt", remote="192.0.2.10"))
+        assert blocked.status == 429
+        assert _body(blocked)["error"]["code"] == "rate_limited"
+        # A different client is not blocked by the first client's concurrency slot.
+        other = await at.handle_upload(adapter, FakeRequest([b"ok"], name="other.txt", remote="192.0.2.20"))
+        assert other.status == 201
+        release.set()
+        first_res = await task1
+        assert first_res.status == 201
+
+    _run(run_concurrency())
+
+    # Second upload for 192.0.2.10 succeeds (2/2 in window); third hits 429 rate limit.
+    second = _call(at.handle_upload, FakeRequest([b"ok"], name="second.txt", remote="192.0.2.10"))
+    assert second.status == 201
+    third = _call(at.handle_upload, FakeRequest([b"no"], name="third.txt", remote="192.0.2.10"))
+    assert third.status == 429
+    assert _body(third)["error"]["code"] == "rate_limited"
+
+
+def test_chunked_upload_reserves_in_steps_instead_of_rescanning_every_chunk(uploads, monkeypatch):
+    scans = 0
+    real_usage = at._folder_usage
+
+    def counting_usage(folder, exclude_token=None):
+        nonlocal scans
+        scans += 1
+        return real_usage(folder, exclude_token=exclude_token)
+
+    monkeypatch.setattr(at, "_folder_usage", counting_usage)
+    # 32 chunks of 64 KiB = 2 MiB chunked upload (no content_length).
+    chunks = [b"a" * at.UPLOAD_CHUNK_BYTES for _ in range(32)]
+    resp = _call(at.handle_upload, FakeRequest(chunks, name="report.pdf"))
+    assert resp.status == 201
+    assert _body(resp)["size"] == 32 * at.UPLOAD_CHUNK_BYTES
+    # 1 scan in _prepare_and_reserve_upload + 1 step reservation (covers 8 MiB) + 1 final exact check.
+    assert scans <= 4, f"expected step-wise reservation, saw {scans} folder scans"
+
+
+def test_upload_reclaims_only_needed_oldest_finished_uploads_and_spares_protected_files(
+    uploads, monkeypatch
+):
+    monkeypatch.setattr(at, "MAX_UPLOAD_STORAGE_BYTES", 100)
+    monkeypatch.setattr(at, "MAX_UPLOAD_FILES", 4)
+    uploads.mkdir(parents=True)
+
+    now = time.time()
+    oldest = uploads / "iris_000000000001_oldest.txt"
+    middle = uploads / "iris_000000000002_middle.txt"
+    recent = uploads / "iris_000000000003_recent.txt"
+    active_part = uploads / "iris_000000000004.part"
+    foreign = uploads / "notes.txt"
+
+    oldest.write_bytes(b"1" * 30)
+    middle.write_bytes(b"2" * 30)
+    recent.write_bytes(b"3" * 20)
+    active_part.write_bytes(b"4" * 10)
+    foreign.write_bytes(b"f" * 200)
+
+    os.utime(oldest, (now - 1800, now - 1800))       # 30 min old (reclaimable)
+    os.utime(middle, (now - 1200, now - 1200))       # 20 min old (reclaimable)
+    os.utime(recent, (now - 30, now - 30))           # 30 s old (within 5 min grace)
+    os.utime(active_part, (now - 2400, now - 2400))  # .part (still uploading, never evicted)
+    os.utime(foreign, (now - 2400, now - 2400))      # not an Iris upload
+
+    # Current iris usage: 90 bytes across 4 files. A 35-byte upload needs <= 65 bytes and <= 3 files.
+    # Reclaiming `oldest` alone (30 bytes) suffices, so `middle` must stay.
+    resp = _call(at.handle_upload, FakeRequest([b"n" * 35], name="fresh.txt", content_length=35))
+    assert resp.status == 201
+    fresh = Path(_body(resp)["path"])
+    assert not oldest.exists()
+    assert middle.exists()
+    assert recent.exists()
+    assert active_part.exists()
+    assert foreign.exists()
+    assert fresh.exists()
+
+    # Now usage is middle(30) + recent(20) + active_part(10) + fresh(35) = 95 bytes.
+    # Requesting 50 bytes can only reclaim `middle` (leaving 65 + 50 = 115 > 100), because `recent`
+    # and `fresh` are within the grace period and `active_part` is still uploading -> 507.
+    refused = _call(at.handle_upload, FakeRequest([b"z" * 50], name="big.txt", content_length=50))
+    assert refused.status == 507
+    err = _body(refused)["error"]
+    assert err["code"] == "storage_quota_exceeded"
+    assert "remove" not in err["message"].lower()
+    assert recent.exists()
+    assert fresh.exists()
+    assert active_part.exists()
+    assert foreign.exists()
+
+
+def test_gateway_already_over_limit_accepts_next_upload_and_streaming_reclaims_mid_upload(
+    uploads, monkeypatch
+):
+    monkeypatch.setattr(at, "MAX_UPLOAD_STORAGE_BYTES", 100)
+    monkeypatch.setattr(at, "MAX_UPLOAD_FILES", 3)
+    uploads.mkdir(parents=True)
+
+    # Pre-populate over both limits (5 files, 150 bytes total), all older than grace but < 14 days.
+    now = time.time()
+    existing = []
+    for idx in range(5):
+        p = uploads / f"iris_{idx:012d}_old{idx}.txt"
+        p.write_bytes(b"x" * 30)
+        age = (5 - idx) * 600  # 50m, 40m, 30m, 20m, 10m old
+        os.utime(p, (now - age, now - age))
+        existing.append(p)
+
+    # Next upload (25 bytes) must succeed by removing only the 3 oldest files (leaving 2*30 + 25 = 85B, 3 files).
+    first = _call(at.handle_upload, FakeRequest([b"a" * 25], name="after-upgrade.txt", content_length=25))
+    assert first.status == 201
+    first_path = Path(_body(first)["path"])
+    assert not existing[0].exists()
+    assert not existing[1].exists()
+    assert not existing[2].exists()
+    assert existing[3].exists()
+    assert existing[4].exists()
+    assert first_path.exists()
+
+    # Age `first_path` past the grace period too, then stream a chunked 60-byte upload (no content_length)
+    # so `_reserve_upload_bytes` hits the byte quota mid-stream and reclaims oldest finished uploads.
+    os.utime(first_path, (now - 400, now - 400))
+    streamed = _call(at.handle_upload, FakeRequest([b"s" * 20, b"s" * 40], name="streamed.bin"))
+    assert streamed.status == 201
+    assert _body(streamed)["size"] == 60
+    assert Path(_body(streamed)["path"]).exists()
+    assert not existing[3].exists()
+    assert not existing[4].exists()
+    assert first_path.exists()

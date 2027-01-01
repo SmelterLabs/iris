@@ -43,7 +43,10 @@ pub struct AttachmentState {
 
 impl AttachmentState {
     pub fn beside_config(config_path: &Path) -> Self {
-        let store = AttachmentStore::beside_config(config_path);
+        Self::from_store(AttachmentStore::beside_config(config_path))
+    }
+
+    pub fn from_store(store: AttachmentStore) -> Self {
         let sent = SentImageCache::new(store.dir());
         Self {
             store: Arc::new(store),
@@ -155,7 +158,7 @@ pub async fn attachments_lookup(
     blocking(move || {
         ids.iter()
             .filter_map(|id| store.get(id))
-            .filter(|staged| Path::new(&staged.path).is_file())
+            .filter(|staged| crate::secret_files::open_attached(Path::new(&staged.path)).is_ok())
             .collect()
     })
     .await

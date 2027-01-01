@@ -43,6 +43,7 @@ import logging
 import os
 import secrets
 import stat
+import threading
 import time
 import unicodedata
 from collections import deque
@@ -89,7 +90,15 @@ MEDIA_MIME_BY_EXT: dict[str, str] = {
 }
 
 MAX_UPLOAD_BYTES = 256 * 1024 * 1024
+MAX_UPLOAD_STORAGE_BYTES = 1024 * 1024 * 1024
+MAX_UPLOAD_FILES = 500
+MAX_CONCURRENT_UPLOADS = 4
+MAX_UPLOADS_PER_WINDOW = 30
+UPLOAD_RATE_WINDOW_SECONDS = 60.0
 UPLOAD_CHUNK_BYTES = 65536
+# Advance streaming quota reservations in 8 MiB steps so large chunked uploads do not rescan the
+# upload folder for every 64 KiB chunk.
+UPLOAD_RESERVE_STEP_BYTES = 8 * 1024 * 1024
 UPLOAD_FOLDER_NAME = "attachments"
 PICTURE_FOLDER = ("cache", "iris-pictures")
 PICTURE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
@@ -98,6 +107,9 @@ UPLOAD_TEMP_SUFFIX = ".part"
 MAX_NAME_LENGTH = 120
 FALLBACK_NAME = "file"
 UPLOAD_MAX_AGE_SECONDS = 14 * 24 * 60 * 60
+# Matches Iris's own attachment store grace period so a recently uploaded file is not evicted
+# out from under an active agent turn when storage fills.
+UPLOAD_RECLAIM_GRACE_SECONDS = 5 * 60
 
 MAX_PATH_LENGTH = 4096
 DEFAULT_SEARCH_LIMIT = 200
@@ -142,11 +154,254 @@ _WINDOWS_HIDDEN_OR_SYSTEM = 0x2 | 0x4
 class AttachmentError(Exception):
     """A request these routes refuse, with the HTTP status and a stable error code."""
 
-    def __init__(self, message: str, status: int, code: str) -> None:
+    def __init__(
+        self,
+        message: str,
+        status: int,
+        code: str,
+        headers: Optional[dict[str, str]] = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.status = status
         self.code = code
+        self.headers = headers
+
+
+class _UploadLimiter:
+    """Per-client concurrency and sliding-window rate limiter for uploads."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._clients: dict[str, tuple[int, deque[float]]] = {}
+
+    def reset(self) -> None:
+        with self._lock:
+            self._clients.clear()
+
+    def acquire(self, client_key: str) -> None:
+        now = time.monotonic()
+        window = UPLOAD_RATE_WINDOW_SECONDS
+        with self._lock:
+            if len(self._clients) > 64:
+                stale = []
+                for key, (active, recent) in self._clients.items():
+                    while recent and now - recent[0] >= window:
+                        recent.popleft()
+                    if active == 0 and not recent:
+                        stale.append(key)
+                for key in stale:
+                    del self._clients[key]
+            active, recent = self._clients.get(client_key, (0, deque()))
+            while recent and now - recent[0] >= window:
+                recent.popleft()
+            if active >= MAX_CONCURRENT_UPLOADS:
+                raise AttachmentError(
+                    "Too many uploads are already in progress. Wait for one to finish and try again.",
+                    429,
+                    "rate_limited",
+                    headers={"Retry-After": "5"},
+                )
+            if len(recent) >= MAX_UPLOADS_PER_WINDOW:
+                retry_after = max(1, int(window - (now - recent[0])))
+                raise AttachmentError(
+                    "Too many uploads in a short time. Wait a moment and try again.",
+                    429,
+                    "rate_limited",
+                    headers={"Retry-After": str(retry_after)},
+                )
+            recent.append(now)
+            self._clients[client_key] = (active + 1, recent)
+
+    def release(self, client_key: str) -> None:
+        with self._lock:
+            entry = self._clients.get(client_key)
+            if entry is None:
+                return
+            active, recent = entry
+            active = max(0, active - 1)
+            if active == 0 and not recent:
+                del self._clients[client_key]
+            else:
+                self._clients[client_key] = (active, recent)
+
+
+_UPLOAD_LIMITER = _UploadLimiter()
+_QUOTA_LOCK = threading.Lock()
+# token -> (normalized_folder, reserved_bytes)
+_IN_FLIGHT_UPLOADS: dict[str, tuple[str, int]] = {}
+
+
+def _upload_client_key(request: Any) -> str:
+    remote = getattr(request, "remote", None)
+    return remote.strip() if isinstance(remote, str) and remote.strip() else "default"
+
+
+def _norm_folder(folder: str) -> str:
+    return os.path.normcase(os.path.normpath(folder))
+
+
+def _folder_usage(folder: str, exclude_token: Optional[str] = None) -> tuple[int, int]:
+    """Total bytes and file count of iris uploads in ``folder``, including concurrent reservations."""
+    norm = _norm_folder(folder)
+    exclude_part = f"{UPLOAD_PREFIX}{exclude_token}{UPLOAD_TEMP_SUFFIX}" if exclude_token else None
+    total_bytes = 0
+    file_count = 0
+    part_sizes: dict[str, int] = {}
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if not entry.name.startswith(UPLOAD_PREFIX):
+                        continue
+                    if exclude_part and entry.name == exclude_part:
+                        continue
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    size = entry.stat(follow_symlinks=False).st_size
+                    total_bytes += size
+                    file_count += 1
+                    if entry.name.endswith(UPLOAD_TEMP_SUFFIX):
+                        tok = entry.name[len(UPLOAD_PREFIX) : -len(UPLOAD_TEMP_SUFFIX)]
+                        part_sizes[tok] = size
+                except OSError:
+                    continue
+    except OSError:
+        pass
+
+    for tok, (tok_folder, reserved) in _IN_FLIGHT_UPLOADS.items():
+        if tok == exclude_token or tok_folder != norm:
+            continue
+        on_disk = part_sizes.get(tok)
+        if on_disk is None:
+            file_count += 1
+            total_bytes += reserved
+        elif reserved > on_disk:
+            total_bytes += reserved - on_disk
+
+    return total_bytes, file_count
+
+
+def _quota_exceeded() -> AttachmentError:
+    return AttachmentError(
+        "Attachment storage on this host is full while recent uploads are still in use. Wait a few minutes for older uploads to clear automatically and try again.",
+        507,
+        "storage_quota_exceeded",
+    )
+
+
+def _reclaim_finished_uploads(
+    folder: str,
+    used_bytes: int,
+    used_files: int,
+    required_bytes: int,
+) -> None:
+    """Evict the oldest finished ``iris_*`` uploads past ``UPLOAD_RECLAIM_GRACE_SECONDS``.
+
+    Stops as soon as ``required_bytes`` and one additional file fit within the quota. Never
+    removes files younger than the grace period, in-progress ``.part`` uploads, or non-Iris files.
+    """
+    now = time.time()
+    candidates: list[tuple[float, int, str]] = []
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if not entry.name.startswith(UPLOAD_PREFIX):
+                        continue
+                    if entry.name.endswith(UPLOAD_TEMP_SUFFIX):
+                        continue
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                    if now - st.st_mtime < UPLOAD_RECLAIM_GRACE_SECONDS:
+                        continue
+                    candidates.append((st.st_mtime, st.st_size, entry.path))
+                except OSError:
+                    continue
+    except OSError:
+        return
+
+    candidates.sort(key=lambda item: item[0])
+    for _mtime, size, path in candidates:
+        if used_files + 1 <= MAX_UPLOAD_FILES and used_bytes + required_bytes <= MAX_UPLOAD_STORAGE_BYTES:
+            break
+        try:
+            os.unlink(path)
+        except OSError:
+            continue
+        used_bytes = max(0, used_bytes - size)
+        used_files = max(0, used_files - 1)
+
+
+def _ensure_quota_space(
+    folder: str,
+    token: str,
+    required_bytes: int,
+    *,
+    sweep_first: bool,
+) -> tuple[int, int]:
+    """Ensure ``required_bytes`` and one file fit under ``_QUOTA_LOCK``, reclaiming oldest finished
+    uploads past ``UPLOAD_RECLAIM_GRACE_SECONDS`` before raising 507."""
+    if sweep_first:
+        try:
+            sweep_old_uploads(folder)
+        except Exception:  # cleanup never fails an upload
+            pass
+    used_bytes, used_files = _folder_usage(folder, exclude_token=token)
+    if used_files + 1 <= MAX_UPLOAD_FILES and used_bytes + required_bytes <= MAX_UPLOAD_STORAGE_BYTES:
+        return used_bytes, used_files
+    if not sweep_first:
+        try:
+            sweep_old_uploads(folder)
+        except Exception:
+            pass
+        used_bytes, used_files = _folder_usage(folder, exclude_token=token)
+        if used_files + 1 <= MAX_UPLOAD_FILES and used_bytes + required_bytes <= MAX_UPLOAD_STORAGE_BYTES:
+            return used_bytes, used_files
+    _reclaim_finished_uploads(folder, used_bytes, used_files, required_bytes)
+    used_bytes, used_files = _folder_usage(folder, exclude_token=token)
+    if used_files + 1 > MAX_UPLOAD_FILES or used_bytes + required_bytes > MAX_UPLOAD_STORAGE_BYTES:
+        raise _quota_exceeded()
+    return used_bytes, used_files
+
+
+def _prepare_and_reserve_upload(folder: str, token: str, required_bytes: int) -> None:
+    """Create ``folder``, prune expired uploads, reclaim oldest finished uploads if needed, and
+    reserve quota for ``token``."""
+    os.makedirs(folder, exist_ok=True)
+    norm = _norm_folder(folder)
+    with _QUOTA_LOCK:
+        _ensure_quota_space(folder, token, required_bytes, sweep_first=True)
+        _IN_FLIGHT_UPLOADS[token] = (norm, required_bytes)
+
+
+def _reserve_upload_bytes(
+    folder: str, token: str, bytes_so_far: int, *, exact: bool = False
+) -> int:
+    """Ensure ``bytes_so_far`` fits within ``MAX_UPLOAD_STORAGE_BYTES``, reclaiming expired and
+    oldest finished uploads past the grace period before failing.
+
+    Returns the new reservation watermark. Unless ``exact`` is True, reserves ahead in
+    ``UPLOAD_RESERVE_STEP_BYTES`` increments (capped to remaining space and a small slice of the
+    total quota) so streaming chunked uploads avoid rescanning ``folder`` on every 64 KiB chunk.
+    """
+    norm = _norm_folder(folder)
+    with _QUOTA_LOCK:
+        used_bytes, _used_files = _ensure_quota_space(folder, token, bytes_so_far, sweep_first=False)
+        if exact:
+            new_reserved = bytes_so_far
+        else:
+            step = min(UPLOAD_RESERVE_STEP_BYTES, MAX_UPLOAD_STORAGE_BYTES // 16)
+            available = max(bytes_so_far, MAX_UPLOAD_STORAGE_BYTES - used_bytes)
+            new_reserved = min(MAX_UPLOAD_BYTES, available, bytes_so_far + step)
+        _IN_FLIGHT_UPLOADS[token] = (norm, new_reserved)
+        return new_reserved
+
+
+def _release_upload_reservation(token: str) -> None:
+    with _QUOTA_LOCK:
+        _IN_FLIGHT_UPLOADS.pop(token, None)
 
 
 # --------------------------------------------------------------------------- upload helpers
@@ -238,14 +493,6 @@ def sweep_old_uploads(folder: str, now: Optional[float] = None, max_age: float =
     except OSError:
         return removed
     return removed
-
-
-def _prepare_uploads_dir(folder: str) -> None:
-    os.makedirs(folder, exist_ok=True)
-    try:
-        sweep_old_uploads(folder)
-    except Exception:  # cleanup never fails an upload
-        pass
 
 
 def _discard(handle: Any, temp_path: Optional[str]) -> None:
@@ -541,17 +788,22 @@ def supports_vision(provider: Any, model: Any) -> Optional[bool]:
 # --------------------------------------------------------------------------- HTTP handlers
 
 
-def _json(payload: dict[str, Any], status: int = 200) -> Any:
+def _json(payload: dict[str, Any], status: int = 200, headers: Optional[dict[str, str]] = None) -> Any:
     try:
         from aiohttp import web
 
-        return web.json_response(payload, status=status)
+        return web.json_response(payload, status=status, headers=headers)
     except ImportError:  # unit tests without aiohttp
-        return SimpleNamespace(status=status, text=json.dumps(payload), body=json.dumps(payload).encode())
+        return SimpleNamespace(
+            status=status,
+            text=json.dumps(payload),
+            body=json.dumps(payload).encode(),
+            headers=dict(headers or {}),
+        )
 
 
-def _error(message: str, status: int, code: str) -> Any:
-    return _json({"error": {"message": message, "type": "iris_bridge_error", "code": code}}, status)
+def _error(message: str, status: int, code: str, headers: Optional[dict[str, str]] = None) -> Any:
+    return _json({"error": {"message": message, "type": "iris_bridge_error", "code": code}}, status, headers=headers)
 
 
 def _denied(adapter: Any, request: Any) -> Any:
@@ -739,31 +991,39 @@ async def handle_capabilities(adapter: Any, request: Any) -> Any:
 async def handle_upload(adapter: Any, request: Any) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
-    name = clean_name(_query(request).get("name"))
-    if name is None:
-        return _error("Name the file being uploaded.", 400, "invalid_name")
-    picture = str(_query(request).get("kind") or "").strip().lower() == "picture"
-    if picture and os.path.splitext(name)[1].lower() not in PICTURE_EXTENSIONS:
-        return _error("A picture must be a PNG, JPEG, GIF or WebP file.", 400, "not_a_picture")
-    declared = getattr(request, "content_length", None)
-    if isinstance(declared, int) and declared > MAX_UPLOAD_BYTES:
-        error = _too_large()
-        return _error(error.message, error.status, error.code)
-    folder = await asyncio.to_thread(pictures_dir if picture else uploads_dir)
-    if not folder:
-        return _error("The gateway has no folder to keep uploads in.", 503, "uploads_unavailable")
+    client_key = _upload_client_key(request)
+    try:
+        _UPLOAD_LIMITER.acquire(client_key)
+    except AttachmentError as exc:
+        return _error(exc.message, exc.status, exc.code, headers=exc.headers)
 
     token = secrets.token_hex(6)
-    final_path = os.path.join(folder, f"{UPLOAD_PREFIX}{token}_{name}")
-    temp_path = os.path.join(folder, f"{UPLOAD_PREFIX}{token}{UPLOAD_TEMP_SUFFIX}")
     handle: Any = None
+    temp_path: Optional[str] = None
     size = 0
     stored = False
-    # The first bytes of a picture, gathered across chunks: a chunk can be shorter than a header.
-    head = b""
-    not_a_picture = AttachmentError("A picture must be a PNG, JPEG, GIF or WebP file.", 400, "not_a_picture")
     try:
-        await asyncio.to_thread(_prepare_uploads_dir, folder)
+        name = clean_name(_query(request).get("name"))
+        if name is None:
+            return _error("Name the file being uploaded.", 400, "invalid_name")
+        picture = str(_query(request).get("kind") or "").strip().lower() == "picture"
+        if picture and os.path.splitext(name)[1].lower() not in PICTURE_EXTENSIONS:
+            return _error("A picture must be a PNG, JPEG, GIF or WebP file.", 400, "not_a_picture")
+        declared = getattr(request, "content_length", None)
+        if isinstance(declared, int) and declared > MAX_UPLOAD_BYTES:
+            error = _too_large()
+            return _error(error.message, error.status, error.code)
+        folder = await asyncio.to_thread(pictures_dir if picture else uploads_dir)
+        if not folder:
+            return _error("The gateway has no folder to keep uploads in.", 503, "uploads_unavailable")
+
+        final_path = os.path.join(folder, f"{UPLOAD_PREFIX}{token}_{name}")
+        temp_path = os.path.join(folder, f"{UPLOAD_PREFIX}{token}{UPLOAD_TEMP_SUFFIX}")
+        reserved = declared if isinstance(declared, int) and declared > 0 else 1
+        # The first bytes of a picture, gathered across chunks: a chunk can be shorter than a header.
+        head = b""
+        not_a_picture = AttachmentError("A picture must be a PNG, JPEG, GIF or WebP file.", 400, "not_a_picture")
+        await asyncio.to_thread(_prepare_and_reserve_upload, folder, token, reserved)
         handle = await asyncio.to_thread(open, temp_path, "xb")
         async for chunk in request.content.iter_chunked(UPLOAD_CHUNK_BYTES):
             if not chunk:
@@ -775,17 +1035,21 @@ async def handle_upload(adapter: Any, request: Any) -> Any:
             size += len(chunk)
             if size > MAX_UPLOAD_BYTES:
                 raise _too_large()
+            if size > reserved:
+                reserved = await asyncio.to_thread(_reserve_upload_bytes, folder, token, size)
             await asyncio.to_thread(handle.write, chunk)
         if size == 0:
             raise AttachmentError("The uploaded file is empty.", 400, "empty_upload")
         if picture and len(head) < PICTURE_HEAD_BYTES and not _looks_like_picture(head):
             raise not_a_picture
+        # Final exact quota check once the full upload size is known.
+        await asyncio.to_thread(_reserve_upload_bytes, folder, token, size, exact=True)
         await asyncio.to_thread(handle.close)
         handle = None
         await asyncio.to_thread(os.replace, temp_path, final_path)
         stored = True
     except AttachmentError as exc:
-        return _error(exc.message, exc.status, exc.code)
+        return _error(exc.message, exc.status, exc.code, headers=exc.headers)
     except Exception as exc:
         # The exception text is not forwarded: it can quote paths on the host.
         logger.warning("iris-gateway-bridge: upload failed: %s", type(exc).__name__)
@@ -793,6 +1057,8 @@ async def handle_upload(adapter: Any, request: Any) -> Any:
     finally:
         # Also reached when the client disconnects and the handler is cancelled, so this stays
         # synchronous: a cancelled task cannot be relied on to finish another await.
+        _release_upload_reservation(token)
+        _UPLOAD_LIMITER.release(client_key)
         if not stored:
             _discard(handle, temp_path)
     return _json({"path": final_path, "name": name, "size": size}, 201)

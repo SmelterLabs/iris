@@ -17,15 +17,16 @@
 
 use crate::local_links;
 use crate::private_files;
-use crate::secret_files::{open_attached, read_attached};
+use crate::secret_files::{is_direct_network_path, names_secret, open_attached, SecretRule};
 use base64::Engine;
 use image::{DynamicImage, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const ATTACHMENTS_DIR_NAME: &str = "attachments";
@@ -50,6 +51,12 @@ const ORPHAN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// A file Iris made and handed to an agent by path (its record is gone after sending) is kept
 /// this long, so the agent can still open it in a later turn.
 const HANDED_OVER_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Largest combined size of staged attachment payload files kept on disk (1 GiB).
+pub const MAX_STAGED_STORAGE_BYTES: u64 = 1024 * 1024 * 1024;
+/// Maximum number of staged attachments kept in `attachments/` at once.
+pub const MAX_STAGED_FILES: usize = 500;
+/// Stable `StageError.code` returned when the staged-storage byte or file-count quota is reached.
+pub const STORAGE_QUOTA_EXCEEDED_CODE: &str = "storage_quota_exceeded";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -290,17 +297,24 @@ pub fn encode_picture(image: &DynamicImage, jpeg_quality: u8) -> Result<(Vec<u8>
     }
 }
 
-/// Decode a picture file. Refuses files too large to decode safely.
-pub fn decode_picture(path: &Path) -> Result<DynamicImage, String> {
-    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+fn decode_picture_file(mut file: fs::File, size: u64) -> Result<DynamicImage, String> {
     if size > MAX_DECODE_BYTES {
         return Err("The picture is too large to open.".to_string());
     }
-    ImageReader::open(path)
-        .and_then(|r| r.with_guessed_format())
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| format!("Could not open the picture: {e}"))?;
+    ImageReader::new(BufReader::new(file))
+        .with_guessed_format()
         .map_err(|e| format!("Could not open the picture: {e}"))?
         .decode()
         .map_err(|e| format!("Could not read the picture: {e}"))
+}
+
+/// Decode a picture file. Refuses secret/network files and files too large to decode safely.
+pub fn decode_picture(path: &Path) -> Result<DynamicImage, String> {
+    let file = open_attached(path).map_err(|e| format!("Could not open the picture: {e}"))?;
+    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    decode_picture_file(file, size)
 }
 
 fn thumbnail_of(image: &DynamicImage) -> Option<String> {
@@ -330,9 +344,77 @@ pub fn clean_file_name(raw: &str, fallback: &str) -> String {
     }
 }
 
+/// Minimum age before a file handed over to a local agent by path may be evicted early under
+/// storage pressure, so an agent actively reading a just-sent attachment does not lose it mid-turn.
+const HANDED_OVER_GRACE: Duration = Duration::from_secs(5 * 60);
+/// Minimum step when advancing streaming upload byte reservations so large chunked uploads do
+/// not rescan the attachments directory for every chunk.
+const UPLOAD_RESERVE_STEP_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Whether a client-supplied attachment/upload name matches sensitive-file rules (checked on both
+/// the raw name sent by the caller and the cleaned display name).
+pub(crate) fn refuses_upload_name(raw_name: &str) -> bool {
+    let cleaned = clean_file_name(raw_name, "attachment");
+    names_secret(Path::new(raw_name)) || names_secret(Path::new(&cleaned))
+}
+
+/// RAII guard for an in-flight streaming upload created by `AttachmentStore::begin_upload`.
+///
+/// Dropping the guard without calling `finish` (including when a blocking task completes after a
+/// disconnected HTTP handler has already been dropped) releases its reservation in `in_flight`
+/// and deletes any partial `.bin` file on disk.
+pub struct UploadReservation {
+    store: Arc<AttachmentStore>,
+    id: String,
+    path: PathBuf,
+    reserved: u64,
+    finished: bool,
+}
+
+impl UploadReservation {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn reserved_bytes(&self) -> u64 {
+        self.reserved
+    }
+
+    /// Reserve additional bytes for this in-flight upload (e.g. chunked without `Content-Length`).
+    /// Returns the updated reservation watermark.
+    pub fn reserve_bytes(&mut self, bytes_so_far: u64) -> Result<u64, StageError> {
+        let next = self.store.reserve_upload_bytes(&self.id, bytes_so_far)?;
+        self.reserved = next;
+        Ok(next)
+    }
+
+    /// Stage the uploaded file once all bytes have been written and closed.
+    pub fn finish(mut self, name: &str, source: &str) -> Result<StagedAttachment, StageError> {
+        self.finished = true;
+        self.store.finish_upload(&self.id, name, source)
+    }
+}
+
+impl Drop for UploadReservation {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.store.abandon_upload(&self.id);
+        }
+    }
+}
+
 pub struct AttachmentStore {
     dir: PathBuf,
     counter: AtomicU64,
+    max_storage_bytes: u64,
+    max_files: usize,
+    /// Serializes quota check/prune and tracks active upload byte reservations (`id -> reserved bytes`)
+    /// so concurrent uploads cannot overshoot storage or file-count quotas together.
+    in_flight: Mutex<HashMap<String, u64>>,
 }
 
 impl AttachmentStore {
@@ -342,14 +424,172 @@ impl AttachmentStore {
     }
 
     pub fn new(dir: PathBuf) -> Self {
+        Self::with_limits(dir, MAX_STAGED_STORAGE_BYTES, MAX_STAGED_FILES)
+    }
+
+    pub fn with_limits(dir: PathBuf, max_storage_bytes: u64, max_files: usize) -> Self {
         Self {
             dir,
             counter: AtomicU64::new(0),
+            max_storage_bytes,
+            max_files,
+            in_flight: Mutex::new(HashMap::new()),
         }
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    fn storage_usage(&self, in_flight: &HashMap<String, u64>, exclude_id: Option<&str>) -> (u64, usize) {
+        let mut ids: HashSet<String> = HashSet::new();
+        let mut on_disk_bins: HashMap<String, u64> = HashMap::new();
+        let mut total_bytes: u64 = 0;
+
+        if let Ok(entries) = fs::read_dir(&self.dir) {
+            for entry in entries.flatten() {
+                let file_name = entry.file_name();
+                let Some(name) = file_name.to_str() else { continue };
+                let Ok(meta) = entry.metadata() else { continue };
+                if !meta.is_file() {
+                    continue;
+                }
+                if let Some(id) = name.strip_suffix(".json").filter(|id| is_safe_id(id)) {
+                    if exclude_id != Some(id) {
+                        ids.insert(id.to_string());
+                    }
+                } else if let Some(id) = name.strip_suffix(".bin").filter(|id| is_safe_id(id)) {
+                    if exclude_id != Some(id) {
+                        ids.insert(id.to_string());
+                        let len = meta.len();
+                        total_bytes = total_bytes.saturating_add(len);
+                        on_disk_bins.insert(id.to_string(), len);
+                    }
+                }
+            }
+        }
+
+        for (id, &reserved) in in_flight {
+            if exclude_id == Some(id.as_str()) {
+                continue;
+            }
+            ids.insert(id.clone());
+            let on_disk = on_disk_bins.get(id).copied().unwrap_or(0);
+            total_bytes = total_bytes.saturating_add(reserved.saturating_sub(on_disk));
+        }
+
+        (total_bytes, ids.len())
+    }
+
+    fn quota_error(name: &str, path: Option<&Path>) -> StageError {
+        StageError::new(
+            name,
+            path,
+            STORAGE_QUOTA_EXCEEDED_CODE,
+            "Attachment storage is full. Send or remove some staged attachments and try again; previously sent copies are freed automatically.",
+        )
+    }
+
+    /// Reclaim space without deleting live staged records (which may still be referenced by saved
+    /// drafts or held messages). Removes expired unreferenced `.bin` files first, then evicts
+    /// remaining handed-over `.bin` files oldest-modified first until the new attachment fits.
+    fn reclaim_for_quota_locked(
+        &self,
+        in_flight: &HashMap<String, u64>,
+        exclude_id: Option<&str>,
+        add_bytes: u64,
+        add_files: usize,
+    ) {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        let now = SystemTime::now();
+        let mut live_records: HashSet<String> = HashSet::new();
+        let mut bin_files: Vec<(String, SystemTime)> = Vec::new();
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else { continue };
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            if let Some(id) = name.strip_suffix(".json").filter(|id| is_safe_id(id)) {
+                live_records.insert(id.to_string());
+            } else if let Some(id) = name.strip_suffix(".bin").filter(|id| is_safe_id(id)) {
+                let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+                bin_files.push((id.to_string(), mtime));
+            }
+        }
+        let mut unreferenced: Vec<(String, SystemTime)> = bin_files
+            .into_iter()
+            .filter(|(id, _)| {
+                !live_records.contains(id)
+                    && !in_flight.contains_key(id)
+                    && exclude_id != Some(id.as_str())
+            })
+            .collect();
+        unreferenced.sort_by_key(|(_, mtime)| *mtime);
+
+        let fits = || {
+            let (used_bytes, used_files) = self.storage_usage(in_flight, exclude_id);
+            used_bytes.saturating_add(add_bytes) <= self.max_storage_bytes
+                && used_files.saturating_add(add_files) <= self.max_files
+        };
+
+        // Phase 1: remove expired unreferenced `.bin` files (>= HANDED_OVER_AGE).
+        let mut remaining = Vec::new();
+        for (id, mtime) in unreferenced {
+            let elapsed = now.duration_since(mtime).unwrap_or(Duration::ZERO);
+            if elapsed >= HANDED_OVER_AGE {
+                let _ = fs::remove_file(self.data_path(&id));
+            } else {
+                remaining.push((id, mtime));
+            }
+        }
+        if fits() {
+            return;
+        }
+
+        // Phase 2: evict remaining handed-over `.bin` files oldest-first until space fits,
+        // sparing files handed over within `HANDED_OVER_GRACE` so a local agent actively reading
+        // a just-sent path does not lose it mid-turn.
+        for (id, mtime) in remaining {
+            let elapsed = now.duration_since(mtime).unwrap_or(Duration::ZERO);
+            if elapsed < HANDED_OVER_GRACE {
+                continue;
+            }
+            let _ = fs::remove_file(self.data_path(&id));
+            if fits() {
+                break;
+            }
+        }
+    }
+
+    /// Check byte and file-count quotas while holding `in_flight`. Reclaims unreferenced /
+    /// handed-over `.bin` files before rejecting, while never deleting live staged records.
+    fn check_quota_locked(
+        &self,
+        in_flight: &HashMap<String, u64>,
+        exclude_id: Option<&str>,
+        add_bytes: u64,
+        add_files: usize,
+        name: &str,
+        path: Option<&Path>,
+    ) -> Result<u64, StageError> {
+        let fits = |(used_bytes, used_files): (u64, usize)| {
+            used_bytes.saturating_add(add_bytes) <= self.max_storage_bytes
+                && used_files.saturating_add(add_files) <= self.max_files
+        };
+        let usage = self.storage_usage(in_flight, exclude_id);
+        if fits(usage) {
+            return Ok(usage.0);
+        }
+        self.reclaim_for_quota_locked(in_flight, exclude_id, add_bytes, add_files);
+        let usage = self.storage_usage(in_flight, exclude_id);
+        if fits(usage) {
+            return Ok(usage.0);
+        }
+        Err(Self::quota_error(name, path))
     }
 
     fn new_id(&self) -> String {
@@ -392,21 +632,23 @@ impl AttachmentStore {
         owned: bool,
         source: &str,
     ) -> Result<StagedAttachment, StageError> {
-        let meta = fs::metadata(path).map_err(|e| {
+        let mut file = open_attached(path).map_err(|e| {
             let code = if e.kind() == std::io::ErrorKind::NotFound { "not_found" } else { "unreadable" };
             StageError::new(&name, Some(path), code, format!("\"{name}\" could not be read: {e}"))
         })?;
-        let size = meta.len();
+        let size = file.metadata().map(|m| m.len()).map_err(|e| {
+            StageError::new(&name, Some(path), "unreadable", format!("\"{name}\" could not be read: {e}"))
+        })?;
         let mut head = vec![0u8; SNIFF_BYTES];
-        let read = open_attached(path)
-            .and_then(|mut f| f.read(&mut head))
+        let read = file
+            .read(&mut head)
             .map_err(|e| StageError::new(&name, Some(path), "unreadable", format!("\"{name}\" could not be read: {e}")))?;
         head.truncate(read);
         let (mut kind, mime_type) = classify(&name, size, &head);
 
         let (mut width, mut height, mut thumbnail) = (None, None, None);
         if kind == AttachmentKind::Image {
-            match decode_picture(path) {
+            match decode_picture_file(file, size) {
                 Ok(image) => {
                     width = Some(image.width());
                     height = Some(image.height());
@@ -434,14 +676,25 @@ impl AttachmentStore {
 
     /// Stage a file that stays where it is. Folders are reported back, not staged.
     pub fn stage_path(&self, raw: &str, source: &str) -> Result<Result<StagedAttachment, String>, StageError> {
-        let path = Path::new(raw.trim());
-        let name = clean_file_name(raw.trim(), "file");
-        if raw.trim().is_empty() || !path.is_absolute() {
+        let trimmed = raw.trim();
+        let path = Path::new(trimmed);
+        let name = clean_file_name(trimmed, "file");
+        if trimmed.is_empty() {
             return Err(StageError::new(&name, None, "invalid_path", format!("\"{name}\" is not a full path.")));
         }
-        // The file can be on another computer, but only when the person chose it there.
+        if is_direct_network_path(path) {
+            let message = format!("\"{name}\" is on a network share and cannot be attached.");
+            return Err(StageError::new(&name, Some(path), "invalid_path", message));
+        }
+        if !path.is_absolute() {
+            return Err(StageError::new(&name, None, "invalid_path", format!("\"{name}\" is not a full path.")));
+        }
         if local_links::check(path).is_err_and(|e| local_links::leads_away(&e)) {
-            let message = format!("\"{name}\" is a link to a file on another computer. Attach that file itself.");
+            let message = format!("\"{name}\" is a link to a file on another computer and cannot be attached.");
+            return Err(StageError::new(&name, Some(path), "unreadable", message));
+        }
+        if SecretRule::new().refuses(path) {
+            let message = format!("\"{name}\" could not be read: Iris does not attach files that usually hold passwords or keys.");
             return Err(StageError::new(&name, Some(path), "unreadable", message));
         }
         match fs::metadata(path) {
@@ -452,9 +705,14 @@ impl AttachmentStore {
                 return Err(StageError::new(&name, Some(path), code, format!("\"{name}\" could not be read: {e}")));
             }
         }
-        let staged = self.describe(self.new_id(), name, path, false, source)?;
-        self.save_meta(&staged)
-            .map_err(|m| StageError::new(&staged.name, Some(path), "staging_failed", m))?;
+        let staged = {
+            let in_flight = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+            self.check_quota_locked(&in_flight, None, 0, 1, &name, Some(path))?;
+            let staged = self.describe(self.new_id(), name, path, false, source)?;
+            self.save_meta(&staged)
+                .map_err(|m| StageError::new(&staged.name, Some(path), "staging_failed", m))?;
+            staged
+        };
         Ok(Ok(staged))
     }
 
@@ -477,6 +735,8 @@ impl AttachmentStore {
         if bytes.is_empty() {
             return Err(StageError::new(&name, None, "empty", format!("\"{name}\" is empty.")));
         }
+        let in_flight = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+        self.check_quota_locked(&in_flight, None, bytes.len() as u64, 1, &name, None)?;
         let id = self.new_id();
         let path = self.data_path(&id);
         private_files::create_dir_all(&self.dir)
@@ -493,39 +753,102 @@ impl AttachmentStore {
     }
 
     /// Where the bytes of an upload from another device are written as they arrive (the web
-    /// server streams a browser's file here). Follow with `finish_upload` or `abandon_upload`.
-    pub fn begin_upload(&self) -> Result<(String, PathBuf), String> {
-        private_files::create_dir_all(&self.dir)
-            .map_err(|e| format!("Could not prepare the attachment folder: {e}"))?;
+    /// server streams a browser's file here). Enforces storage byte and file-count quotas
+    /// (reclaiming unreferenced/handed-over files before rejecting) and returns an RAII
+    /// `UploadReservation` that automatically releases the reservation and deletes any partial
+    /// file if dropped before `finish`.
+    pub fn begin_upload(self: &Arc<Self>, expected_bytes: Option<u64>) -> Result<UploadReservation, StageError> {
+        let mut in_flight = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+        let reserve = expected_bytes.unwrap_or(1);
+        self.check_quota_locked(&in_flight, None, reserve, 1, "attachment", None)?;
+        private_files::create_dir_all(&self.dir).map_err(|e| {
+            StageError::new("attachment", None, "staging_failed", format!("Could not prepare the attachment folder: {e}"))
+        })?;
         let id = self.new_id();
         let path = self.data_path(&id);
-        Ok((id, path))
+        let initial_reserved = expected_bytes.unwrap_or(0);
+        in_flight.insert(id.clone(), initial_reserved);
+        Ok(UploadReservation {
+            store: Arc::clone(self),
+            id,
+            path,
+            reserved: initial_reserved,
+            finished: false,
+        })
+    }
+
+    /// Reserve bytes for an active in-flight streaming upload (e.g. chunked without
+    /// `Content-Length`). Never inserts a new reservation for an abandoned or unknown upload.
+    pub fn reserve_upload_bytes(&self, id: &str, bytes_so_far: u64) -> Result<u64, StageError> {
+        if !is_safe_id(id) {
+            return Err(StageError::new("attachment", None, "staging_failed", "This upload is not valid."));
+        }
+        let mut in_flight = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+        if !in_flight.contains_key(id) {
+            return Err(StageError::new("attachment", None, "staging_failed", "This upload is no longer active."));
+        }
+        let used_bytes = self.check_quota_locked(&in_flight, Some(id), bytes_so_far, 1, "attachment", None)?;
+        let step = UPLOAD_RESERVE_STEP_BYTES.min(self.max_storage_bytes / 16);
+        let available = self.max_storage_bytes.saturating_sub(used_bytes);
+        let next_reserved = bytes_so_far.saturating_add(step).min(available).max(bytes_so_far);
+        if let Some(entry) = in_flight.get_mut(id) {
+            *entry = next_reserved;
+        }
+        Ok(next_reserved)
     }
 
     /// Stage the file `begin_upload` named, once all of it is written. Iris owns it, as it owns
     /// a clipboard picture. A file that cannot be staged is removed.
     pub fn finish_upload(&self, id: &str, name: &str, source: &str) -> Result<StagedAttachment, StageError> {
-        let name = clean_file_name(name, "attachment");
+        let raw_name = name;
+        let name = clean_file_name(raw_name, "attachment");
         let path = self.data_path(id);
-        let fail = |err: StageError| {
-            let _ = fs::remove_file(&path);
-            err
-        };
         if !is_safe_id(id) {
             return Err(StageError::new(&name, None, "staging_failed", "This upload is not valid."));
         }
-        if fs::metadata(&path).map(|m| m.len()).unwrap_or(0) == 0 {
-            return Err(fail(StageError::new(&name, None, "empty", format!("\"{name}\" is empty."))));
+        let mut in_flight = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+        let fail = |in_flight: &mut HashMap<String, u64>, err: StageError| {
+            in_flight.remove(id);
+            let _ = fs::remove_file(&path);
+            err
+        };
+        if refuses_upload_name(raw_name) {
+            return Err(fail(
+                &mut in_flight,
+                StageError::new(
+                    &name,
+                    None,
+                    "unreadable",
+                    format!("\"{name}\" could not be attached: Iris does not attach files that usually hold passwords or keys."),
+                ),
+            ));
         }
-        let staged = self.describe(id.to_string(), name, &path, true, source).map_err(fail)?;
-        self.save_meta(&staged)
-            .map_err(|m| fail(StageError::new(&staged.name, None, "staging_failed", m)))?;
+        let actual_size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if actual_size == 0 {
+            return Err(fail(
+                &mut in_flight,
+                StageError::new(&name, None, "empty", format!("\"{name}\" is empty.")),
+            ));
+        }
+        if let Err(err) = self.check_quota_locked(&in_flight, Some(id), actual_size, 1, &name, None) {
+            return Err(fail(&mut in_flight, err));
+        }
+        let staged = match self.describe(id.to_string(), name, &path, true, source) {
+            Ok(staged) => staged,
+            Err(err) => return Err(fail(&mut in_flight, err)),
+        };
+        if let Err(m) = self.save_meta(&staged) {
+            let err = StageError::new(&staged.name, None, "staging_failed", m);
+            return Err(fail(&mut in_flight, err));
+        }
+        in_flight.remove(id);
         Ok(staged)
     }
 
     /// Remove what an upload that did not finish left behind.
     pub fn abandon_upload(&self, id: &str) {
         if is_safe_id(id) {
+            self.in_flight.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
             let _ = fs::remove_file(self.data_path(id));
         }
     }
@@ -548,24 +871,36 @@ impl AttachmentStore {
         Ok(meta)
     }
 
+    fn remove_files(&self, id: &str) {
+        let _ = fs::remove_file(self.meta_path(id));
+        let _ = fs::remove_file(self.data_path(id));
+    }
+
     /// Forget a staged attachment. A file Iris made is removed; the user's own file is never touched.
     pub fn discard(&self, id: &str) {
         if !is_safe_id(id) {
             return;
         }
-        let _ = fs::remove_file(self.meta_path(id));
-        let _ = fs::remove_file(self.data_path(id));
+        self.in_flight.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+        self.remove_files(id);
     }
 
     /// Forget a staged attachment after its message was sent. A file Iris made that the agent was
-    /// pointed at by path stays on disk (see `HANDED_OVER_AGE`); everything else goes.
+    /// pointed at by path stays on disk (see `HANDED_OVER_AGE`) with its modified time refreshed
+    /// to now so quota eviction orders by hand-over time and spares just-sent copies; everything
+    /// else goes.
     pub fn release(&self, id: &str, handed_over_by_path: bool) {
         if !is_safe_id(id) {
             return;
         }
         let _ = fs::remove_file(self.meta_path(id));
-        if !handed_over_by_path {
-            let _ = fs::remove_file(self.data_path(id));
+        let data = self.data_path(id);
+        if handed_over_by_path {
+            if let Ok(file) = fs::OpenOptions::new().write(true).open(&data) {
+                let _ = file.set_modified(SystemTime::now());
+            }
+        } else {
+            let _ = fs::remove_file(data);
         }
     }
 
@@ -603,7 +938,7 @@ impl AttachmentStore {
         }
         let mut removed = 0;
         for id in &stale_records {
-            self.discard(id);
+            self.remove_files(id);
             removed += 1;
         }
         // Bytes without a record: handed to an agent by path after sending, or left by a crash.
@@ -620,13 +955,17 @@ impl AttachmentStore {
     pub fn preview(&self, id: &str) -> Result<AttachmentPreview, String> {
         let meta = self.get(id).ok_or_else(|| "This attachment is no longer available.".to_string())?;
         let path = Path::new(&meta.path);
+        let mut file = open_attached(path).map_err(|e| format!("Could not read \"{}\": {e}", meta.name))?;
         match meta.kind {
             AttachmentKind::Image => {
-                if meta.size <= PREVIEW_PASSTHROUGH_BYTES {
-                    let bytes = read_attached(path).map_err(|e| format!("Could not read \"{}\": {e}", meta.name))?;
+                let size = file.metadata().map(|m| m.len()).unwrap_or(meta.size);
+                if size <= PREVIEW_PASSTHROUGH_BYTES {
+                    let mut bytes = Vec::new();
+                    file.read_to_end(&mut bytes)
+                        .map_err(|e| format!("Could not read \"{}\": {e}", meta.name))?;
                     return Ok(AttachmentPreview::Image { data_url: data_url(&meta.mime_type, &bytes) });
                 }
-                let image = decode_picture(path)?;
+                let image = decode_picture_file(file, size)?;
                 let fitted = if image.width().max(image.height()) > PREVIEW_EDGE {
                     image.thumbnail(PREVIEW_EDGE, PREVIEW_EDGE)
                 } else {
@@ -637,8 +976,8 @@ impl AttachmentStore {
             }
             AttachmentKind::Text => {
                 let mut buf = Vec::new();
-                open_attached(path)
-                    .and_then(|f| f.take(PREVIEW_TEXT_BYTES as u64 + 1).read_to_end(&mut buf))
+                file.take(PREVIEW_TEXT_BYTES as u64 + 1)
+                    .read_to_end(&mut buf)
                     .map_err(|e| format!("Could not read \"{}\": {e}", meta.name))?;
                 let truncated = buf.len() > PREVIEW_TEXT_BYTES;
                 buf.truncate(PREVIEW_TEXT_BYTES);
@@ -855,34 +1194,94 @@ mod tests {
     }
 
     #[test]
-    fn the_files_that_let_someone_into_iris_are_not_attached() {
+    fn secret_files_cannot_be_staged_previewed_or_loaded() {
         let dir = tempdir().unwrap();
         let store = AttachmentStore::new(dir.path().join("attachments"));
-        let stage = |name: &str, text: &str| {
-            let path = dir.path().join(name);
+        let write_and_stage = |rel: &str, text: &str| {
+            let path = dir.path().join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, text).unwrap();
             store.stage_path(path.to_str().unwrap(), "file")
         };
-        assert_eq!(stage("secrets.json", r#"{"iris:host:host-local": "invented"}"#).unwrap_err().code, "unreadable");
-        assert_eq!(stage("web-devices.json", "[]").unwrap_err().code, "unreadable");
-        // Anything else is the person's own choice, and it is checked again when it is read.
-        let staged = stage(".env", "TOKEN=demo").unwrap().unwrap();
-        assert!(store.preview(&staged.id).is_ok());
-        let own = stage("secrets.json", "{}").unwrap().unwrap();
+
+        // Full SecretRule enforcement on stage_path: SSH keys, AWS credentials, .env, auth stores,
+        // private keys, and Iris's own access files are all rejected.
+        for (rel, content) in [
+            (".env", "TOKEN=demo"),
+            (".env.local", "API_KEY=demo"),
+            (".ssh/id_rsa", "invented-ssh-key"),
+            (".aws/credentials", "[default]\naws_secret_access_key=demo"),
+            (".codex/auth.json", r#"{"token":"demo"}"#),
+            (".claude/.credentials.json", r#"{"token":"demo"}"#),
+            ("server.key", "-----BEGIN PRIVATE KEY-----"),
+            ("secrets.json", r#"{"iris:host:host-local": "invented"}"#),
+            ("web-devices.json", "[]"),
+        ] {
+            let err = write_and_stage(rel, content).unwrap_err();
+            assert_eq!(err.code, "unreadable", "{rel}");
+        }
+
+        // Normal non-secret files stage and preview cleanly.
+        let notes = write_and_stage("demo-app/notes.md", "# Demo\nhello").unwrap().unwrap();
+        assert!(store.preview(&notes.id).is_ok());
+        let own = write_and_stage("demo-app/secrets.json", "{}").unwrap().unwrap();
         assert!(store.preview(&own.id).is_ok());
-        stage("secrets.json", r#"{"iris:host:host-local": "invented"}"#).unwrap_err();
+
+        // Post-staging change to a secret file is rejected on preview and load_item.
+        write_and_stage("demo-app/secrets.json", r#"{"iris:host:host-local": "invented"}"#).unwrap_err();
         assert!(store.preview(&own.id).is_err());
         assert!(crate::attachment_send::load_item(&own, true, "agent-alpha").is_err());
+
+        // Even if a staged record directly points at a secret file (e.g. from an older record),
+        // preview and load_item enforce SecretRule.
+        let mut tampered = notes.clone();
+        tampered.id = "att-tampered-env".to_string();
+        tampered.name = ".env".to_string();
+        tampered.path = dir.path().join(".env").display().to_string();
+        store.save_meta(&tampered).unwrap();
+        assert!(store.preview(&tampered.id).is_err());
+        assert!(crate::attachment_send::load_item(&tampered, true, "agent-alpha").is_err());
+
+        let mut tampered_ssh = notes.clone();
+        tampered_ssh.id = "att-tampered-ssh".to_string();
+        tampered_ssh.name = "id_rsa".to_string();
+        tampered_ssh.path = dir.path().join(".ssh/id_rsa").display().to_string();
+        store.save_meta(&tampered_ssh).unwrap();
+        assert!(store.preview(&tampered_ssh.id).is_err());
+        assert!(crate::attachment_send::load_item(&tampered_ssh, true, "agent-alpha").is_err());
+    }
+
+    #[test]
+    fn direct_unc_and_network_share_paths_are_rejected_without_touching_disk() {
+        let dir = tempdir().unwrap();
+        let store = AttachmentStore::new(dir.path().join("attachments"));
+        for unc in [
+            r"\\fileserver\share\notes.txt",
+            "//fileserver/share/notes.txt",
+            r"\/fileserver/share/notes.txt",
+            r"/\fileserver\share\notes.txt",
+            r"\\?\UNC\fileserver\share\notes.txt",
+            r"\\?\unc\fileserver\share\notes.txt",
+            "//?/UNC/fileserver/share/notes.txt",
+            r"\\.\UNC\fileserver\share\notes.txt",
+            r"\\?\GLOBALROOT\Device\Mup\fileserver\share\notes.txt",
+            r"\??\UNC\fileserver\share\notes.txt",
+        ] {
+            let err = store.stage_path(unc, "drop").unwrap_err();
+            assert_eq!(err.code, "invalid_path", "{unc}");
+            assert!(err.message.contains("network share"), "{unc}: {}", err.message);
+        }
     }
 
     #[test]
     fn an_upload_from_another_device_is_staged_as_a_file_iris_owns() {
         let dir = tempdir().unwrap();
-        let store = AttachmentStore::new(dir.path().join("attachments"));
+        let store = Arc::new(AttachmentStore::new(dir.path().join("attachments")));
 
-        let (id, path) = store.begin_upload().unwrap();
+        let res = store.begin_upload(None).unwrap();
+        let (id, path) = (res.id().to_string(), res.path().to_path_buf());
         fs::write(&path, png_bytes(8, 6, 255)).unwrap();
-        let staged = store.finish_upload(&id, "C:\\Users\\alex\\Camera/IMG 0042.png", "device").unwrap();
+        let staged = res.finish("C:\\Users\\alex\\Camera/IMG 0042.png", "device").unwrap();
         assert_eq!(staged.id, id);
         assert_eq!(staged.name, "IMG 0042.png");
         assert_eq!(staged.kind, AttachmentKind::Image);
@@ -894,16 +1293,20 @@ mod tests {
         assert!(!path.exists());
 
         // An empty upload is refused and leaves nothing behind.
-        let (id, path) = store.begin_upload().unwrap();
+        let res = store.begin_upload(None).unwrap();
+        let (id, path) = (res.id().to_string(), res.path().to_path_buf());
         fs::write(&path, b"").unwrap();
-        assert_eq!(store.finish_upload(&id, "empty.txt", "device").unwrap_err().code, "empty");
+        assert_eq!(res.finish("empty.txt", "device").unwrap_err().code, "empty");
         assert!(!path.exists());
         assert!(store.get(&id).is_none());
 
-        // So is one that stopped part of the way.
-        let (id, path) = store.begin_upload().unwrap();
-        fs::write(&path, b"half").unwrap();
-        store.abandon_upload(&id);
+        // So is one that stopped part of the way (dropped reservation cleans up automatically).
+        let path = {
+            let res = store.begin_upload(None).unwrap();
+            let path = res.path().to_path_buf();
+            fs::write(&path, b"half").unwrap();
+            path
+        };
         assert!(!path.exists());
         assert!(store.finish_upload("../outside", "x.txt", "device").is_err());
     }
@@ -1115,5 +1518,157 @@ mod tests {
         assert_ne!(a, b);
         assert!(is_safe_id(&a) && is_safe_id(&b));
         assert!(!is_safe_id("../x") && !is_safe_id("") && !is_safe_id("a/b"));
+    }
+
+    fn age_file(path: &Path, age: Duration) {
+        let when = SystemTime::now() - age;
+        fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(when).unwrap();
+    }
+
+    #[test]
+    fn refuses_upload_name_catches_raw_and_cleaned_secret_names() {
+        for secret in [
+            ".env",
+            ".env.local",
+            "id_rsa",
+            "server.pem",
+            ".ssh/config",
+            ".aws/credentials",
+            "folder/.env",
+            ".env ",
+        ] {
+            assert!(refuses_upload_name(secret), "{secret} should be refused");
+        }
+        for allowed in ["notes.txt", "report.pdf", "photo.png", "readme.md"] {
+            assert!(!refuses_upload_name(allowed), "{allowed} should be allowed");
+        }
+    }
+
+    #[test]
+    fn storage_byte_and_file_quotas_preserve_live_drafts_reclaim_handed_over_and_release_dropped_reservations() {
+        let dir = tempdir().unwrap();
+        let store = Arc::new(AttachmentStore::with_limits(dir.path().join("attachments"), 100, 2));
+
+        // First two uploads fit within both byte (100) and file (2) limits.
+        let first = store.stage_bytes("a.txt", &[b'a'; 60], "paste").unwrap();
+        let second = store.stage_bytes("b.txt", &[b'b'; 30], "paste").unwrap();
+
+        // A third file exceeds the file-count limit (2) and fails with storage_quota_exceeded.
+        assert_eq!(
+            store.begin_upload(Some(5)).err().unwrap().code,
+            STORAGE_QUOTA_EXCEEDED_CODE
+        );
+        assert_eq!(
+            store.stage_bytes("c.txt", b"hello", "paste").unwrap_err().code,
+            STORAGE_QUOTA_EXCEEDED_CODE
+        );
+        let extra_src = dir.path().join("extra.txt");
+        fs::write(&extra_src, "hello").unwrap();
+        assert_eq!(
+            store.stage_path(extra_src.to_str().unwrap(), "file").unwrap_err().code,
+            STORAGE_QUOTA_EXCEEDED_CODE
+        );
+
+        // Live staged records (such as saved drafts older than 24h) MUST survive quota pressure.
+        let old_draft_age = ORPHAN_AGE + Duration::from_secs(3600);
+        age_file(&store.meta_path(&first.id), old_draft_age);
+        age_file(&store.data_path(&first.id), old_draft_age);
+        assert_eq!(
+            store.begin_upload(Some(5)).err().unwrap().code,
+            STORAGE_QUOTA_EXCEEDED_CODE
+        );
+        assert!(store.get(&first.id).is_some(), "live draft record must survive quota-triggered prune");
+        assert!(store.data_path(&first.id).exists());
+
+        // Discarding one frees a file slot, leaving 60 bytes used (40 remaining).
+        store.discard(&second.id);
+        assert_eq!(
+            store.begin_upload(Some(50)).err().unwrap().code,
+            STORAGE_QUOTA_EXCEEDED_CODE
+        );
+
+        // Dropping an UploadReservation releases its reservation and removes any partial .bin file;
+        // a late reserve_upload_bytes on an abandoned id must fail and never re-insert it.
+        let dropped_id = {
+            let res = store.begin_upload(Some(35)).unwrap();
+            let id = res.id().to_string();
+            fs::write(res.path(), &[b'p'; 10]).unwrap();
+            assert_eq!(
+                store.begin_upload(Some(10)).err().unwrap().code,
+                STORAGE_QUOTA_EXCEEDED_CODE
+            );
+            id
+        };
+        assert!(!store.data_path(&dropped_id).exists(), "dropped reservation must delete partial .bin");
+        assert!(store.reserve_upload_bytes(&dropped_id, 10).is_err());
+        // Quota is fully freed again after the drop (no leaked reservation).
+        let mut res = store.begin_upload(None).unwrap();
+        let part_path = res.path().to_path_buf();
+        fs::write(&part_path, &[b'x'; 50]).unwrap();
+        assert_eq!(
+            res.reserve_bytes(50).unwrap_err().code,
+            STORAGE_QUOTA_EXCEEDED_CODE
+        );
+        assert_eq!(
+            res.finish("big.bin", "device").unwrap_err().code,
+            STORAGE_QUOTA_EXCEEDED_CODE
+        );
+        assert!(!part_path.exists(), "partial temp file must be cleaned up on quota failure");
+
+        // Handed-over `.bin` files (no `.json` record after `release(id, true)`) are reclaimed
+        // oldest-first when space is needed, even before HANDED_OVER_AGE, so sent local files never
+        // permanently wedge new attachments.
+        store.release(&first.id, true);
+        assert!(store.get(&first.id).is_none());
+        assert!(store.data_path(&first.id).exists());
+        let handed_newer = store.stage_bytes("newer.txt", &[b'n'; 30], "upload").unwrap();
+        store.release(&handed_newer.id, true);
+        age_file(&store.data_path(&first.id), Duration::from_secs(600));
+        age_file(&store.data_path(&handed_newer.id), Duration::from_secs(60));
+
+        // 90 bytes handed-over (60 older + 30 newer): requesting 65 bytes evicts the older 60-byte
+        // handed-over copy first and keeps the newer 30-byte copy (30 + 65 = 95 <= 100).
+        let res2 = store.begin_upload(Some(65)).unwrap();
+        assert!(!store.data_path(&first.id).exists(), "oldest handed-over copy reclaimed first");
+        assert!(store.data_path(&handed_newer.id).exists(), "newer handed-over copy kept while it fits");
+        fs::write(res2.path(), &[b'z'; 65]).unwrap();
+        let staged = res2.finish("fresh.bin", "device").unwrap();
+        assert_eq!(staged.size, 65);
+    }
+
+    #[test]
+    fn old_draft_sent_just_before_quota_pressure_survives_grace_period_and_evicts_older_sent_copy_first() {
+        let dir = tempdir().unwrap();
+        let store = Arc::new(AttachmentStore::with_limits(dir.path().join("attachments"), 100, 3));
+
+        // An attachment that sat in a draft for 5 days before being sent.
+        let old_draft = store.stage_bytes("draft.pdf", &[b'd'; 50], "upload").unwrap();
+        let five_days = Duration::from_secs(5 * 24 * 60 * 60);
+        age_file(&store.meta_path(&old_draft.id), five_days);
+        age_file(&store.data_path(&old_draft.id), five_days);
+
+        // Another attachment already sent to a local agent an hour ago.
+        let sent_earlier = store.stage_bytes("earlier.pdf", &[b'e'; 40], "upload").unwrap();
+        store.release(&sent_earlier.id, true);
+        age_file(&store.data_path(&sent_earlier.id), Duration::from_secs(3600));
+
+        // Send the 5-day-old draft right now: release refreshes its mtime so it is newest and
+        // within HANDED_OVER_GRACE.
+        store.release(&old_draft.id, true);
+
+        // A 45-byte upload (90 + 45 > 100) must evict the copy sent an hour ago, NOT the old
+        // draft that was just handed to a local agent.
+        let res = store.begin_upload(Some(45)).unwrap();
+        assert!(!store.data_path(&sent_earlier.id).exists(), "copy sent earlier should be evicted first");
+        assert!(store.data_path(&old_draft.id).exists(), "just-sent draft must survive quota pressure");
+        drop(res);
+
+        // Even if only the just-sent copy remains (50 bytes), requesting 60 bytes must spare it
+        // during HANDED_OVER_GRACE instead of deleting it out from under a running agent.
+        assert_eq!(
+            store.begin_upload(Some(60)).err().unwrap().code,
+            STORAGE_QUOTA_EXCEEDED_CODE
+        );
+        assert!(store.data_path(&old_draft.id).exists(), "just-sent copy must be spared during grace period");
     }
 }

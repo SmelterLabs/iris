@@ -242,16 +242,51 @@ fn a_pipe_is_refused_without_waiting_for_a_writer() {
 }
 
 #[test]
-fn any_file_can_be_attached_but_those_that_open_iris() {
+fn attached_files_enforce_full_secret_rule_and_reject_direct_network_paths() {
     let dir = tempdir().unwrap();
-    assert_eq!(read_attached(&write(&dir.path().join(".env"), "demo")).unwrap(), b"demo");
-    for (name, content) in [
+    for (rel, content) in [
+        (".env", "TOKEN=demo"),
+        (".env.local", "API_KEY=demo"),
+        (".ssh/id_rsa", "invented-ssh-key"),
+        (".aws/credentials", "[default]\naws_secret_access_key=demo"),
+        (".codex/auth.json", r#"{"token":"demo"}"#),
+        (".claude/.credentials.json", r#"{"token":"demo"}"#),
+        ("server.pem", "-----BEGIN PRIVATE KEY-----"),
         ("web-devices.json", "[]"),
         ("web-pairing-code.json", "{}"),
         ("secrets.json", r#"{"iris:host:host-local": "invented"}"#),
     ] {
-        assert!(read_attached(&write(&dir.path().join(name), content)).is_err(), "{name}");
+        let err = read_attached(&write(&dir.path().join(rel), content)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{rel}");
     }
+
+    // A symlink/junction to a secret folder is also rejected via opened_path.
+    let link = dir.path().join("public-link");
+    link_folder(&dir.path().join(".ssh"), &link);
+    let err = read_attached(&link.join("id_rsa")).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+    // Direct UNC / network share paths are refused before touching disk.
+    for unc in [
+        r"\\fileserver\share\notes.txt",
+        "//fileserver/share/notes.txt",
+        r"\/fileserver/share/notes.txt",
+        r"/\fileserver\share\notes.txt",
+        r"\\?\UNC\fileserver\share\notes.txt",
+        r"\\?\unc\fileserver\share\notes.txt",
+        "//?/UNC/fileserver/share/notes.txt",
+        r"\\.\UNC\fileserver\share\notes.txt",
+        r"\\?\GLOBALROOT\Device\Mup\fileserver\share\notes.txt",
+        r"\??\UNC\fileserver\share\notes.txt",
+    ] {
+        assert!(is_direct_network_path(Path::new(unc)), "{unc}");
+        let err = open_attached(Path::new(unc)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{unc}");
+    }
+
+    // Normal non-secret files remain readable (including a project's own non-Iris secrets.json).
+    let notes = write(&dir.path().join("demo-app/notes.md"), "hello");
+    assert_eq!(read_attached(&notes).unwrap(), b"hello");
     assert!(read_attached(&write(&dir.path().join("demo-app/secrets.json"), "{}")).is_ok());
 }
 

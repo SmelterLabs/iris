@@ -272,7 +272,7 @@ async def rpc_title_generate(
     from . import session_titles
 
     _ = session_id
-    return await session_titles.generate_title(session_titles.HermesAccess(), params)
+    return await session_titles.generate_title_limited(session_titles.HermesAccess(), params)
 
 
 def _parse_model_config(raw: Any) -> dict[str, Any]:

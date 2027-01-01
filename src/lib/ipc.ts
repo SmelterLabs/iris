@@ -249,11 +249,6 @@ export async function removeProject(projectId: string): Promise<ProjectConfig[]>
   return invokeCommand<ProjectConfig[]>('remove_project', { projectId });
 }
 
-export async function setHostSecret(hostId: string, secretValue: string): Promise<boolean> {
-  if (!isTauriRuntime()) return false;
-  return invokeCommand<boolean>('set_host_secret', { hostId, secretValue });
-}
-
 export async function checkHostSecret(hostId: string): Promise<boolean> {
   if (!isTauriRuntime()) return false;
   return invokeCommand<boolean>('check_host_secret', { hostId });

@@ -146,8 +146,20 @@ fn key(path: &Path) -> String {
     path_parts(path).join("/")
 }
 
-fn is_on_network(path: &Path) -> bool {
+/// Whether a path directly names a network share, UNC target, or non-disk Windows extended /
+/// device namespace (`\\server\share`, `//server/share`, `\/server/share`, `/\server\share`,
+/// `\\?\UNC\...`, `\\.\UNC\...`, `\\?\GLOBALROOT\...`, `\??\UNC\...`). Local verbatim drive paths
+/// (`\\?\C:\...`) are unwrapped by `display_path` and are not treated as network paths.
+pub fn is_direct_network_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    if matches!(raw.as_bytes(), [b'\\', b'?', b'?', b'\\' | b'/', ..]) {
+        return true;
+    }
     is_network_path(&display_path(path))
+}
+
+fn is_on_network(path: &Path) -> bool {
+    is_direct_network_path(path)
 }
 
 /// Wider than NTFS (15.6 ms) and Linux coarse mtime ticks (4-10 ms), so two rapid changes
@@ -292,6 +304,7 @@ impl SeedKey {
         Self { env, cwd, seed_homes, profile_dirs, iris_folders }
     }
 
+    #[cfg(test)]
     fn explicit(hermes: &[PathBuf], iris: &[PathBuf]) -> Self {
         let (seed_homes, profile_dirs) = seed_hermes_roots(hermes);
         Self {
@@ -862,6 +875,7 @@ impl SecretRule {
         }
     }
 
+    #[cfg(test)]
     fn with(hermes: &[PathBuf], iris: &[PathBuf]) -> Self {
         let (snap, _) = build_roots_snapshot(SeedKey::explicit(hermes, iris), false);
         Self {
@@ -989,22 +1003,35 @@ pub fn open_checked(path: &Path, rule: &mut SecretRule) -> Result<(File, PathBuf
     Ok((file, opened))
 }
 
-/// Open a file the person chose to attach. That can be any file, except those with which Iris
-/// itself lets someone in: a paired browser can choose files too.
+/// Open a file chosen to attach. Refuses direct network / UNC paths, links that lead to another
+/// computer, non-regular files, and any file `SecretRule` refuses (checked on both the requested
+/// path and where the opened handle really points).
 pub fn open_attached(path: &Path) -> std::io::Result<File> {
-    let file = match open_regular(path) {
-        Ok(file) => file,
-        Err(OpenError::Io(error)) => return Err(error),
-        Err(_) => return Err(std::io::Error::other("it is not a file")),
-    };
-    let opened = opened_path(&file).unwrap_or_else(|_| path.to_path_buf());
-    let rule = SecretRule::with(&[], &iris_folders());
-    if rule.is_iris_access(path) || rule.is_iris_access(&opened) {
+    if is_direct_network_path(path) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            "Iris keeps its own keys in this file",
+            "Files on a network share cannot be attached.",
         ));
     }
+    local_links::check(path)?;
+    let mut rule = SecretRule::new();
+    if rule.refuses(path) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Iris does not attach files that usually hold passwords or keys.",
+        ));
+    }
+    let (file, _opened) = match open_checked(path, &mut rule) {
+        Ok(opened) => opened,
+        Err(OpenError::Secret) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Iris does not attach files that usually hold passwords or keys.",
+            ));
+        }
+        Err(OpenError::NotAFile) => return Err(std::io::Error::other("it is not a file")),
+        Err(OpenError::Io(error)) => return Err(error),
+    };
     Ok(file)
 }
 

@@ -7,11 +7,12 @@
 //! inside Rust.
 
 use crate::attachment_commands::{self, AttachmentState};
+use crate::attachments::STORAGE_QUOTA_EXCEEDED_CODE;
 use crate::missed_events::EVENTS_MISSED_EVENT;
 use crate::web_auth::{DeviceAuth, PairedDevice};
 use crate::{account_pool, agent_models, folders, provider_auth, restart_resume, running_sessions, sandboxes, session_link, session_metrics, session_seen, session_titles, voice, workspace_settings, AppState, IrisState};
 use axum::body::Body;
-use axum::extract::{Path as AxumPath, Query, State as AxumState};
+use axum::extract::{ConnectInfo, Path as AxumPath, Query, State as AxumState};
 use axum::http::{header, Extensions, HeaderMap, HeaderValue, StatusCode, Version};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -21,12 +22,13 @@ use futures_util::stream::Stream;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
@@ -118,12 +120,39 @@ pub fn build_router(
     devices: Option<Arc<DeviceAuth>>,
     own_names: Vec<String>,
 ) -> Router {
+    let trust_proxy = devices
+        .as_ref()
+        .map(|d| d.trust_proxy_flag())
+        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    build_router_with_limiters(
+        ctx,
+        frontend,
+        devices,
+        own_names,
+        Arc::new(ClientRateLimiter::for_uploads()),
+        Arc::new(ClientRateLimiter::for_ai_commands()),
+        trust_proxy,
+    )
+}
+
+fn build_router_with_limiters(
+    ctx: WebContext,
+    frontend: Option<Frontend>,
+    devices: Option<Arc<DeviceAuth>>,
+    own_names: Vec<String>,
+    upload_limiter: Arc<ClientRateLimiter>,
+    ai_limiter: Arc<ClientRateLimiter>,
+    trust_proxy: Arc<AtomicBool>,
+) -> Router {
     let router = Router::new()
         .merge(ctx.app_state().media.router("/api/media/{token}"))
         .route("/api/health", get(handle_health))
         .route("/api/events", get(handle_events))
         .route("/api/cmd/{name}", post(handle_command).layer(compression()))
         .route(UPLOAD_ROUTE, post(handle_attachment_upload))
+        .layer(Extension(TrustProxy(trust_proxy)))
+        .layer(Extension(AiRateLimiter(ai_limiter)))
+        .layer(Extension(UploadRateLimiter(upload_limiter)))
         .with_state(ctx);
     let router = match frontend {
         Some(frontend) => router.merge(frontend_router(frontend)),
@@ -252,14 +281,27 @@ pub async fn serve(
     frontend: Option<Frontend>,
     devices: Option<Arc<DeviceAuth>>,
     own_names: Vec<String>,
+    trust_proxy: bool,
 ) -> Result<(), String> {
     let failed = |e| format!("Could not bind Iris web server on {addr}: {e}");
     let listener = crate::web_connections::listen(addr).await.map_err(failed)?;
-    if let Some(devices) = &devices {
+    let trust_proxy_flag = if let Some(devices) = &devices {
         devices.serve_at(listener.local_addr().map_err(failed)?.port(), true);
-    }
+        devices.set_trust_proxy(trust_proxy);
+        devices.trust_proxy_flag()
+    } else {
+        Arc::new(AtomicBool::new(trust_proxy))
+    };
     let pairing = devices.is_some();
-    let router = build_router(ctx, frontend, devices, own_names);
+    let router = build_router_with_limiters(
+        ctx,
+        frontend,
+        devices,
+        own_names,
+        Arc::new(ClientRateLimiter::for_uploads()),
+        Arc::new(ClientRateLimiter::for_ai_commands()),
+        trust_proxy_flag,
+    );
     crate::web_connections::serve(listener, router, pairing, CancellationToken::new()).await;
     Ok(())
 }
@@ -401,13 +443,55 @@ pub const HEARTBEAT_EVENT: &str = "iris://heartbeat";
 /// The frontend treats 35 s without any event as a dead stream.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 
+/// Whether a web command triggers AI / model execution or scheduled AI jobs and therefore
+/// counts against the per-client AI rate and concurrency limiter.
+fn is_ai_triggering_command(name: &str, args: &Value) -> bool {
+    match name {
+        "send_turn" | "start_run" | "generate_session_title" | "create_job" | "run_job_now" => true,
+        "voice_live" => args
+            .get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|action| action.trim().eq_ignore_ascii_case("session")),
+        _ => false,
+    }
+}
+
 async fn handle_command(
     AxumState(ctx): AxumState<WebContext>,
     AxumPath(name): AxumPath<String>,
+    Extension(AiRateLimiter(ai_limiter)): Extension<AiRateLimiter>,
+    Extension(TrustProxy(trust_proxy)): Extension<TrustProxy>,
     paired: Option<Extension<PairedDevice>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> Response {
     let args = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+    let _ai_permit = if is_ai_triggering_command(&name, &args) {
+        let client_key = request_client_key(
+            paired.as_ref().map(|Extension(d)| d),
+            peer.map(|Extension(ConnectInfo(addr))| addr),
+            &headers,
+            trust_proxy.load(Ordering::Acquire),
+        );
+        match ai_limiter.acquire(&client_key, Instant::now()) {
+            Ok(permit) => Some(permit),
+            Err(RateLimitError::TooManyConcurrent) => {
+                return rate_limit_error(
+                    5,
+                    "Too many AI requests are already in progress. Wait for one to finish and try again.",
+                );
+            }
+            Err(RateLimitError::RateExceeded { retry_after_secs }) => {
+                return rate_limit_error(
+                    retry_after_secs,
+                    "Too many AI requests in a short time. Wait a moment and try again.",
+                );
+            }
+        }
+    } else {
+        None
+    };
     let mut resp = match Box::pin(dispatch_command(&ctx, &name, args, paired.is_some())).await {
         Ok(val) => {
             let mut resp = Json(val).into_response();
@@ -430,9 +514,141 @@ pub const UPLOAD_ROUTE: &str = "/api/attachments/upload";
 /// Largest file a browser may send. The same ceiling as the bridge plugin's default for the
 /// next hop, from this computer to an agent's host.
 pub const MAX_DEVICE_UPLOAD_BYTES: u64 = 256 * 1024 * 1024;
+/// Maximum simultaneous device uploads allowed from a single client.
+pub const MAX_CONCURRENT_UPLOADS_PER_CLIENT: usize = 4;
+/// Maximum device uploads accepted from a single client inside `UPLOAD_RATE_WINDOW`.
+pub const MAX_UPLOADS_PER_CLIENT_WINDOW: usize = 30;
+/// Sliding window duration for the per-client upload rate limit.
+pub const UPLOAD_RATE_WINDOW: Duration = Duration::from_secs(60);
+/// Maximum simultaneous AI-triggering commands allowed from a single client.
+pub const MAX_CONCURRENT_AI_COMMANDS_PER_CLIENT: usize = 6;
+/// Maximum AI-triggering commands accepted from a single client inside `AI_COMMAND_RATE_WINDOW`.
+pub const MAX_AI_COMMANDS_PER_CLIENT_WINDOW: usize = 30;
+/// Sliding window duration for the per-client AI command rate limit.
+pub const AI_COMMAND_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The one body type the upload route takes. It is not a type a web form can send, so a page
 /// of another site cannot post here without a preflight, which this server never grants.
 const UPLOAD_CONTENT_TYPE: &str = "application/octet-stream";
+
+#[derive(Clone)]
+struct UploadRateLimiter(Arc<ClientRateLimiter>);
+
+#[derive(Clone)]
+struct AiRateLimiter(Arc<ClientRateLimiter>);
+
+#[derive(Clone)]
+struct TrustProxy(Arc<AtomicBool>);
+
+#[derive(Default)]
+struct ClientLimitState {
+    active: usize,
+    recent: VecDeque<Instant>,
+}
+
+/// Per-client concurrency and sliding-window rate limiter shared by upload and AI-triggering routes.
+struct ClientRateLimiter {
+    max_concurrent: usize,
+    max_per_window: usize,
+    window: Duration,
+    clients: Mutex<HashMap<String, ClientLimitState>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RateLimitError {
+    TooManyConcurrent,
+    RateExceeded { retry_after_secs: u64 },
+}
+
+struct RateLimitPermit {
+    limiter: Arc<ClientRateLimiter>,
+    client: String,
+}
+
+impl Drop for RateLimitPermit {
+    fn drop(&mut self) {
+        let mut clients = self.limiter.clients.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(state) = clients.get_mut(&self.client) {
+            state.active = state.active.saturating_sub(1);
+            if state.active == 0 && state.recent.is_empty() {
+                clients.remove(&self.client);
+            }
+        }
+    }
+}
+
+impl ClientRateLimiter {
+    fn for_uploads() -> Self {
+        Self::new(
+            MAX_CONCURRENT_UPLOADS_PER_CLIENT,
+            MAX_UPLOADS_PER_CLIENT_WINDOW,
+            UPLOAD_RATE_WINDOW,
+        )
+    }
+
+    fn for_ai_commands() -> Self {
+        Self::new(
+            MAX_CONCURRENT_AI_COMMANDS_PER_CLIENT,
+            MAX_AI_COMMANDS_PER_CLIENT_WINDOW,
+            AI_COMMAND_RATE_WINDOW,
+        )
+    }
+
+    fn new(max_concurrent: usize, max_per_window: usize, window: Duration) -> Self {
+        Self {
+            max_concurrent,
+            max_per_window,
+            window,
+            clients: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn acquire(self: &Arc<Self>, client: &str, now: Instant) -> Result<RateLimitPermit, RateLimitError> {
+        let mut clients = self.clients.lock().unwrap_or_else(|p| p.into_inner());
+        // Periodically drop idle clients so long-running servers do not accumulate keys.
+        if clients.len() > 64 {
+            clients.retain(|_, state| {
+                while state.recent.front().is_some_and(|t| now.saturating_duration_since(*t) >= self.window) {
+                    state.recent.pop_front();
+                }
+                state.active > 0 || !state.recent.is_empty()
+            });
+        }
+        let state = clients.entry(client.to_string()).or_default();
+        while state.recent.front().is_some_and(|t| now.saturating_duration_since(*t) >= self.window) {
+            state.recent.pop_front();
+        }
+        if state.active >= self.max_concurrent {
+            return Err(RateLimitError::TooManyConcurrent);
+        }
+        if state.recent.len() >= self.max_per_window {
+            let oldest = state.recent.front().copied().unwrap_or(now);
+            let wait = self.window.saturating_sub(now.saturating_duration_since(oldest));
+            let retry_after_secs = wait.as_secs().max(1);
+            return Err(RateLimitError::RateExceeded { retry_after_secs });
+        }
+        state.active += 1;
+        state.recent.push_back(now);
+        Ok(RateLimitPermit {
+            limiter: Arc::clone(self),
+            client: client.to_string(),
+        })
+    }
+}
+
+fn request_client_key(
+    paired: Option<&PairedDevice>,
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+    trust_proxy: bool,
+) -> String {
+    if let Some(device) = paired {
+        return format!("device:{}", device.id);
+    }
+    if let Some(addr) = peer {
+        return format!("ip:{}", crate::web_auth::client_ip(addr.ip(), headers, trust_proxy));
+    }
+    "ip:unknown".to_string()
+}
 
 #[derive(Deserialize)]
 struct UploadQuery {
@@ -445,17 +661,11 @@ fn upload_error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
 }
 
-/// Removes the file of an upload that ends early, also when the request is dropped where it
-/// waits: its browser went away, its device was removed, or the server was stopped.
-struct UnfinishedUpload<'a> {
-    store: &'a crate::attachments::AttachmentStore,
-    id: &'a str,
-}
-
-impl Drop for UnfinishedUpload<'_> {
-    fn drop(&mut self) {
-        self.store.abandon_upload(self.id);
-    }
+fn rate_limit_error(retry_after_secs: u64, message: &str) -> Response {
+    let mut resp = upload_error(StatusCode::TOO_MANY_REQUESTS, message);
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(retry_after_secs));
+    resp
 }
 
 /// `POST /api/attachments/upload?name=<file name>&source=<where from>` with the file as the
@@ -465,10 +675,36 @@ impl Drop for UnfinishedUpload<'_> {
 /// is previewed, uploaded to a remote agent host and sent by the ordinary commands.
 async fn handle_attachment_upload(
     AxumState(ctx): AxumState<WebContext>,
+    Extension(UploadRateLimiter(limiter)): Extension<UploadRateLimiter>,
+    Extension(TrustProxy(trust_proxy)): Extension<TrustProxy>,
+    paired: Option<Extension<PairedDevice>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Query(query): Query<UploadQuery>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    let client_key = request_client_key(
+        paired.as_ref().map(|Extension(d)| d),
+        peer.map(|Extension(ConnectInfo(addr))| addr),
+        &headers,
+        trust_proxy.load(Ordering::Acquire),
+    );
+    let _permit = match limiter.acquire(&client_key, Instant::now()) {
+        Ok(permit) => permit,
+        Err(RateLimitError::TooManyConcurrent) => {
+            return rate_limit_error(
+                5,
+                "Too many uploads are already in progress. Wait for one to finish and try again.",
+            );
+        }
+        Err(RateLimitError::RateExceeded { retry_after_secs }) => {
+            return rate_limit_error(
+                retry_after_secs,
+                "Too many uploads in a short time. Wait a moment and try again.",
+            );
+        }
+    };
+
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -477,6 +713,15 @@ async fn handle_attachment_upload(
         return upload_error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             format!("Send the file as {UPLOAD_CONTENT_TYPE}."),
+        );
+    }
+    if crate::attachments::refuses_upload_name(&query.name) {
+        return upload_error(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "\"{}\" could not be attached: Iris does not attach files that usually hold passwords or keys.",
+                query.name
+            ),
         );
     }
     let too_large = || {
@@ -498,14 +743,19 @@ async fn handle_attachment_upload(
     }
 
     let store = std::sync::Arc::clone(&ctx.attachment_state().store);
-    let (id, path) = match store.begin_upload() {
-        Ok(started) => started,
-        Err(message) => return upload_error(StatusCode::INTERNAL_SERVER_ERROR, message),
+    let start_store = Arc::clone(&store);
+    // `reservation` is declared before `file` so `file` closes before Drop removes the temp file,
+    // and if the handler is dropped while `begin_upload` runs, the dropped guard cleans up too.
+    let reservation = match tokio::task::spawn_blocking(move || start_store.begin_upload(declared)).await {
+        Ok(Ok(started)) => started,
+        Ok(Err(err)) if err.code == STORAGE_QUOTA_EXCEEDED_CODE => {
+            return upload_error(StatusCode::INSUFFICIENT_STORAGE, err.message);
+        }
+        Ok(Err(err)) => return upload_error(StatusCode::INTERNAL_SERVER_ERROR, err.message),
+        Err(e) => return upload_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    // Declared before the file, so the file is closed by the time it is removed.
-    let unfinished = UnfinishedUpload { store: &store, id: &id };
     let options = tokio::fs::OpenOptions::from(crate::private_files::write_options());
-    let mut file = match options.open(&path).await {
+    let mut file = match options.open(reservation.path()).await {
         Ok(file) => file,
         Err(e) => {
             return upload_error(
@@ -514,6 +764,7 @@ async fn handle_attachment_upload(
             )
         }
     };
+    let mut reserved = reservation.reserved_bytes();
     let mut received: u64 = 0;
     let mut stream = body.into_data_stream();
     let mut failure: Option<Response> = None;
@@ -529,6 +780,25 @@ async fn handle_attachment_upload(
         if received > MAX_DEVICE_UPLOAD_BYTES {
             failure = Some(too_large());
             break;
+        }
+        if received > reserved {
+            let check_store = Arc::clone(&store);
+            let check_id = reservation.id().to_string();
+            match tokio::task::spawn_blocking(move || check_store.reserve_upload_bytes(&check_id, received)).await {
+                Ok(Ok(next_reserved)) => reserved = next_reserved,
+                Ok(Err(err)) if err.code == STORAGE_QUOTA_EXCEEDED_CODE => {
+                    failure = Some(upload_error(StatusCode::INSUFFICIENT_STORAGE, err.message));
+                    break;
+                }
+                Ok(Err(err)) => {
+                    failure = Some(upload_error(StatusCode::INTERNAL_SERVER_ERROR, err.message));
+                    break;
+                }
+                Err(e) => {
+                    failure = Some(upload_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
+                    break;
+                }
+            }
         }
         if let Err(e) = file.write_all(&chunk).await {
             failure = Some(upload_error(
@@ -550,18 +820,19 @@ async fn handle_attachment_upload(
     if let Some(response) = failure {
         return response;
     }
-    // All of it arrived: the file stays.
-    std::mem::forget(unfinished);
 
     let name = query.name;
     let source = query.source.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "upload".to_string());
-    let staged = tokio::task::spawn_blocking(move || store.finish_upload(&id, &name, &source)).await;
+    let staged = tokio::task::spawn_blocking(move || reservation.finish(&name, &source)).await;
     match staged {
         Ok(Ok(staged)) => {
             let mut resp = Json(staged).into_response();
             resp.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             resp
+        }
+        Ok(Err(err)) if err.code == STORAGE_QUOTA_EXCEEDED_CODE => {
+            upload_error(StatusCode::INSUFFICIENT_STORAGE, err.message)
         }
         Ok(Err(err)) => upload_error(StatusCode::BAD_REQUEST, err.message),
         Err(e) => upload_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -679,14 +950,6 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         }
         "remove_project" => {
             map_cmd(super::remove_project(state, req_arg(&args, "projectId")?))
-        }
-        "set_host_secret" => map_cmd(super::set_host_secret(
-            state,
-            req_arg(&args, "hostId")?,
-            req_arg(&args, "secretValue")?,
-        )),
-        "delete_host_secret" => {
-            map_cmd(super::delete_host_secret(state, req_arg(&args, "hostId")?))
         }
         "check_host_secret" => {
             map_cmd(super::check_host_secret(state, req_arg(&args, "hostId")?))
@@ -1370,14 +1633,6 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         )),
 
         // --- Attachments, send_turn & inline media ---
-        "attachments_stage_paths" => map_cmd(
-            attachment_commands::attachments_stage_paths(
-                ctx.attachment_state(),
-                req_arg(&args, "paths")?,
-                req_arg(&args, "source")?,
-            )
-            .await,
-        ),
         "attachments_stage_text" => map_cmd(
             attachment_commands::attachments_stage_text(
                 ctx.attachment_state(),
@@ -1654,6 +1909,15 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         "run_restart_resume" => map_cmd(restart_resume::run_restart_resume(state).await),
         "get_diagnostics_summary" => map_cmd(crate::get_diagnostics_summary(state)),
 
+        // Legacy host-secret commands are not exposed over HTTP; clients use
+        // `settings_set_host_token` and `settings_clear_host_token` instead.
+        "set_host_secret" | "delete_host_secret" => Err((
+            StatusCode::NOT_IMPLEMENTED,
+            format!(
+                "'{name}' is not available over HTTP. Use settings_set_host_token or settings_clear_host_token instead."
+            ),
+        )),
+
         // Desktop-only commands return a clear message when invoked from a browser. The
         // clipboard, native dialogs, local PTY shells, open windows, and the screen belong
         // to the computer Iris runs on, so a browser gets none of them.
@@ -1674,6 +1938,7 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         | "terminal_write"
         | "terminal_resize"
         | "terminal_kill"
+        | "attachments_stage_paths"
         | "attachments_read_clipboard"
         | "attachments_capture_targets"
         | "attachments_capture"
@@ -1784,6 +2049,56 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+
+        // Browser clients cannot stage server filesystem paths; they upload via /api/attachments/upload.
+        let sample_file = dir.path().join("notes.txt");
+        std::fs::write(&sample_file, "hello").unwrap();
+        let stage_refused = client
+            .post(format!("{base}/api/cmd/attachments_stage_paths"))
+            .json(&json!({ "paths": [sample_file.display().to_string()], "source": "drop" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stage_refused.status(), reqwest::StatusCode::NOT_IMPLEMENTED);
+        assert!(
+            stage_refused.json::<Value>().await.unwrap()["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("attachments_stage_paths")
+        );
+        assert!(
+            std::fs::read_dir(cfg_path.with_file_name("attachments"))
+                .map_or(0, |entries| entries.count())
+                == 0
+        );
+
+        // Legacy host-secret commands are not exposed over HTTP; clients use settings_*_host_token.
+        let set_secret = client
+            .post(format!("{base}/api/cmd/set_host_secret"))
+            .json(&json!({ "hostId": "host-local", "secretValue": "demo-token-value" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(set_secret.status(), reqwest::StatusCode::NOT_IMPLEMENTED);
+        let set_err = set_secret.json::<Value>().await.unwrap()["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(set_err.contains("settings_set_host_token"), "{set_err}");
+        assert!(!cfg_path.with_file_name("secrets.json").exists());
+
+        let del_secret = client
+            .post(format!("{base}/api/cmd/delete_host_secret"))
+            .json(&json!({ "hostId": "host-local" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del_secret.status(), reqwest::StatusCode::NOT_IMPLEMENTED);
+        let del_err = del_secret.json::<Value>().await.unwrap()["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(del_err.contains("settings_clear_host_token"), "{del_err}");
 
         // A browser can ask for the sessions of one host, as the desktop window does.
         let one_host = client
@@ -2464,6 +2779,7 @@ mod tests {
             ("POST", "/api/cmd/list_running_sessions", 200),
             ("POST", "/api/cmd/reset_microphone_permission", 200),
             ("POST", "/api/cmd/voice_live", 400),
+            ("POST", "/api/cmd/attachments_stage_paths", 501),
             ("POST", "/api/cmd/attachments_read_clipboard", 501),
             ("POST", "/api/cmd/attachments_capture_targets", 501),
             ("POST", "/api/cmd/attachments_capture", 501),
@@ -3100,6 +3416,433 @@ mod tests {
         fast_server.abort();
         hung_server.abort();
     }
+
+    #[tokio::test]
+    async fn upload_route_rejects_secret_file_names_400_and_leaves_no_files_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let store = Arc::clone(&att_state.store);
+        let router = build_router(
+            WebContext::from_headless(app_state, att_state),
+            None,
+            None,
+            Vec::new(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}{UPLOAD_ROUTE}");
+        let staged_files = || std::fs::read_dir(store.dir()).map(|d| d.count()).unwrap_or(0);
+
+        for secret_name in [".env", ".env.local", "id_rsa", "server.pem", ".ssh/config"] {
+            let refused = client
+                .post(&url)
+                .query(&[("name", secret_name)])
+                .header("content-type", UPLOAD_CONTENT_TYPE)
+                .body("SECRET_VALUE=demo")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST, "{secret_name}");
+            let err = refused.json::<Value>().await.unwrap()["error"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert!(err.contains("passwords or keys"), "{secret_name}: {err}");
+            assert_eq!(staged_files(), 0, "no bytes written for {secret_name}");
+        }
+
+        // Normal non-secret file still uploads cleanly.
+        let ok = client
+            .post(&url)
+            .query(&[("name", "notes.txt")])
+            .header("content-type", UPLOAD_CONTENT_TYPE)
+            .body("hello world")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), reqwest::StatusCode::OK);
+        let staged: Value = ok.json().await.unwrap();
+        assert_eq!(staged["name"], "notes.txt");
+        assert_eq!(staged_files(), 2);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn upload_route_enforces_storage_quotas_507_and_rate_concurrency_limits_429() {
+        use tokio::io::AsyncReadExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::from_store(
+            crate::attachments::AttachmentStore::with_limits(
+                cfg_path.with_file_name("attachments"),
+                32,
+                2,
+            ),
+        ));
+        let store = Arc::clone(&att_state.store);
+        let limiter = Arc::new(ClientRateLimiter::new(1, 3, Duration::from_secs(60)));
+        let router = build_router_with_limiters(
+            WebContext::from_headless(app_state, att_state),
+            None,
+            None,
+            Vec::new(),
+            limiter,
+            Arc::new(ClientRateLimiter::for_ai_commands()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}{UPLOAD_ROUTE}");
+        let staged_files = || std::fs::read_dir(store.dir()).map(|d| d.count()).unwrap_or(0);
+
+        // 1. First upload (20 bytes) succeeds (20/32 bytes used, 1/2 files used).
+        let ok = client
+            .post(&url)
+            .query(&[("name", "a.txt")])
+            .header("content-type", UPLOAD_CONTENT_TYPE)
+            .body("01234567890123456789")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), reqwest::StatusCode::OK);
+        assert_eq!(staged_files(), 2);
+
+        // 2. Second upload (20 bytes, total 40 > 32) returns 507 Insufficient Storage and leaves no partial file.
+        let over_bytes = client
+            .post(&url)
+            .query(&[("name", "b.txt")])
+            .header("content-type", UPLOAD_CONTENT_TYPE)
+            .body("01234567890123456789")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(over_bytes.status(), reqwest::StatusCode::INSUFFICIENT_STORAGE);
+        assert_eq!(staged_files(), 2);
+
+        // 3. Concurrency limit (max_concurrent = 1): hold one slow upload open, second returns 429.
+        let mut held = tokio::net::TcpStream::connect(addr).await.unwrap();
+        held.write_all(
+            format!(
+                "POST {UPLOAD_ROUTE}?name=slow.txt HTTP/1.1\r\nHost: {addr}\r\nContent-Type: {UPLOAD_CONTENT_TYPE}\r\nContent-Length: 10\r\n\r\n12345"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while staged_files() != 3 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("slow upload started writing");
+
+        let concurrent = client
+            .post(&url)
+            .query(&[("name", "dup.txt")])
+            .header("content-type", UPLOAD_CONTENT_TYPE)
+            .body("hi")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(concurrent.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+        assert!(concurrent.headers().contains_key("retry-after"));
+
+        // Finish the held upload so its concurrency slot is released (this was request #3 in window).
+        held.write_all(b"67890").await.unwrap();
+        let mut held_resp = vec![0u8; 512];
+        let n = held.read(&mut held_resp).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&held_resp[..n]).starts_with("HTTP/1.1 200"),
+            "{}",
+            String::from_utf8_lossy(&held_resp[..n])
+        );
+        drop(held);
+
+        // 4. Rate limit (max_per_window = 3): the 4th upload in the window returns 429 Too Many Requests.
+        let rate_limited = client
+            .post(&url)
+            .query(&[("name", "fourth.txt")])
+            .header("content-type", UPLOAD_CONTENT_TYPE)
+            .body("x")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rate_limited.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+        assert!(rate_limited.headers().contains_key("retry-after"));
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn usage_source_and_sandbox_probes_block_metadata_ssrf_and_keep_errors_generic_over_http() {
+        use tokio::io::AsyncReadExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None, Vec::new());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        // A local loopback server that redirects to AWS/GCP cloud metadata.
+        let redir_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redir_addr = redir_listener.local_addr().unwrap();
+        let redir_server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = redir_listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let resp = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        // A legitimate local loopback server returning usage JSON and an embeddable page.
+        let ok_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ok_addr = ok_listener.local_addr().unwrap();
+        let ok_server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = ok_listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let body = r#"{"providers":[{"provider":"p","accounts":[{"label":"One"}]}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = reqwest::Client::new();
+        let cmd = |name: &str, body: Value| {
+            client
+                .post(format!("http://{addr}/api/cmd/{name}"))
+                .json(&body)
+                .send()
+        };
+
+        // 1. check_usage_source blocks link-local/metadata IPs and allows live loopback.
+        for blocked in ["http://169.254.169.254/latest/meta-data/", "http://[fe80::1]/usage"] {
+            let resp = cmd("check_usage_source", json!({ "url": blocked })).await.unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST, "{blocked}");
+            let msg = resp.json::<Value>().await.unwrap()["error"].as_str().unwrap().to_string();
+            assert!(msg.contains("not allowed"), "{blocked}: {msg}");
+        }
+        let ok_usage = cmd("check_usage_source", json!({ "url": format!("http://{ok_addr}/usage") })).await.unwrap();
+        assert_eq!(ok_usage.status(), reqwest::StatusCode::OK);
+        assert_eq!(ok_usage.json::<Value>().await.unwrap(), json!(1));
+
+        // 2. save_ui_preferences validates usageSource consistently and keeps config unchanged on refusal.
+        let before = std::fs::read_to_string(&cfg_path).unwrap();
+        for blocked in ["http://169.254.169.254/latest/meta-data/", "http://[fe80::1]/", "file:///etc/hosts"] {
+            let resp = cmd("save_ui_preferences", json!({ "ui": { "usageSource": blocked } })).await.unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST, "{blocked}");
+        }
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), before);
+        let saved = cmd(
+            "save_ui_preferences",
+            json!({ "ui": { "usageSource": format!("http://{ok_addr}/usage") } }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.status(), reqwest::StatusCode::OK);
+
+        // 3. sandboxes_test_connection blocks direct metadata IPs, blocks redirects to metadata IPs,
+        // keeps closed-port errors generic, and allows live loopback.
+        let direct_meta = cmd("sandboxes_test_connection", json!({ "url": "http://169.254.169.254/" }))
+            .await
+            .unwrap();
+        assert_eq!(direct_meta.status(), reqwest::StatusCode::OK);
+        assert_eq!(direct_meta.json::<Value>().await.unwrap()["outcome"], "invalid_url");
+
+        let redir_meta = cmd(
+            "sandboxes_test_connection",
+            json!({ "url": format!("http://{redir_addr}/") }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(redir_meta.status(), reqwest::StatusCode::OK);
+        assert_eq!(redir_meta.json::<Value>().await.unwrap()["outcome"], "invalid_url");
+
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+        let closed_probe: Value = cmd(
+            "sandboxes_test_connection",
+            json!({ "url": format!("http://{closed_addr}/") }),
+        )
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(closed_probe["outcome"], "unreachable");
+        let closed_msg = closed_probe["message"].as_str().unwrap();
+        assert!(!closed_msg.contains("os error") && !closed_msg.contains("10061"), "{closed_msg}");
+
+        let ok_probe: Value = cmd(
+            "sandboxes_test_connection",
+            json!({ "url": format!("http://{ok_addr}/") }),
+        )
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(ok_probe["outcome"], "reachable");
+
+        server.abort();
+        redir_server.abort();
+        ok_server.abort();
+    }
+
+    #[tokio::test]
+    async fn ai_triggering_commands_enforce_per_client_rate_and_concurrency_limits_429() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        // A slow local gateway that stalls `/v1/runs` so concurrency can be exercised cleanly.
+        let slow_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow_addr = slow_listener.local_addr().unwrap();
+        let (hold_tx, _) = tokio::sync::broadcast::channel::<()>(1);
+        let hold_rx_factory = hold_tx.clone();
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::channel::<()>(4);
+        let slow_server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = slow_listener.accept().await else { break };
+                let mut rx = hold_rx_factory.subscribe();
+                let started = started_tx.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+                    let _ = started.send(()).await;
+                    let _ = rx.recv().await;
+                    let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        std::fs::write(
+            &cfg_path,
+            json!({
+                "version": 1,
+                "hosts": [{ "id": "host-local", "name": "Local", "baseUrl": format!("http://{slow_addr}"), "secretRef": "env:CARGO_MANIFEST_DIR", "sessionConnection": "api" }],
+                "agents": [{ "id": "agent-alpha", "hostId": "host-local", "name": "Alpha", "color": "#6366f1" }],
+                "projects": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let ai_limiter = Arc::new(ClientRateLimiter::new(1, 3, Duration::from_secs(60)));
+        let router = build_router_with_limiters(
+            WebContext::from_headless(app_state, att_state),
+            None,
+            None,
+            Vec::new(),
+            Arc::new(ClientRateLimiter::for_uploads()),
+            ai_limiter,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+        let cmd = |name: &str, body: Value| {
+            client
+                .post(format!("http://{addr}/api/cmd/{name}"))
+                .json(&body)
+                .send()
+        };
+
+        // 1. Concurrency limit (1): hold a `start_run` in flight; a second AI command gets 429,
+        // while non-AI commands (`get_app_bootstrap`, `voice_live` with `action: "status"`) pass.
+        let in_flight = tokio::spawn({
+            let client = client.clone();
+            async move {
+                client
+                    .post(format!("http://{addr}/api/cmd/start_run"))
+                    .json(&json!({ "agentId": "agent-alpha", "body": { "input": "hi" } }))
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), started_rx.recv())
+            .await
+            .expect("start_run reached slow gateway");
+
+        let blocked_concurrent = cmd(
+            "voice_live",
+            json!({ "agentId": "agent-alpha", "action": "session" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(blocked_concurrent.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+        assert!(blocked_concurrent.headers().contains_key("retry-after"));
+
+        // Non-AI commands stay responsive even while AI concurrency is full.
+        assert_eq!(cmd("get_app_bootstrap", json!({})).await.unwrap().status(), reqwest::StatusCode::OK);
+        let voice_status = cmd(
+            "voice_live",
+            json!({ "agentId": "agent-alpha", "action": "status" }),
+        )
+        .await
+        .unwrap();
+        assert_ne!(voice_status.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+
+        // Release the in-flight `start_run` (#1 in window).
+        let _ = hold_tx.send(());
+        let _ = in_flight.await.unwrap();
+
+        // 2. Rate limit (3 per window): consume #2 (`create_job`) and #3 (`run_job_now`),
+        // then #4 (`generate_session_title` and `send_turn`) return 429 Too Many Requests.
+        let r2 = cmd("create_job", json!({ "agentId": "missing", "body": {} })).await.unwrap();
+        assert_ne!(r2.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+        let r3 = cmd("run_job_now", json!({ "agentId": "missing", "jobId": "j1" })).await.unwrap();
+        assert_ne!(r3.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+
+        for (name, body) in [
+            ("generate_session_title", json!({ "agentId": "missing", "request": {} })),
+            ("send_turn", json!({ "agentId": "missing", "request": {} })),
+            ("voice_live", json!({ "agentId": "missing", "action": "session" })),
+        ] {
+            let r = cmd(name, body).await.unwrap();
+            assert_eq!(r.status(), reqwest::StatusCode::TOO_MANY_REQUESTS, "{name}");
+            assert!(r.headers().contains_key("retry-after"), "{name}");
+            let msg = r.json::<Value>().await.unwrap()["error"].as_str().unwrap().to_string();
+            assert!(msg.contains("Too many AI requests"), "{name}: {msg}");
+        }
+
+        // Non-AI commands are still unaffected.
+        assert_eq!(cmd("get_app_bootstrap", json!({})).await.unwrap().status(), reqwest::StatusCode::OK);
+
+        server.abort();
+        slow_server.abort();
+    }
 }
 
 #[cfg(test)]
@@ -3144,8 +3887,8 @@ mod frontend_tests {
         assert!(message.contains(&format!("only be changed {place}")), "{message}");
     }
 
-    /// In the desktop build the clipboard and capture commands are the real ones, so the
-    /// dispatcher must name them only in the desktop-only group and never call them.
+    /// In the desktop build the path-staging, clipboard, and capture commands are the real ones,
+    /// so the dispatcher must name them only in the desktop-only group and never call them.
     #[test]
     fn a_browser_cannot_read_the_clipboard_or_the_screen_of_the_computer() {
         let source = include_str!("web_server.rs");
@@ -3155,11 +3898,33 @@ mod frontend_tests {
         let (names, answer) = group.split_once("=>").unwrap();
         assert!(answer.trim_start().starts_with("Err(("));
         assert!(answer[..answer.find("format!").unwrap()].contains("StatusCode::NOT_IMPLEMENTED"));
-        for command in ["attachments_read_clipboard", "attachments_capture_targets", "attachments_capture"] {
+        for command in [
+            "attachments_stage_paths",
+            "attachments_read_clipboard",
+            "attachments_capture_targets",
+            "attachments_capture",
+        ] {
             let quoted = format!("\"{command}\"");
             assert!(names.contains(&quoted), "{command}");
             assert_eq!(dispatcher.matches(&quoted).count(), 1, "{command}");
             assert!(!dispatcher.contains(&format!("attachment_commands::{command}(")), "{command}");
+        }
+    }
+
+    #[test]
+    fn legacy_host_secret_commands_are_not_dispatched_over_http() {
+        let source = include_str!("web_server.rs");
+        let dispatcher = &source[source.find("async fn dispatch_command").unwrap()
+            ..source.find("pub fn resolve_dist_dir").unwrap()];
+        let legacy_arm = &dispatcher[dispatcher.find("\"set_host_secret\"").unwrap()..];
+        let (names, answer) = legacy_arm.split_once("=>").unwrap();
+        assert!(answer.trim_start().starts_with("Err(("));
+        assert!(answer[..answer.find("format!").unwrap()].contains("StatusCode::NOT_IMPLEMENTED"));
+        for command in ["set_host_secret", "delete_host_secret"] {
+            let quoted = format!("\"{command}\"");
+            assert!(names.contains(&quoted), "{command}");
+            assert_eq!(dispatcher.matches(&quoted).count(), 1, "{command}");
+            assert!(!dispatcher.contains(&format!("super::{command}(")), "{command}");
         }
     }
 
@@ -3393,6 +4158,66 @@ mod frontend_tests {
         );
         for path in ["/", "/index.html", "/sw.js", "/manifest.webmanifest", "/sessions/any-route", "/assetsfoo.js"] {
             assert_eq!(static_cache_control(path), "no-cache", "{path}");
+        }
+    }
+
+    #[test]
+    fn upload_limiter_enforces_per_client_concurrency_and_rate_limits() {
+        let limiter = Arc::new(ClientRateLimiter::new(2, 3, Duration::from_secs(60)));
+        let t0 = Instant::now();
+
+        let p1 = limiter.acquire("device:alpha", t0).unwrap();
+        let p2 = limiter.acquire("device:alpha", t0 + Duration::from_secs(1)).unwrap();
+        // 3rd simultaneous request from same client hits concurrency limit.
+        assert_eq!(
+            limiter.acquire("device:alpha", t0 + Duration::from_secs(2)).err(),
+            Some(RateLimitError::TooManyConcurrent)
+        );
+        // Another client is tracked independently.
+        let other = limiter.acquire("device:beta", t0 + Duration::from_secs(2)).unwrap();
+        drop(other);
+
+        // Dropping a permit frees the concurrency slot, allowing the 3rd request in the window.
+        drop(p1);
+        let p3 = limiter.acquire("device:alpha", t0 + Duration::from_secs(3)).unwrap();
+        drop(p2);
+        drop(p3);
+
+        // 4th request within 60s hits the rate limit with a non-zero retry-after.
+        match limiter.acquire("device:alpha", t0 + Duration::from_secs(10)).err() {
+            Some(RateLimitError::RateExceeded { retry_after_secs }) => {
+                assert!(retry_after_secs >= 50 && retry_after_secs <= 60, "{retry_after_secs}");
+            }
+            other => panic!("expected RateExceeded, got {other:?}"),
+        }
+
+        // Once the window elapses, requests succeed again.
+        let p4 = limiter.acquire("device:alpha", t0 + Duration::from_secs(61)).unwrap();
+        drop(p4);
+    }
+
+    #[test]
+    fn ai_triggering_command_classification_matches_protected_routes() {
+        for name in [
+            "send_turn",
+            "start_run",
+            "generate_session_title",
+            "create_job",
+            "run_job_now",
+        ] {
+            assert!(is_ai_triggering_command(name, &json!({})), "{name}");
+        }
+        assert!(is_ai_triggering_command("voice_live", &json!({ "action": "session" })));
+        assert!(is_ai_triggering_command("voice_live", &json!({ "action": " SESSION " })));
+        for non_ai_action in ["status", "configure", "stop", ""] {
+            assert!(
+                !is_ai_triggering_command("voice_live", &json!({ "action": non_ai_action })),
+                "voice_live {non_ai_action}"
+            );
+        }
+        assert!(!is_ai_triggering_command("voice_live", &json!({})));
+        for non_ai in ["get_app_bootstrap", "stop_run", "approve_run", "list_all_sessions"] {
+            assert!(!is_ai_triggering_command(non_ai, &json!({})), "{non_ai}");
         }
     }
 }

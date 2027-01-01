@@ -141,6 +141,13 @@ impl WebAccess {
     }
 }
 
+/// Loopback `X-Forwarded-For` headers are honored only while a local private-address forwarder
+/// is confirmed active and pointing at this server.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+fn should_trust_proxy(private_address: Option<&crate::private_address::PrivateAddress>) -> bool {
+    matches!(private_address, Some(crate::private_address::PrivateAddress::Ready { .. }))
+}
+
 /// The ports to try, starting with the one a private address `leads_to`, else the `saved` one.
 /// When someone `stays` with that port, no other one will do: a device would look for Iris
 /// where another program answers.
@@ -212,7 +219,11 @@ mod desktop {
     pub struct PrivateAddressSeen(Mutex<Option<PrivateAddress>>);
 
     fn seen(app: &AppHandle, answer: Option<PrivateAddress>) {
+        let active = should_trust_proxy(answer.as_ref());
         *app.state::<PrivateAddressSeen>().0.lock().unwrap_or_else(|e| e.into_inner()) = answer;
+        if let Some(paired) = app.state::<PairedDevices>().0.get() {
+            paired.set_trust_proxy(active);
+        }
     }
 
     fn save_port(app: &AppHandle, port: u16) -> Result<(), String> {
@@ -422,6 +433,14 @@ mod desktop {
                 Some(FrontendFile { bytes: asset.bytes, mime_type: asset.mime_type })
             }));
             let devices = devices(app);
+            let proxy_active = should_trust_proxy(
+                app.state::<PrivateAddressSeen>()
+                    .0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref(),
+            );
+            devices.set_trust_proxy(proxy_active);
             let ports = ports_to_try(
                 saved,
                 private_port.filter(|_| private_only),
@@ -442,6 +461,7 @@ mod desktop {
             }
         } else {
             access.stop().await;
+            seen(app, None);
         }
         // On means Iris stays in the tray when its window is closed; off means no tray.
         crate::keep_running::sync_tray(app, enabled);
@@ -674,17 +694,59 @@ mod tests {
         hold_ports(1).await[0].local_addr().unwrap().port()
     }
 
+    async fn start_near(access: &WebAccess, asked: u16, router: impl FnOnce(u16) -> Router) -> u16 {
+        match access.start(LOCAL, from(asked), None, router).await {
+            WebAccessStatus::On { port } => port,
+            other => panic!("expected WebAccess to start near port {asked}, got {other:?}"),
+        }
+    }
+
+    async fn start_on(access: &WebAccess, router: impl FnOnce(u16) -> Router) -> u16 {
+        start_near(access, free_port().await, router).await
+    }
+
     async fn ping(port: u16) -> Result<String, reqwest::Error> {
         reqwest::get(format!("http://127.0.0.1:{port}/ping")).await?.text().await
+    }
+
+    #[test]
+    fn proxy_trust_is_enabled_only_when_private_address_forwarder_is_ready() {
+        use crate::private_address::PrivateAddress;
+
+        assert!(!should_trust_proxy(None));
+        for inactive in [
+            PrivateAddress::Missing,
+            PrivateAddress::SignedOut,
+            PrivateAddress::NotPermitted,
+            PrivateAddress::Available,
+            PrivateAddress::NeedsAdmin { command: "tailscale serve ...".into() },
+            PrivateAddress::Unreadable { detail: "unexpected".into() },
+        ] {
+            assert!(!should_trust_proxy(Some(&inactive)), "{inactive:?}");
+        }
+        assert!(should_trust_proxy(Some(&PrivateAddress::Ready {
+            address: "https://host.example.ts.net".into(),
+        })));
+    }
+
+    #[tokio::test]
+    async fn start_helper_uses_reported_port_when_initial_candidate_is_taken() {
+        let held = hold_ports(1).await;
+        let taken = held[0].local_addr().unwrap().port();
+        let access = WebAccess::default();
+        let port = start_near(&access, taken, |_| router()).await;
+        assert_ne!(port, taken);
+        assert_eq!(access.status(), WebAccessStatus::On { port });
+        assert_eq!(ping(port).await.unwrap(), "pong");
+        access.stop().await;
     }
 
     #[tokio::test]
     async fn starts_serves_and_stops_closing_the_port() {
         let access = WebAccess::default();
         assert_eq!(access.status(), WebAccessStatus::Off);
-        let port = free_port().await;
-
-        assert_eq!(access.start(LOCAL, from(port), None, |_| router()).await, WebAccessStatus::On { port });
+        let port = start_on(&access, |_| router()).await;
+        assert_eq!(access.status(), WebAccessStatus::On { port });
         assert_eq!(ping(port).await.unwrap(), "pong");
 
         access.stop().await;
@@ -701,9 +763,9 @@ mod tests {
         access.stop().await;
         assert_eq!(access.status(), WebAccessStatus::Off);
 
-        let port = free_port().await;
+        let port = start_on(&access, |_| router()).await;
         let on = WebAccessStatus::On { port };
-        assert_eq!(access.start(LOCAL, from(port), None, |_| router()).await, on);
+        assert_eq!(access.status(), on);
         // Neither the same port again nor another one moves a server that is on.
         assert_eq!(access.start(LOCAL, from(port), None, |_| router()).await, on);
         assert_eq!(access.start(LOCAL, from(free_port().await), None, |_| router()).await, on);
@@ -827,8 +889,7 @@ mod tests {
             }),
         );
         let access = WebAccess::default();
-        let port = free_port().await;
-        access.start(LOCAL, from(port), None, |_| endless).await;
+        let port = start_on(&access, |_| endless).await;
 
         let mut stream = reqwest::get(format!("http://127.0.0.1:{port}/stream"))
             .await
@@ -880,8 +941,7 @@ mod tests {
                     next.run(request)
                 }));
             let access = WebAccess::default();
-            let port = free_port().await;
-            assert_eq!(access.start(LOCAL, from(port), None, |_| router).await, WebAccessStatus::On { port });
+            let port = start_on(&access, |_| router).await;
             Self { access, port, turn, arrivals, waiting, done }
         }
 
