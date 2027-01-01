@@ -34,6 +34,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -256,6 +257,10 @@ pub struct DeviceAuth {
     devices_path: PathBuf,
     code_path: PathBuf,
     state: Mutex<Inner>,
+    /// Whether `X-Forwarded-For` on loopback connections is honored for per-IP pairing lockouts
+    /// and rate limits. Disabled by default; toggled on only behind an explicit trusted local
+    /// reverse proxy (`iris-web --trust-proxy`) or an active desktop private-address forwarder.
+    trust_proxy: Arc<AtomicBool>,
     /// Called after the list of devices or the pending code changed.
     changed: Box<dyn Fn() + Send + Sync>,
 }
@@ -268,10 +273,25 @@ impl DeviceAuth {
             devices_path: config_path.with_file_name("web-devices.json"),
             code_path: config_path.with_file_name("web-pairing-code.json"),
             state: Mutex::default(),
+            trust_proxy: Arc::new(AtomicBool::new(false)),
             changed: Box::new(changed),
         };
         let _ = auth.refresh(&mut auth.state());
         Arc::new(auth)
+    }
+
+    /// Enable or disable trusting `X-Forwarded-For` headers received over loopback connections.
+    pub fn set_trust_proxy(&self, trusted: bool) {
+        self.trust_proxy.store(trusted, Ordering::Release);
+    }
+
+    /// Whether `X-Forwarded-For` headers on loopback connections are currently trusted.
+    pub fn trust_proxy(&self) -> bool {
+        self.trust_proxy.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn trust_proxy_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.trust_proxy)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -741,16 +761,30 @@ fn connected_from(request: &Request) -> IpAddr {
         .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |info| info.0.ip())
 }
 
-/// The address a request comes from. Behind a forwarder on this computer (a private address)
-/// every browser arrives from this computer's own address, and the forwarder names the real
-/// one. Only a connection from this computer is believed about that.
-fn peer_of(request: &Request) -> IpAddr {
-    let peer = connected_from(request);
-    let forwarded = || {
-        let named = request.headers().get("x-forwarded-for")?.to_str().ok()?;
-        named.rsplit(',').next()?.trim().parse().ok()
-    };
-    Some(peer).filter(IpAddr::is_loopback).and_then(|_| forwarded()).unwrap_or(peer)
+/// The client address for pairing lockouts and rate limiting.
+///
+/// `X-Forwarded-For` is ignored by default so local callers cannot spoof another IP to bypass
+/// lockouts or rate limits. Only when `trust_proxy` is explicitly enabled and the connection
+/// comes from loopback (a trusted local reverse proxy or private-address forwarder) is the
+/// rightmost valid address in the last `X-Forwarded-For` header used.
+pub(crate) fn client_ip(peer: IpAddr, headers: &HeaderMap, trust_proxy: bool) -> IpAddr {
+    if !trust_proxy || !peer.to_canonical().is_loopback() {
+        return peer;
+    }
+    headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|named| named.rsplit(',').next())
+        .and_then(|addr| addr.trim().parse().ok())
+        .unwrap_or(peer)
+}
+
+/// The address a request comes from, honoring `X-Forwarded-For` on loopback only when
+/// `trust_proxy` is enabled.
+fn peer_of(request: &Request, trust_proxy: bool) -> IpAddr {
+    client_ip(connected_from(request), request.headers(), trust_proxy)
 }
 
 /// The body of a request of the exchange or the sign-in: one short line that arrives at once.
@@ -813,9 +847,10 @@ pub async fn guard(State(auth): State<Arc<DeviceAuth>>, mut request: Request, ne
     }
 
     if path == PAIR_ROUTE && request.method() == Method::POST {
-        // Counting wrong codes against the real device behind a forwarder keeps one device's
-        // mistakes from locking out the others.
-        let peer = peer_of(&request);
+        // Counting wrong codes against the real device behind an explicitly trusted local
+        // forwarder keeps one device's mistakes from locking out others, while direct loopback
+        // connections ignore spoofable X-Forwarded-For headers by default.
+        let peer = peer_of(&request, auth.trust_proxy());
         let Some(asked) = small_body(request.into_body())
             .await
             .and_then(|body| serde_json::from_slice::<PairRequest>(&body).ok())
@@ -1606,10 +1641,88 @@ mod tests {
         assert!(auth.devices().is_empty());
     }
 
+    #[test]
+    fn peer_of_ignores_x_forwarded_for_unless_proxy_trust_is_explicitly_enabled() {
+        let req_with_xff = |peer: SocketAddr, values: &[&str]| {
+            let mut req = Request::builder().uri(PAIR_ROUTE).body(Body::empty()).unwrap();
+            req.extensions_mut().insert(ConnectInfo(peer));
+            for value in values {
+                req.headers_mut()
+                    .append("x-forwarded-for", HeaderValue::from_str(value).unwrap());
+            }
+            req
+        };
+
+        let ipv4_loopback: SocketAddr = "127.0.0.1:41234".parse().unwrap();
+        let ipv6_loopback: SocketAddr = "[::1]:41234".parse().unwrap();
+        let lan_peer: SocketAddr = "192.0.2.50:41234".parse().unwrap();
+        let spoofed: IpAddr = "100.64.0.7".parse().unwrap();
+
+        // With trust_proxy = false (default), X-Forwarded-For is ignored on IPv4 and IPv6 loopback.
+        assert_eq!(
+            peer_of(&req_with_xff(ipv4_loopback, &["100.64.0.7"]), false),
+            ipv4_loopback.ip()
+        );
+        assert_eq!(
+            peer_of(&req_with_xff(ipv6_loopback, &["100.64.0.7"]), false),
+            ipv6_loopback.ip()
+        );
+
+        // With trust_proxy = true, loopback honors the rightmost valid entry of the last header,
+        // while non-loopback peers never trust X-Forwarded-For.
+        assert_eq!(
+            peer_of(&req_with_xff(ipv4_loopback, &["203.0.113.9, 100.64.0.7"]), true),
+            spoofed
+        );
+        assert_eq!(
+            peer_of(&req_with_xff(ipv6_loopback, &["203.0.113.9", "100.64.0.7"]), true),
+            spoofed
+        );
+        assert_eq!(
+            peer_of(&req_with_xff(lan_peer, &["100.64.0.7"]), true),
+            lan_peer.ip()
+        );
+    }
+
+    #[tokio::test]
+    async fn spoofed_x_forwarded_for_from_loopback_cannot_bypass_lockout_without_proxy_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        assert!(!auth.trust_proxy(), "proxy trust must default to false");
+        let base = serve(guarded(&auth)).await;
+        let client = reqwest::Client::new();
+        let code = auth.new_code(now_secs()).unwrap().code;
+        let try_from = |device: String, code: String| {
+            client
+                .post(format!("{base}{PAIR_ROUTE}"))
+                .header("origin", &base)
+                .header("x-forwarded-for", device)
+                .json(&json!({ "code": code }))
+                .send()
+        };
+
+        // Rotating spoofed X-Forwarded-For headers from 127.0.0.1 still lock out 127.0.0.1.
+        for n in 0..=ADDRESS_FREE_TRIES {
+            let status = try_from(format!("100.64.0.{}", 10 + n), wrong(&code))
+                .await
+                .unwrap()
+                .status();
+            assert_eq!(status, 403);
+        }
+        let fresh = auth.new_code(now_secs()).unwrap().code;
+        assert_eq!(
+            try_from("100.64.0.99".into(), fresh).await.unwrap().status(),
+            429,
+            "a fresh spoofed X-Forwarded-For must not bypass loopback lockout when trust_proxy is false"
+        );
+        assert!(auth.devices().is_empty());
+    }
+
     #[tokio::test]
     async fn behind_a_forwarder_on_this_computer_wrong_codes_count_against_the_real_device() {
         let dir = tempfile::tempdir().unwrap();
         let auth = auth_in(dir.path());
+        auth.set_trust_proxy(true);
         let base = serve(guarded(&auth)).await;
         let client = reqwest::Client::new();
         let code = auth.new_code(now_secs()).unwrap().code;
@@ -1626,10 +1739,18 @@ mod tests {
             try_from("203.0.113.9, 100.64.0.7", wrong(&code)).await.unwrap();
         }
         assert_eq!(try_from("100.64.0.7", wrong(&code)).await.unwrap().status(), 429);
-        // ...and another device, arriving through the same forwarder, still pairs.
+        // ...and another device, arriving through the same trusted forwarder, still pairs.
         let fresh = auth.new_code(now_secs()).unwrap().code;
         assert_eq!(try_from("100.64.0.8", fresh).await.unwrap().status(), 200);
         assert_eq!(auth.devices().len(), 1);
+
+        // Turning proxy trust back off dynamically immediately stops honoring X-Forwarded-For.
+        auth.set_trust_proxy(false);
+        let next_code = auth.new_code(now_secs()).unwrap().code;
+        for _ in 0..=ADDRESS_FREE_TRIES {
+            try_from("100.64.0.20", wrong(&next_code)).await.unwrap();
+        }
+        assert_eq!(try_from("100.64.0.21", wrong(&next_code)).await.unwrap().status(), 429);
     }
 
     #[tokio::test]
@@ -1937,6 +2058,7 @@ mod tests {
     async fn pairing_and_commands_work_through_a_private_https_address() {
         let dir = tempfile::tempdir().unwrap();
         let auth = auth_in(dir.path());
+        auth.set_trust_proxy(true);
         let base = serve(guarded(&auth)).await;
         let client = reqwest::Client::new();
         let name = "my-computer.example-net.ts.net";

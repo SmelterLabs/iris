@@ -509,6 +509,7 @@ impl EarlierPhone {
         }] });
         std::fs::write(dir.path().join("web-devices.json"), devices.to_string()).unwrap();
         let auth = DeviceAuth::beside_config(&dir.path().join("config.json"), || {});
+        auth.set_trust_proxy(true);
         let reached = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = Arc::clone(&reached);
         let router = axum::Router::new()
@@ -646,4 +647,129 @@ fn secrets_are_compared_with_every_stored_one_and_only_in_constant_time() {
             assert!(!(compares && line.contains("hash")), "line {}: {line}", number + 1);
         }
     }
+}
+
+#[tokio::test]
+async fn spoofed_x_forwarded_for_from_loopback_never_bypasses_pairing_lockout_or_direct_sign_in_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = DeviceAuth::beside_config(&dir.path().join("config.json"), || {});
+    let router = axum::Router::new()
+        .route("/api/cmd/{name}", axum::routing::post(|| async { "cmd" }))
+        .fallback(|| async { "page" })
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), guard));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    auth.serve_at(port, true);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await;
+    });
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::new();
+
+    // 1. With trust_proxy false (default), spoofing X-Forwarded-For on loopback does not escape lockout.
+    let code = auth.new_code(now_secs()).unwrap().code;
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    for n in 0..=ADDRESS_FREE_TRIES {
+        let resp = client
+            .post(format!("{base}{PAIR_ROUTE}"))
+            .header("origin", &base)
+            .header("x-forwarded-for", format!("198.51.100.{}", 10 + n))
+            .json(&json!({ "code": wrong }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 403);
+    }
+    let locked = client
+        .post(format!("{base}{PAIR_ROUTE}"))
+        .header("origin", &base)
+        .header("x-forwarded-for", "198.51.100.99")
+        .json(&json!({ "code": code }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(locked.status(), 429);
+
+    // 2. With trust_proxy true, a trusted local forwarder isolates pairing lockouts per client IP,
+    // while direct-door sign-in still checks the raw socket peer so a local process cannot spoof a
+    // remote IP to recover a lost key.
+    auth.set_trust_proxy(true);
+    let fresh = auth.new_code(now_secs()).unwrap().code;
+    let paired = client
+        .post(format!("{base}{PAIR_ROUTE}"))
+        .header("origin", &base)
+        .header("x-forwarded-for", "192.0.2.77")
+        .json(&json!({ "code": fresh, "name": "Phone" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(paired.status(), 200);
+
+    let device_cookie = paired.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let key = new_key();
+    async fn finish(
+        client: &reqwest::Client,
+        base: &str,
+        device_cookie: &str,
+        key: &EcdsaKeyPair,
+        cookies: &str,
+    ) -> Result<String, reqwest::StatusCode> {
+        let post = |path: String, cookie: String, body: serde_json::Value| {
+            client
+                .post(format!("{base}{path}"))
+                .header("origin", base)
+                .header("cookie", cookie)
+                .header("x-forwarded-for", "192.0.2.77")
+                .json(&body)
+                .send()
+        };
+        let asked: serde_json::Value = post(CHALLENGE_ROUTE.into(), device_cookie.into(), json!({}))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let signed = sign(key, base, asked["challenge"].as_str().unwrap());
+        let resp = post(
+            SIGN_IN_ROUTE.into(),
+            device_cookie.into(),
+            json!({ "challenge": signed.challenge, "publicKey": signed.public_key, "signature": signed.signature }),
+        )
+        .await
+        .unwrap();
+        if resp.status() != 200 {
+            return Err(resp.status());
+        }
+        let next: serde_json::Value = resp.json().await.unwrap();
+        let path = format!("{RETURN_ROUTE}{}", next["returnPath"].as_str().unwrap());
+        let done = post(path, cookies.into(), json!({ "ticket": next["ticket"] }))
+            .await
+            .unwrap();
+        let return_cookie = done
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .nth(1)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.split(';').next().unwrap().to_string())
+            .unwrap_or_default();
+        Ok(return_cookie)
+    }
+    let returned = finish(&client, &base, &device_cookie, &key, &device_cookie).await.unwrap();
+    let both = format!("{device_cookie}; {returned}");
+    let _ = finish(&client, &base, &device_cookie, &key, &both).await.unwrap();
+    // Age the door past FORGOTTEN_AFTER_SECS, then try replacing the key from loopback with a
+    // spoofed remote X-Forwarded-For: sign-in must still see the local socket peer and refuse (401).
+    auth.state().devices[0].doors[0].used_secs = now_secs().saturating_sub(30 * DAY);
+    let replacement = new_key();
+    assert_eq!(
+        finish(&client, &base, &device_cookie, &replacement, &both).await,
+        Err(reqwest::StatusCode::UNAUTHORIZED)
+    );
 }

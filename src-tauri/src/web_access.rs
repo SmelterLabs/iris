@@ -141,6 +141,13 @@ impl WebAccess {
     }
 }
 
+/// Loopback `X-Forwarded-For` headers are honored only while a local private-address forwarder
+/// is confirmed active and pointing at this server.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+fn should_trust_proxy(private_address: Option<&crate::private_address::PrivateAddress>) -> bool {
+    matches!(private_address, Some(crate::private_address::PrivateAddress::Ready { .. }))
+}
+
 /// The ports to try, starting with the one a private address `leads_to`, else the `saved` one.
 /// When someone `stays` with that port, no other one will do: a device would look for Iris
 /// where another program answers.
@@ -212,7 +219,11 @@ mod desktop {
     pub struct PrivateAddressSeen(Mutex<Option<PrivateAddress>>);
 
     fn seen(app: &AppHandle, answer: Option<PrivateAddress>) {
+        let active = should_trust_proxy(answer.as_ref());
         *app.state::<PrivateAddressSeen>().0.lock().unwrap_or_else(|e| e.into_inner()) = answer;
+        if let Some(paired) = app.state::<PairedDevices>().0.get() {
+            paired.set_trust_proxy(active);
+        }
     }
 
     fn save_port(app: &AppHandle, port: u16) -> Result<(), String> {
@@ -422,6 +433,14 @@ mod desktop {
                 Some(FrontendFile { bytes: asset.bytes, mime_type: asset.mime_type })
             }));
             let devices = devices(app);
+            let proxy_active = should_trust_proxy(
+                app.state::<PrivateAddressSeen>()
+                    .0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref(),
+            );
+            devices.set_trust_proxy(proxy_active);
             let ports = ports_to_try(
                 saved,
                 private_port.filter(|_| private_only),
@@ -442,6 +461,7 @@ mod desktop {
             }
         } else {
             access.stop().await;
+            seen(app, None);
         }
         // On means Iris stays in the tray when its window is closed; off means no tray.
         crate::keep_running::sync_tray(app, enabled);
@@ -676,6 +696,26 @@ mod tests {
 
     async fn ping(port: u16) -> Result<String, reqwest::Error> {
         reqwest::get(format!("http://127.0.0.1:{port}/ping")).await?.text().await
+    }
+
+    #[test]
+    fn proxy_trust_is_enabled_only_when_private_address_forwarder_is_ready() {
+        use crate::private_address::PrivateAddress;
+
+        assert!(!should_trust_proxy(None));
+        for inactive in [
+            PrivateAddress::Missing,
+            PrivateAddress::SignedOut,
+            PrivateAddress::NotPermitted,
+            PrivateAddress::Available,
+            PrivateAddress::NeedsAdmin { command: "tailscale serve ...".into() },
+            PrivateAddress::Unreadable { detail: "unexpected".into() },
+        ] {
+            assert!(!should_trust_proxy(Some(&inactive)), "{inactive:?}");
+        }
+        assert!(should_trust_proxy(Some(&PrivateAddress::Ready {
+            address: "https://host.example.ts.net".into(),
+        })));
     }
 
     #[tokio::test]

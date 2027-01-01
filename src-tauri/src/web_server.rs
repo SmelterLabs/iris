@@ -24,9 +24,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
@@ -120,6 +120,10 @@ pub fn build_router(
     devices: Option<Arc<DeviceAuth>>,
     own_names: Vec<String>,
 ) -> Router {
+    let trust_proxy = devices
+        .as_ref()
+        .map(|d| d.trust_proxy_flag())
+        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     build_router_with_limiters(
         ctx,
         frontend,
@@ -127,6 +131,7 @@ pub fn build_router(
         own_names,
         Arc::new(ClientRateLimiter::for_uploads()),
         Arc::new(ClientRateLimiter::for_ai_commands()),
+        trust_proxy,
     )
 }
 
@@ -137,6 +142,7 @@ fn build_router_with_limiters(
     own_names: Vec<String>,
     upload_limiter: Arc<ClientRateLimiter>,
     ai_limiter: Arc<ClientRateLimiter>,
+    trust_proxy: Arc<AtomicBool>,
 ) -> Router {
     let router = Router::new()
         .merge(ctx.app_state().media.router("/api/media/{token}"))
@@ -144,6 +150,7 @@ fn build_router_with_limiters(
         .route("/api/events", get(handle_events))
         .route("/api/cmd/{name}", post(handle_command).layer(compression()))
         .route(UPLOAD_ROUTE, post(handle_attachment_upload))
+        .layer(Extension(TrustProxy(trust_proxy)))
         .layer(Extension(AiRateLimiter(ai_limiter)))
         .layer(Extension(UploadRateLimiter(upload_limiter)))
         .with_state(ctx);
@@ -274,14 +281,27 @@ pub async fn serve(
     frontend: Option<Frontend>,
     devices: Option<Arc<DeviceAuth>>,
     own_names: Vec<String>,
+    trust_proxy: bool,
 ) -> Result<(), String> {
     let failed = |e| format!("Could not bind Iris web server on {addr}: {e}");
     let listener = crate::web_connections::listen(addr).await.map_err(failed)?;
-    if let Some(devices) = &devices {
+    let trust_proxy_flag = if let Some(devices) = &devices {
         devices.serve_at(listener.local_addr().map_err(failed)?.port(), true);
-    }
+        devices.set_trust_proxy(trust_proxy);
+        devices.trust_proxy_flag()
+    } else {
+        Arc::new(AtomicBool::new(trust_proxy))
+    };
     let pairing = devices.is_some();
-    let router = build_router(ctx, frontend, devices, own_names);
+    let router = build_router_with_limiters(
+        ctx,
+        frontend,
+        devices,
+        own_names,
+        Arc::new(ClientRateLimiter::for_uploads()),
+        Arc::new(ClientRateLimiter::for_ai_commands()),
+        trust_proxy_flag,
+    );
     crate::web_connections::serve(listener, router, pairing, CancellationToken::new()).await;
     Ok(())
 }
@@ -440,6 +460,7 @@ async fn handle_command(
     AxumState(ctx): AxumState<WebContext>,
     AxumPath(name): AxumPath<String>,
     Extension(AiRateLimiter(ai_limiter)): Extension<AiRateLimiter>,
+    Extension(TrustProxy(trust_proxy)): Extension<TrustProxy>,
     paired: Option<Extension<PairedDevice>>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
@@ -451,6 +472,7 @@ async fn handle_command(
             paired.as_ref().map(|Extension(d)| d),
             peer.map(|Extension(ConnectInfo(addr))| addr),
             &headers,
+            trust_proxy.load(Ordering::Acquire),
         );
         match ai_limiter.acquire(&client_key, Instant::now()) {
             Ok(permit) => Some(permit),
@@ -513,6 +535,9 @@ struct UploadRateLimiter(Arc<ClientRateLimiter>);
 
 #[derive(Clone)]
 struct AiRateLimiter(Arc<ClientRateLimiter>);
+
+#[derive(Clone)]
+struct TrustProxy(Arc<AtomicBool>);
 
 #[derive(Default)]
 struct ClientLimitState {
@@ -614,23 +639,13 @@ fn request_client_key(
     paired: Option<&PairedDevice>,
     peer: Option<SocketAddr>,
     headers: &HeaderMap,
+    trust_proxy: bool,
 ) -> String {
     if let Some(device) = paired {
         return format!("device:{}", device.id);
     }
     if let Some(addr) = peer {
-        let ip = addr.ip();
-        let forwarded = ip
-            .is_loopback()
-            .then(|| {
-                headers
-                    .get("x-forwarded-for")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.rsplit(',').next())
-                    .and_then(|v| v.trim().parse::<IpAddr>().ok())
-            })
-            .flatten();
-        return format!("ip:{}", forwarded.unwrap_or(ip));
+        return format!("ip:{}", crate::web_auth::client_ip(addr.ip(), headers, trust_proxy));
     }
     "ip:unknown".to_string()
 }
@@ -674,6 +689,7 @@ impl Drop for UnfinishedUpload<'_> {
 async fn handle_attachment_upload(
     AxumState(ctx): AxumState<WebContext>,
     Extension(UploadRateLimiter(limiter)): Extension<UploadRateLimiter>,
+    Extension(TrustProxy(trust_proxy)): Extension<TrustProxy>,
     paired: Option<Extension<PairedDevice>>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Query(query): Query<UploadQuery>,
@@ -684,6 +700,7 @@ async fn handle_attachment_upload(
         paired.as_ref().map(|Extension(d)| d),
         peer.map(|Extension(ConnectInfo(addr))| addr),
         &headers,
+        trust_proxy.load(Ordering::Acquire),
     );
     let _permit = match limiter.acquire(&client_key, Instant::now()) {
         Ok(permit) => permit,
@@ -3400,6 +3417,7 @@ mod tests {
             Vec::new(),
             limiter,
             Arc::new(ClientRateLimiter::for_ai_commands()),
+            Arc::new(AtomicBool::new(false)),
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -3665,6 +3683,7 @@ mod tests {
             Vec::new(),
             Arc::new(ClientRateLimiter::for_uploads()),
             ai_limiter,
+            Arc::new(AtomicBool::new(false)),
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
