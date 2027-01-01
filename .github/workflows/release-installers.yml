@@ -1,0 +1,86 @@
+name: release-installers
+
+# Builds the macOS and Linux installers of a release, checks them, and opens each one once.
+# It publishes nothing: download the artifacts and attach them to the release.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release-installers.yml
+      - scripts/build_release.py
+      - scripts/check_release_paths.py
+      - scripts/linux-build-packages.sh
+      - src-tauri/tauri.conf.json
+      - src-tauri/Entitlements.plist
+      - src-tauri/Info.plist
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: installers (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos, os: macos-latest }
+          # The oldest Ubuntu whose libraries the build accepts; the packages need it or newer.
+          - { name: linux, os: ubuntu-24.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The build stamps its distance from the release tag.
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - if: runner.os == 'Linux'
+        run: sh scripts/linux-build-packages.sh && sudo apt-get install -y xvfb dbus-x11
+      - run: npm install --global pnpm@11.8.0
+      - run: pnpm install --frozen-lockfile
+      - name: Build and check
+        run: python3 scripts/build_release.py
+      - name: Collect
+        run: |
+          mkdir installers
+          find src-tauri/target/installer/release/bundle -maxdepth 2 -type f \
+            \( -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp {} installers/ \;
+          ls -l installers
+      - name: Open each one
+        run: |
+          opens() {
+            export IRIS_CONFIG_PATH="$RUNNER_TEMP/$1/config.json"
+            mkdir -p "$RUNNER_TEMP/$1"; shift
+            "$@" & local app=$!
+            sleep 20
+            kill -0 "$app"
+            grep "started" "$(dirname "$IRIS_CONFIG_PATH")/iris.log"
+            kill "$app"; wait "$app" || true
+          }
+          if [ "$RUNNER_OS" = macOS ]; then
+            hdiutil attach installers/*.dmg -nobrowse -mountpoint "$RUNNER_TEMP/dmg"
+            cp -R "$RUNNER_TEMP/dmg/Iris.app" /Applications/
+            # Without an intact signature macOS calls a downloaded app damaged.
+            codesign --verify --deep --strict --verbose=2 /Applications/Iris.app
+            opens dmg /Applications/Iris.app/Contents/MacOS/iris
+          else
+            sudo apt-get install -y ./installers/*.deb
+            opens deb xvfb-run -a dbus-run-session -- iris
+            export APPIMAGE_EXTRACT_AND_RUN=1
+            opens appimage xvfb-run -a dbus-run-session -- ./installers/*.AppImage
+          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: installers-${{ matrix.name }}
+          path: installers
+          if-no-files-found: error
+          retention-days: 14

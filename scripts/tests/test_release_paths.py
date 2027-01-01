@@ -113,6 +113,42 @@ def test_unpacking_must_yield_the_program(tmp_path: Path, monkeypatch: pytest.Mo
     check.unpack(tmp_path / "setup.exe", tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("name", "tool"),
+    [("Iris.dmg", "hdiutil"), ("iris.deb", "dpkg-deb"), ("Iris.AppImage", "Iris.AppImage")],
+)
+def test_each_installer_is_unpacked_with_its_own_tool(
+    name: str, tool: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[str] = []
+    monkeypatch.setattr(check, "_run", lambda command, cwd=None: ran.append(Path(command[0]).name))
+    into = tmp_path / "out"
+    into.mkdir()
+    with pytest.raises(check.CheckError):  # nothing came out of it
+        check.unpack(tmp_path / name, into)
+    assert ran[0] == tool
+    (into / "iris").write_bytes(b"/home/alex/project/main.c")
+    check.unpack(tmp_path / name, into)
+
+    (tmp_path / name).write_bytes(b"")
+    monkeypatch.setattr(check, "unpack", lambda _, out: (out / "iris").write_bytes(b"/home/alex/a.c"))
+    assert check.main([str(tmp_path / name)]) == 1
+
+
+def test_a_release_needs_exactly_one_file_of_each_kind(tmp_path: Path) -> None:
+    kinds = {"deb": "*.deb", "appimage": "*.AppImage"}
+    for kind in kinds:
+        (tmp_path / kind).mkdir()
+    (tmp_path / "deb" / "a.deb").touch()
+    with pytest.raises(ValueError, match="AppImage"):
+        build_release.built_installers(tmp_path, kinds)
+    (tmp_path / "appimage" / "a.AppImage").touch()
+    assert len(build_release.built_installers(tmp_path, kinds)) == 2
+    (tmp_path / "deb" / "older.deb").touch()
+    with pytest.raises(ValueError, match="found 2"):
+        build_release.built_installers(tmp_path, kinds)
+
+
 def test_the_most_specific_folder_is_remapped_last() -> None:
     home = Path("/people/alex")
     flags = build_release.remap_flags(

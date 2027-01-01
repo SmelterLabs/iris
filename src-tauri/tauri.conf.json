@@ -47,6 +47,8 @@
       }
     },
     "macOS": {
+      "minimumSystemVersion": "13.3",
+      "signingIdentity": "-",
       "entitlements": "Entitlements.plist",
       "infoPlist": "Info.plist"
     }

@@ -7,8 +7,8 @@ proves it.
 Usage:
     python scripts/check_release_paths.py INSTALLER_ARCHIVE_OR_FOLDER ...
 
-An installer (`.exe`) is unpacked with 7-Zip, and both the installer and every file inside it are
-scanned. The bridge plugin archive (`.tar.gz`) is read
+An installer is unpacked, and both the installer and every file inside it are scanned: `.exe` with
+7-Zip on any system, `.dmg` on macOS, `.deb` and `.AppImage` on Linux. The bridge plugin archive (`.tar.gz`) is read
 file by file too. A folder is scanned file by file: pass the frontend output (`dist`) as well, because its
 files sit compressed inside the program, where a scan cannot read them.
 
@@ -35,7 +35,8 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PROGRAM = "iris.exe"
+PROGRAMS = {"iris", "iris.exe"}
+INSTALLERS = {".exe", ".dmg", ".deb", ".appimage"}
 # Windows folders under `Users` that name no person.
 SHARED_PROFILES = {"public", "default", "all users"}
 ENCODINGS = ("utf-8", "utf-16-le")
@@ -117,17 +118,39 @@ def seven_zip() -> str:
     raise CheckError("7-Zip is needed to unpack the installer: install it or put `7z` on PATH")
 
 
-def unpack(installer: Path, into: Path) -> None:
-    result = subprocess.run(
-        [seven_zip(), "x", "-y", f"-o{into}", str(installer)],
-        capture_output=True,
-        text=True,
-        errors="replace",
-    )
+def _run(command: list[str], cwd: Path | None = None) -> None:
+    try:
+        result = subprocess.run(
+            command, cwd=cwd, capture_output=True, text=True, errors="replace"
+        )
+    except FileNotFoundError as error:
+        raise CheckError(f"{command[0]} is needed to unpack this installer") from error
     if result.returncode != 0:
-        raise CheckError(f"7-Zip could not unpack {installer}: {result.stderr.strip()}")
-    if not any(path.name.lower() == PROGRAM for path in into.rglob("*")):
-        raise CheckError(f"{installer} unpacked without {PROGRAM}: not an installer of this app")
+        raise CheckError(f"{command[0]} failed: {result.stderr.strip()}")
+
+
+def _unpack_dmg(image: Path, into: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="iris-dmg-") as mount:
+        _run(["hdiutil", "attach", str(image), "-nobrowse", "-readonly", "-mountpoint", mount])
+        try:
+            for app in Path(mount).glob("*.app"):
+                shutil.copytree(app, into / app.name, symlinks=True)
+        finally:
+            _run(["hdiutil", "detach", mount, "-force"])
+
+
+def unpack(installer: Path, into: Path) -> None:
+    kind = installer.suffix.lower()
+    if kind == ".dmg":
+        _unpack_dmg(installer, into)
+    elif kind == ".deb":
+        _run(["dpkg-deb", "--extract", str(installer), str(into)])
+    elif kind == ".appimage":
+        _run([str(installer.resolve()), "--appimage-extract"], cwd=into)
+    else:
+        _run([seven_zip(), "x", "-y", f"-o{into}", str(installer)])
+    if not any(path.name.lower() in PROGRAMS and path.is_file() for path in into.rglob("*")):
+        raise CheckError(f"{installer} unpacked without the program: not an installer of this app")
 
 
 def scan_archive(archive: Path, folders: list[Path]) -> tuple[int, dict[str, Counter[str]]]:
@@ -150,7 +173,8 @@ def scan_archive(archive: Path, folders: list[Path]) -> tuple[int, dict[str, Cou
 
 
 def scan_folder(folder: Path, folders: list[Path]) -> tuple[int, dict[str, Counter[str]]]:
-    files = [path for path in sorted(folder.rglob("*")) if path.is_file()]
+    # A link is scanned where it points, if that is inside the folder.
+    files = [p for p in sorted(folder.rglob("*")) if p.is_file() and not p.is_symlink()]
     if not files:
         raise CheckError(f"nothing to check in {folder}")
     hits = {
@@ -165,7 +189,7 @@ def check(target: Path, folders: list[Path]) -> bool:
     """Scan one installer, archive or folder and print the result. True when it is clean."""
     if target.is_dir():
         count, hits = scan_folder(target, folders)
-    elif target.is_file() and target.suffix.lower() == ".exe":
+    elif target.is_file() and target.suffix.lower() in INSTALLERS:
         with tempfile.TemporaryDirectory(prefix="iris-installer-") as temporary:
             unpack(target, Path(temporary))
             count, hits = scan_folder(Path(temporary), folders)
@@ -174,7 +198,7 @@ def check(target: Path, folders: list[Path]) -> bool:
     elif target.is_file() and target.name.lower().endswith(".tar.gz"):
         count, hits = scan_archive(target, folders)
     else:
-        raise CheckError(f"not a folder, a Windows installer or a .tar.gz archive: {target}")
+        raise CheckError(f"not a folder, an installer or a .tar.gz archive: {target}")
     for name, found in hits.items():
         for text, times in found.most_common():
             print(f"{target.name}: {name}: {text} ({times}x)")
