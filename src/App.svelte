@@ -334,6 +334,7 @@
     preserveSessionPlacement,
     sameSessions,
     sameSessionSummary,
+    upsertSessionFront,
     withFields,
     type TargetedSessionRef,
   } from './lib/sessionList';
@@ -1127,6 +1128,37 @@
   let firstTurnSentAt = $state<Record<string, number>>({});
   /** When Iris created a session, so a session list requested before that cannot drop it. */
   const createdHereAtMs = new Map<string, number>();
+  /**
+   * Gateway session keys created by an in-flight `sendFirstTurn` that have not yet replaced
+   * their local pending placeholder. Suppressed from targeted pushes and full refreshes so the
+   * sidebar never shows both the pending placeholder and the newly created row at once.
+   */
+  const stagingSessionKeys = new Set<string>();
+  /** Unused gateway sessions currently being deleted after a failed first-turn send. */
+  const deletingUnusedSessionKeys = new Set<string>();
+  /** When an unused gateway session finished deleting, so older refreshes cannot resurrect it. */
+  const deletedUnusedAtMs = new Map<string, number>();
+
+  function isSuppressedSessionKey(key: string, requestedAtMs?: number): boolean {
+    if (stagingSessionKeys.has(key) || deletingUnusedSessionKeys.has(key)) return true;
+    if (orphanedSessions.some((r) => `${r.agentId}:${r.sessionId}` === key)) return true;
+    const deletedAt = deletedUnusedAtMs.get(key);
+    if (deletedAt !== undefined) {
+      return requestedAtMs === undefined ? true : deletedAt >= requestedAtMs;
+    }
+    return false;
+  }
+
+  /** Hide a freshly created gateway session until `sendFirstTurn` finishes promoting or rolling it back. */
+  function beginStagingCreatedSession(key: string) {
+    stagingSessionKeys.add(key);
+    latestTargetedSessionSeq.set(key, ++targetedSessionSeq);
+    pendingChangedSessions.delete(key);
+    if (rawSession(key)) {
+      sessions = sessions.filter((item) => sessionKey(item) !== key);
+    }
+    setSeenMarkers(forgetSeenMarker(seenMarkers, key));
+  }
   // Order overlapping list, summary and rename answers, including within a single millisecond.
   let titleRevision = 0;
   const renamedAt = new Map<string, number>();
@@ -1391,6 +1423,7 @@
     const failedAgentIds = new Set(fetchErrors.map((e) => e.agentId));
     const inUse = (key: string) =>
       key === selectedSessionKey ||
+      stagingSessionKeys.has(key) ||
       Boolean(activeRuns[key]) ||
       // A session with a naming record has, or had, a message.
       Boolean(titleRecords[key]) ||
@@ -1432,13 +1465,32 @@
 
   /**
    * Delete a gateway session that was created for a first message which then never started.
-   * If the gateway cannot be reached the session is remembered and removed on a later launch.
+   * Immediately drops any prematurely pushed copy from the list and suppresses stale pushes or
+   * refreshes while deletion runs; if the gateway cannot be reached the session is remembered
+   * and removed on a later launch.
    */
   async function removeUnusedGatewaySession(agentId: string, sessionId: string) {
+    const key = `${agentId}:${sessionId}`;
+    stagingSessionKeys.delete(key);
+    deletingUnusedSessionKeys.add(key);
+    latestTargetedSessionSeq.set(key, ++targetedSessionSeq);
+    pendingChangedSessions.delete(key);
+    if (rawSession(key)) {
+      sessions = sessions.filter((item) => sessionKey(item) !== key);
+    }
+    setSeenMarkers(forgetSeenMarker(seenMarkers, key));
     try {
       await deleteSession(agentId, sessionId);
+      deletedUnusedAtMs.set(key, Date.now());
+      if (rawSession(key)) {
+        sessions = sessions.filter((item) => sessionKey(item) !== key);
+      }
     } catch {
-      orphanedSessions = [...orphanedSessions, { agentId, sessionId }];
+      if (!orphanedSessions.some((r) => r.agentId === agentId && r.sessionId === sessionId)) {
+        orphanedSessions = [...orphanedSessions, { agentId, sessionId }];
+      }
+    } finally {
+      deletingUnusedSessionKeys.delete(key);
     }
   }
 
@@ -3122,7 +3174,9 @@
   }
 
   async function flushTargetedSessionChanges() {
-    const updated = [...pendingChangedSessions.values()];
+    const updated = [...pendingChangedSessions.values()].filter(
+      (ref) => !isSuppressedSessionKey(`${ref.agentId}:${ref.sessionId}`),
+    );
     const deleted = [...pendingDeletedSessionKeys];
     pendingChangedSessions.clear();
     pendingDeletedSessionKeys.clear();
@@ -3157,7 +3211,7 @@
     for (let i = 0; i < updated.length; i += 1) {
       const ref = updated[i];
       const key = `${ref.agentId}:${ref.sessionId}`;
-      if (latestTargetedSessionSeq.get(key) !== seq) continue;
+      if (latestTargetedSessionSeq.get(key) !== seq || isSuppressedSessionKey(key)) continue;
       const outcome = results[i];
       if (outcome.status === 'rejected') {
         if (isSessionNotFoundError(outcome.reason)) {
@@ -3373,7 +3427,9 @@
     // The list was read a moment ago: a session created since, a message counted for a
     // running turn and a name given since are kept (see sessionList.ts). So are the sessions
     // of an agent that did not answer.
-    const answeredSessions = answer.sessions.filter((s) => answered.has(s.agentId));
+    const answeredSessions = answer.sessions.filter(
+      (s) => answered.has(s.agentId) && !isSuppressedSessionKey(sessionKey(s), requestedAtMs),
+    );
     const before = sessions.filter((s) => answered.has(s.agentId));
     const listed = mergeSessionList(before, answeredSessions, {
       requestedAtMs,
@@ -3384,6 +3440,9 @@
     });
     for (const [key, atMs] of createdHereAtMs) {
       if (atMs < requestedAtMs && answered.has(key.slice(0, key.indexOf(':')))) createdHereAtMs.delete(key);
+    }
+    for (const [key, atMs] of deletedUnusedAtMs) {
+      if (atMs < requestedAtMs && answered.has(key.slice(0, key.indexOf(':')))) deletedUnusedAtMs.delete(key);
     }
     if (!sameSessions(before, listed)) sessions = withPart(sessions, answered, listed);
     fetchErrors = withPart(fetchErrors, ofHost, answer.errors);
@@ -4132,6 +4191,9 @@
     );
     for (const key of [...lastHistoryAnchorBySession.keys()]) {
       if (!agentIds.has(key.split(':')[0] ?? '')) lastHistoryAnchorBySession.delete(key);
+    }
+    for (const key of [...deletedUnusedAtMs.keys()]) {
+      if (!agentIds.has(key.slice(0, key.indexOf(':')))) deletedUnusedAtMs.delete(key);
     }
     for (const key of Object.keys(heldBySession)) {
       if (!agentIds.has(key.split(':')[0] ?? '')) dropHeld(key);
@@ -5335,8 +5397,12 @@
     if (s.localOnly) return;
     try {
       const forked = await forkSession(s.agentId, s.id);
-      sessions = [forked, ...sessions];
-      selectedSessionKey = sessionKey(forked);
+      const forkKey = sessionKey(forked);
+      createdHereAtMs.set(forkKey, Date.now());
+      latestTargetedSessionSeq.set(forkKey, ++targetedSessionSeq);
+      pendingChangedSessions.delete(forkKey);
+      sessions = upsertSessionFront(sessions, forked);
+      selectedSessionKey = forkKey;
     } catch (err) {
       actionError = err instanceof Error ? err.message : String(err);
     }
@@ -5350,7 +5416,9 @@
     const child = await forkThroughMessage(source.agentId, source.id, messageId, revision, requestId);
     const childKey = sessionKey(child);
     createdHereAtMs.set(childKey, Date.now());
-    sessions = [child, ...sessions.filter((s) => sessionKey(s) !== childKey)];
+    latestTargetedSessionSeq.set(childKey, ++targetedSessionSeq);
+    pendingChangedSessions.delete(childKey);
+    sessions = upsertSessionFront(sessions, child);
     // A slow response must not take the reader away from a different chat.
     if (selectedSessionKey === key) selectedSessionKey = childKey;
   }
@@ -5824,6 +5892,7 @@
         }
       }
       created = await createSession(pending.agentId, pending.request);
+      beginStagingCreatedSession(sessionKey(created));
       // A new session with a chosen model starts on an explicit reasoning effort: the level
       // picked for it, else the level last chosen anywhere, else the default level, fitted
       // to the levels that model offers (`startingEffort`). The effort can only be sent
@@ -5879,6 +5948,9 @@
       messageCount: Math.max(created.messageCount, 1),
     };
     const newKey = sessionKey(real);
+    stagingSessionKeys.delete(newKey);
+    latestTargetedSessionSeq.set(newKey, ++targetedSessionSeq);
+    pendingChangedSessions.delete(newKey);
     // Anything typed while the message was on its way moves over with the session.
     const draft = draftsBySession[oldKey];
     const queued = attachmentsBySession[oldKey];
@@ -5889,7 +5961,7 @@
     if (draft) updateDraft(newKey, draft);
     if (queued?.length) attachmentsBySession = { ...attachmentsBySession, [newKey]: queued };
     createdHereAtMs.set(newKey, Date.now());
-    sessions = [real, ...sessions];
+    sessions = upsertSessionFront(sessions, real);
     // A voice call that sent this first message stays with the session under its new key.
     if (voiceSessionKey === oldKey) voiceSessionKey = newKey;
     voiceCall.chatRenamed(oldKey, newKey);
@@ -5934,9 +6006,13 @@
         pinned: target.pinned || forked.pinned,
         updatedAt: nowSec,
       };
-      // Replace the ended/branched parent row in-place so no duplicate ghost session appears
-      sessions = [mergedFork, ...sessions.filter((item) => sessionKey(item) !== oldKey)];
       const forkKey = sessionKey(mergedFork);
+      createdHereAtMs.set(forkKey, Date.now());
+      latestTargetedSessionSeq.set(forkKey, ++targetedSessionSeq);
+      pendingChangedSessions.delete(forkKey);
+      // Replace the ended/branched parent row in-place and deduplicate against any
+      // gateway-pushed copy of the new fork so no duplicate row appears.
+      sessions = upsertSessionFront(sessions, mergedFork, [oldKey]);
       const carriedDraft = draftsBySession[oldKey] ?? '';
       existingDraftStore.rekey(oldKey, forkKey, carriedDraft);
       if (carriedDraft) {

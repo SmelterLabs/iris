@@ -123,19 +123,47 @@ export function mergeSessionList(
   ctx: SessionListContext,
 ): SessionSummary[] {
   const known = new Map(previous.map((s) => [sessionKeyOf(s), s]));
-  const listed = fresh.map((item) => {
+  const listed: SessionSummary[] = [];
+  const listedKeys = new Set<string>();
+  for (const item of fresh) {
     const key = sessionKeyOf(item);
+    if (listedKeys.has(key)) continue;
+    listedKeys.add(key);
     const existing = known.get(key);
     const merged = existing && ctx.isLive(key) ? mergeLiveSummary(existing, item) : item;
-    return ctx.reviewTitle(existing, merged);
-  });
-  const listedKeys = new Set(listed.map(sessionKeyOf));
-  const kept = previous.filter((s) => {
+    listed.push(ctx.reviewTitle(existing, merged));
+  }
+  const kept: SessionSummary[] = [];
+  for (const s of previous) {
     const key = sessionKeyOf(s);
-    if (listedKeys.has(key)) return false;
-    return key === ctx.openedKey || (ctx.createdAtMs.get(key) ?? -Infinity) >= ctx.requestedAtMs;
-  });
+    if (listedKeys.has(key)) continue;
+    if (key === ctx.openedKey || (ctx.createdAtMs.get(key) ?? -Infinity) >= ctx.requestedAtMs) {
+      listedKeys.add(key);
+      kept.push(s);
+    }
+  }
   return reconcileSessions(previous, kept.length > 0 ? [...kept, ...listed] : listed);
+}
+
+/**
+ * Place `session` at the front of `sessions` while removing any existing entry with the same
+ * session key (plus any keys listed in `removeKeys`, such as a parent row replaced by a fork).
+ * Guarantees no duplicate session keys are left in the list.
+ */
+export function upsertSessionFront(
+  sessions: readonly SessionSummary[],
+  session: SessionSummary,
+  removeKeys?: readonly string[],
+): SessionSummary[] {
+  const key = sessionKeyOf(session);
+  const drop = removeKeys && removeKeys.length > 0 ? new Set([key, ...removeKeys]) : null;
+  return [
+    session,
+    ...sessions.filter((item) => {
+      const itemKey = sessionKeyOf(item);
+      return drop ? !drop.has(itemKey) : itemKey !== key;
+    }),
+  ];
 }
 
 /**

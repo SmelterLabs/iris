@@ -9,6 +9,7 @@ import {
   reconcileSessions,
   sameSessions,
   sameSessionSummary,
+  upsertSessionFront,
   withFields,
   type SessionListContext,
 } from './sessionList';
@@ -119,6 +120,58 @@ describe('mergeSessionList', () => {
     );
     expect(merged[0]).toMatchObject({ ...renamed, messageCount: 5 });
     expect(merged[1].title).toBe('Restored');
+  });
+
+  it('deduplicates repeated session keys returned by the gateway', () => {
+    const merged = mergeSessionList(
+      [],
+      [
+        session('a', { messageCount: 5 }),
+        session('b', { messageCount: 2 }),
+        session('a', { messageCount: 4 }),
+      ],
+      ctx(),
+    );
+    expect(merged.map((s) => `${s.agentId}:${s.id}`)).toEqual(['agent-alpha:a', 'agent-alpha:b']);
+    expect(merged[0].messageCount).toBe(5);
+  });
+});
+
+describe('upsertSessionFront', () => {
+  it('prepends a brand-new session without touching existing rows', () => {
+    const a = session('a');
+    const b = session('b');
+    const created = session('new', { messageCount: 1 });
+    expect(upsertSessionFront([a, b], created)).toEqual([created, a, b]);
+  });
+
+  it('deduplicates an existing session with the same key and keeps same-id sessions on other agents', () => {
+    const a = session('a');
+    const pushed = session('new', { messageCount: 0, model: 'default-model' });
+    const otherAgent = session('new', { agentId: 'agent-beta', agentName: 'Beta' });
+    const real = session('new', { messageCount: 1, model: 'chosen-model', reasoningEffort: 'high' });
+
+    const out = upsertSessionFront([a, pushed, otherAgent], real);
+    expect(out.map((s) => `${s.agentId}:${s.id}`)).toEqual([
+      'agent-alpha:new',
+      'agent-alpha:a',
+      'agent-beta:new',
+    ]);
+    expect(out[0]).toBe(real);
+  });
+
+  it('removes both the upserted key and any extra removeKeys (such as a forked parent)', () => {
+    const parent = session('parent');
+    const pushedFork = session('fork-1', { title: 'Gateway push' });
+    const other = session('other');
+    const mergedFork = session('fork-1', { title: 'Merged fork', pinned: true });
+
+    const out = upsertSessionFront([parent, pushedFork, other], mergedFork, ['agent-alpha:parent']);
+    expect(out.map((s) => `${s.agentId}:${s.id}`)).toEqual([
+      'agent-alpha:fork-1',
+      'agent-alpha:other',
+    ]);
+    expect(out[0]).toBe(mergedFork);
   });
 });
 
