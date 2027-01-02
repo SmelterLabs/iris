@@ -25,12 +25,13 @@ For anyone, person or model, who reviews a change before it merges. GitHub alrea
 
 **The window can freeze or grow without limit.** Work repeated for every piece of a streaming reply, a list or file loaded whole without a limit, a loop that may not advance, or a background timer that never stops.
 
+**Guides are out of date.** The change adds, changes or removes something a user can see or do, or how the app works, and `USER-GUIDE.md`, `TECHNICAL-GUIDE.md`, `FEATURE-MAP.md` or `CHANGELOG.md` still describes the old behavior. If no guide needs a change, the pull request says why.
+
 ## Raise as a warning
 
 - A new screen or state with no empty, loading, error or phone-sized version.
 - A failure shown to the person without what went wrong and what they can do.
 - Code that repeats what a helper in the repository already does, or handles a case that cannot happen.
-- Behavior that changed while `USER-GUIDE.md`, `TECHNICAL-GUIDE.md`, `FEATURE-MAP.md` or `CHANGELOG.md` still describes the old one.
 - Personal names, private host names or paths from one computer in code, tests, commits or the pull request.
 
 ## Leave out
