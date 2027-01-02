@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **Combined app and local gateway updates:** when an update also restarts the local Hermes gateway and that restart fails to start, Iris now surfaces the error in the update result and top deploy banner while rebuilding instead of silently discarding it.
+
 ## [0.9.0] - 2027-01-01
 
 ### Added

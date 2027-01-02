@@ -398,6 +398,12 @@ impl DeployManager {
         }
     }
 
+    pub(crate) fn set_last_error(&self, message: String) {
+        if let Ok(mut rt) = self.runtime.lock() {
+            rt.last_error = Some(message);
+        }
+    }
+
     fn set_restart_stage(&self, stage: RestartStage) {
         if let Ok(mut rt) = self.runtime.lock() {
             if let GatewayRestartState::Running { started_at, .. } = rt.gateway_restart {

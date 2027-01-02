@@ -3483,6 +3483,7 @@ impl HostLink {
                 last_sequence: Some(0),
                 last_seen: Some(0),
                 replay_epoch,
+                ..Default::default()
             };
             let mut replayed_any_delta = false;
             if let Ok(replay) = conn
