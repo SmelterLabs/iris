@@ -2100,97 +2100,6 @@ fn join_config_lines(config_text: &str, lines: &[String]) -> String {
     out
 }
 
-/// Edit only the direct delegation backend. Hermes persists an opt-out as the
-/// literal "default", so even that value must survive subsequent syncs.
-fn enable_delegation_in_config_yaml(config: &str) -> Option<String> {
-    fn unset(value: &str) -> bool {
-        matches!(value, "" | "~" | "null" | "Null" | "NULL" | "''" | "\"\"")
-    }
-
-    fn comment_suffix(rest: &str) -> String {
-        rest.find('#')
-            .map_or(String::new(), |i| format!(" {}", &rest[i..]))
-    }
-
-    let mut lines: Vec<String> = config.lines().map(str::to_owned).collect();
-    let section = lines.iter().position(|line| {
-        line_indent(line) == 0
-            && line
-                .split_once(':')
-                .is_some_and(|(key, _)| unquote_yaml_scalar(key) == "delegation")
-    });
-    if let Some(start) = section {
-        let (key, rest) = lines[start].split_once(':')?;
-        let value = strip_yaml_comment(rest);
-        if !value.is_empty() {
-            let header = format!("{key}:{}", comment_suffix(rest));
-            if !unset(value) {
-                // Expand simple flow maps. Leave aliases and complex YAML intact.
-                let inner = value.strip_prefix('{')?.strip_suffix('}')?.trim();
-                if !inner.is_empty() {
-                    if inner.contains(['{', '}', '[', ']', '\'', '"']) || inner.contains("<<:") {
-                        return None;
-                    }
-                    let mut entries = Vec::new();
-                    for entry in inner.trim_end_matches(',').split(',') {
-                        let (name, _) = entry.split_once(':')?;
-                        if !name
-                            .trim()
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                        {
-                            return None;
-                        }
-                        entries.push(format!("  {}", entry.trim()));
-                    }
-                    lines.splice(start + 1..start + 1, entries);
-                }
-            }
-            lines[start] = header;
-        }
-
-        let mut children = lines
-            .iter()
-            .enumerate()
-            .skip(start + 1)
-            .filter(|(_, line)| !strip_yaml_comment(line).is_empty())
-            .take_while(|(_, line)| line_indent(line) > 0)
-            .peekable();
-        let indent = children.peek().map_or(2, |(_, line)| line_indent(line));
-        let backend = children.find(|(_, line)| {
-            line_indent(line) == indent
-                && line
-                    .split_once(':')
-                    .is_some_and(|(key, _)| unquote_yaml_scalar(key) == "backend")
-        });
-        if let Some((i, line)) = backend {
-            let (key, rest) = line.split_once(':')?;
-            let value = strip_yaml_comment(rest);
-            if !unset(value)
-                || (value.is_empty()
-                    && children
-                        .next()
-                        .is_some_and(|(_, next)| line_indent(next) > indent))
-            {
-                return None;
-            }
-            lines[i] = format!("{key}: iris_models{}", comment_suffix(rest));
-        } else {
-            lines.insert(
-                start + 1,
-                format!("{}backend: iris_models", " ".repeat(indent)),
-            );
-        }
-    } else {
-        if lines.last().is_some_and(|line| !line.trim().is_empty()) {
-            lines.push(String::new());
-        }
-        lines.push("delegation:".into());
-        lines.push("  backend: iris_models".into());
-    }
-    Some(join_config_lines(config, &lines))
-}
-
 /// Remove `plugin_name` from `plugins.disabled` in a Hermes `config.yaml` while preserving
 /// every other key, list item, comment, and line ending untouched.
 fn remove_plugin_from_disabled_in_config_yaml(config_text: &str, plugin_name: &str) -> String {
@@ -2586,7 +2495,8 @@ pub fn sync_plugin_dir(src_dir: &Path, dst_dir: &Path) -> Result<usize, String> 
 }
 
 /// Keep the root files current even when disabled, as inspect_installed_plugin
-/// always checks them. Only edit existing configs that allow the bridge.
+/// always checks them. Only edit existing configs to enable the bridge (matching
+/// `install_plugin_to_hermes_home`, never altering `delegation.backend` or unrelated settings).
 pub fn sync_plugin_to_hermes_home(src_dir: &Path, hermes_home: &Path) -> Result<usize, String> {
     let profiles = named_profile_homes(hermes_home);
     let mut copied = 0;
@@ -2607,10 +2517,8 @@ pub fn sync_plugin_to_hermes_home(src_dir: &Path, hermes_home: &Path) -> Result<
         let (Some(current), Some(enabled)) = (current.as_deref(), enabled) else {
             continue;
         };
-        let routed = enable_delegation_in_config_yaml(&enabled);
-        let updated = routed.as_deref().unwrap_or(&enabled);
-        if updated != current {
-            fs::write(&path, updated)
+        if enabled.as_ref() != current {
+            fs::write(&path, enabled.as_ref())
                 .map_err(|e| format!("Failed updating {}: {e}", path.display()))?;
         }
     }
@@ -4183,12 +4091,14 @@ mod tests {
             PluginInstall::Differs
         );
 
-        // Sync copies into root + alpha and enables alpha, while skipping beta and ignored dirs.
+        // Sync copies into root + alpha and enables alpha without altering delegation.backend,
+        // while skipping beta and ignored dirs.
         let disabled = fs::read(beta.join("config.yaml")).unwrap();
         sync_plugin_to_hermes_home(&src, &home).expect("sync all homes");
         for synced in [&home, &alpha] {
             let config = fs::read_to_string(synced.join("config.yaml")).unwrap();
-            assert!(config.contains("delegation:\n  backend: iris_models\n"));
+            assert!(!config.contains("delegation"), "sync must not inject delegation: {config}");
+            assert!(!config.contains("iris_models"), "sync must not inject iris_models: {config}");
         }
         assert_eq!(fs::read(beta.join("config.yaml")).unwrap(), disabled);
         assert!(alpha.join("plugins/iris-gateway-bridge/__init__.py").is_file());
@@ -4223,6 +4133,8 @@ mod tests {
             plugin_config_state_for_home(&gamma, BRIDGE_PLUGIN_NAME),
             Some(PluginConfigState::Enabled)
         );
+        let gamma_cfg = fs::read_to_string(gamma.join("config.yaml")).unwrap();
+        assert!(!gamma_cfg.contains("delegation"), "sync must not inject delegation into new profile: {gamma_cfg}");
         assert_eq!(
             inspect_installed_plugin(&repo, Some(&home), false),
             PluginInstall::Matches
@@ -4230,50 +4142,68 @@ mod tests {
     }
 
     #[test]
-    fn delegation_defaults_preserve_layout_and_ignore_nested_backends() {
-        for (input, expected) in [
+    fn sync_and_install_both_preserve_delegation_backend_without_silent_mutation() {
+        let cases = [
+            ("unset", "model: demo\n", None),
+            ("null-backend", "model: demo\ndelegation:\n  backend: null\n", Some("backend: null")),
+            ("explicit-default", "model: demo\ndelegation:\n  backend: default\n", Some("backend: default")),
             (
-                "model: demo\n",
-                "model: demo\n\ndelegation:\n  backend: iris_models\n",
+                "iris-models",
+                "model: demo\ndelegation:\n  backend: iris_models\n",
+                Some("backend: iris_models"),
             ),
-            (
-                "delegation: {model: demo, backend: null}",
-                "delegation:\n  model: demo\n  backend: iris_models",
-            ),
-            ("delegation: {}", "delegation:\n  backend: iris_models"),
-            (
-                "delegation: null # routing\n",
-                "delegation: # routing\n  backend: iris_models\n",
-            ),
-            (
-                "delegation:\r\n    provider: demo\r\n",
-                "delegation:\r\n    backend: iris_models\r\n    provider: demo\r\n",
-            ),
-            (
-                "delegation:\n  options:\n    backend: custom\nother: true",
-                "delegation:\n  backend: iris_models\n  options:\n    backend: custom\nother: true",
-            ),
-        ] {
-            assert_eq!(
-                enable_delegation_in_config_yaml(input).as_deref(),
-                Some(expected)
-            );
-            assert_eq!(enable_delegation_in_config_yaml(expected), None);
-        }
-    }
+            ("custom", "model: demo\ndelegation:\n  backend: custom\n", Some("backend: custom")),
+        ];
 
-    #[test]
-    fn delegation_only_replaces_unset_backends() {
-        for value in ["", "null", "~", "''", "\"\""] {
-            let config = format!("delegation:\n  backend: {value} # choice\n");
+        for mode in ["sync", "install"] {
+            let tmp = tempdir().unwrap();
+            let src = tmp.path().join("bridge-plugin");
+            write_sample_bundled_plugin(&src);
+            let home = tmp.path().join("hermes-home");
+            fs::create_dir_all(&home).unwrap();
+            fs::write(home.join("config.yaml"), "model: root-demo\n").unwrap();
+
+            for (name, content, _) in &cases {
+                let p = home.join("profiles").join(name);
+                fs::create_dir_all(&p).unwrap();
+                fs::write(p.join("config.yaml"), content).unwrap();
+            }
+
+            if mode == "sync" {
+                sync_plugin_to_hermes_home(&src, &home).expect("sync");
+            } else {
+                install_plugin_to_hermes_home(&src, &home).expect("install");
+            }
+
+            let root_after = fs::read_to_string(home.join("config.yaml")).unwrap();
             assert_eq!(
-                enable_delegation_in_config_yaml(&config).as_deref(),
-                Some("delegation:\n  backend: iris_models # choice\n")
+                plugin_config_state(&root_after, BRIDGE_PLUGIN_NAME),
+                PluginConfigState::Enabled,
+                "{mode}: root should enable bridge"
             );
-        }
-        for value in ["iris_models", "default", "model_map", "'custom'"] {
-            let config = format!("delegation:\n  model: demo\n  backend: {value} # choice\n");
-            assert_eq!(enable_delegation_in_config_yaml(&config), None);
+            assert!(
+                !root_after.contains("delegation"),
+                "{mode}: root must not gain delegation: {root_after}"
+            );
+
+            for (name, _, expected_backend) in &cases {
+                let cfg = fs::read_to_string(home.join("profiles").join(name).join("config.yaml"))
+                    .unwrap();
+                assert_eq!(
+                    plugin_config_state(&cfg, BRIDGE_PLUGIN_NAME),
+                    PluginConfigState::Enabled,
+                    "{mode}/{name}: bridge should be enabled"
+                );
+                match expected_backend {
+                    None => {
+                        assert!(!cfg.contains("delegation"), "{mode}/{name}: must not inject delegation: {cfg}");
+                        assert!(!cfg.contains("iris_models"), "{mode}/{name}: must not inject iris_models: {cfg}");
+                    }
+                    Some(expected) => {
+                        assert!(cfg.contains(expected), "{mode}/{name}: expected {expected} in {cfg}");
+                    }
+                }
+            }
         }
     }
 
