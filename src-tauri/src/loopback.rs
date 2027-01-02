@@ -664,7 +664,7 @@ pub(crate) mod test_support {
 
     const MAX_BIND_ATTEMPTS: usize = 64;
 
-    fn bind_unlistening_v4(port: u16) -> io::Result<TcpSocket> {
+    pub(crate) fn bind_unlistening_v4(port: u16) -> io::Result<TcpSocket> {
         let sock = TcpSocket::new_v4()?;
         sock.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
         Ok(sock)
@@ -1203,7 +1203,11 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn windows_tcp_table_sees_freshly_bound_listeners_immediately() {
-        for _ in 0..25 {
+        let mut verified = 0usize;
+        for _ in 0..100 {
+            if verified == 25 {
+                break;
+            }
             let v4 = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let p4 = v4.local_addr().unwrap().port();
             assert_eq!(
@@ -1211,11 +1215,19 @@ mod tests {
                 Some(true)
             );
             drop(v4);
+            // Re-claim the port with a bound, non-listening socket before asserting `Some(false)`
+            // so a parallel test grabbing `p4` in the drop window cannot race the table read.
+            let Ok(guard) = test_support::bind_unlistening_v4(p4) else {
+                continue;
+            };
             assert_eq!(
                 tcp_table_may_listen(SocketAddr::from((Ipv4Addr::LOCALHOST, p4))),
                 Some(false)
             );
+            drop(guard);
+            verified += 1;
         }
+        assert_eq!(verified, 25, "expected 25 completed listener-drop checks");
     }
 
     #[tokio::test]
