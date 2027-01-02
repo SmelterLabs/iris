@@ -227,7 +227,7 @@ describe('Status bar settings and right-click menu share one saved state', () =>
 
     const disclosure = settingsHost.querySelector<HTMLDetailsElement>('[data-status-bar-items]')!;
     expect(disclosure.open).toBe(false);
-    expect(settingsHost.querySelector('[data-status-bar-count]')?.textContent?.trim()).toBe('9 of 10 on');
+    expect(settingsHost.querySelector('[data-status-bar-count]')?.textContent?.trim()).toBe('8 of 9 on');
     disclosure.open = true;
     flushSync();
 
@@ -257,7 +257,7 @@ describe('Status bar settings and right-click menu share one saved state', () =>
     flushSync();
     expect(shared.ui.statusBarHiddenItems).toEqual([]);
     expect(barHost.querySelector('[data-account-usage-strip]')).not.toBeNull();
-    expect(settingsHost.querySelector('[data-status-bar-count]')?.textContent?.trim()).toBe('10 of 10 on');
+    expect(settingsHost.querySelector('[data-status-bar-count]')?.textContent?.trim()).toBe('9 of 9 on');
     menu = openBarMenu();
     expect(menu.find((m) => m.id === 'toggle-account-usage')?.label).toBe('Hide account usage');
 
@@ -266,7 +266,7 @@ describe('Status bar settings and right-click menu share one saved state', () =>
     flushSync();
     expect(shared.ui.statusBarHiddenItems).toEqual(['messages']);
     expect(itemSwitch('Message count').getAttribute('aria-checked')).toBe('false');
-    expect(settingsHost.querySelector('[data-status-bar-count]')?.textContent?.trim()).toBe('9 of 10 on');
+    expect(settingsHost.querySelector('[data-status-bar-count]')?.textContent?.trim()).toBe('8 of 9 on');
 
     // Hide Account usage from the right-click menu -> Settings switch updates to Off.
     menu = openBarMenu();
@@ -274,7 +274,7 @@ describe('Status bar settings and right-click menu share one saved state', () =>
     flushSync();
     expect(shared.ui.statusBarHiddenItems).toEqual(['messages', 'account-usage']);
     expect(itemSwitch('Account usage').getAttribute('aria-checked')).toBe('false');
-    expect(settingsHost.querySelector('[data-status-bar-count]')?.textContent?.trim()).toBe('8 of 10 on');
+    expect(settingsHost.querySelector('[data-status-bar-count]')?.textContent?.trim()).toBe('7 of 9 on');
   });
 });
 

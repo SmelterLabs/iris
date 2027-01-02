@@ -1,4 +1,3 @@
-import { describeHermesUpdates } from './hermesUpdates.svelte';
 import { describe, expect, it } from 'vitest';
 import { describeGpu } from './gpuStatus';
 import {
@@ -447,13 +446,57 @@ describe('version, commits behind and update marker', () => {
     expect(segment.tooltip).toContain('1 commit ahead of v0.4.1');
   });
 
-  it('keeps Hermes gateway version clearly separated from the Iris app version', () => {
+  it('keeps Hermes gateway version clearly separated from the Iris app version and appends behind counts as plain text', () => {
     expect(describeHermesVersion(null)).toBeNull();
     expect(describeHermesVersion('  ')).toBeNull();
-    const hermes = describeHermesVersion('2026.12.1', 'Local Workstation');
-    expect(hermes?.text).toBe('Hermes v2026.12.1');
-    expect(hermes?.tooltip).toContain('Hermes gateway v2026.12.1');
-    expect(hermes?.tooltip).toContain('Local Workstation');
+    const current = describeHermesVersion('2026.12.1', 'Local Workstation', {
+      stable: { state: 'current', behind: 0, version: '2026.12.1' },
+      main: { state: 'current', behind: 0, version: null },
+      activeChannel: 'stable',
+      command: 'hermes update',
+      behind: null,
+      version: null,
+    });
+    expect(current).toMatchObject({
+      id: 'hermes-version',
+      icon: null,
+      tone: 'dim',
+      action: 'open-hermes',
+      text: 'Hermes v2026.12.1',
+      compactText: null,
+    });
+    expect(current?.tooltip).toContain('Hermes gateway v2026.12.1');
+    expect(current?.tooltip).toContain('Local Workstation');
+
+    const behindMain = describeHermesVersion(
+      '1.1.2',
+      'Local Workstation',
+      {
+        stable: { state: 'current', behind: 0, version: '1.1.2' },
+        main: { state: 'behind', behind: 14, version: null },
+        activeChannel: 'stable',
+        command: 'hermes update',
+        behind: null,
+        version: null,
+      },
+      2,
+    );
+    expect(behindMain?.text).toBe('Hermes v1.1.2 · 14 behind main');
+    expect(behindMain?.compactText).toBe('Hermes v1.1.2');
+    expect(behindMain?.icon).toBeNull();
+    expect(behindMain?.tone).toBe('dim');
+    expect(behindMain?.tooltip).toContain('Click to see all gateways.');
+
+    const behindBoth = describeHermesVersion('1.1.2', 'Studio', {
+      stable: { state: 'behind', behind: 2, version: '1.2.0' },
+      main: { state: 'behind', behind: 14, version: null },
+      activeChannel: 'main',
+      command: 'hermes update',
+      behind: 14,
+      version: null,
+    });
+    expect(behindBoth?.text).toBe('Hermes v1.1.2 · 2 stable, 14 main');
+    expect(behindBoth?.compactText).toBe('Hermes v1.1.2');
   });
 
   it('keeps every tooltip line short enough to stay on screen beside the window edge', () => {
@@ -584,12 +627,16 @@ describe('narrow windows', () => {
         bridgePlugin: { state: 'behind', version: '0.13.0', expectedVersion: '0.14.0' },
       },
     ]) as StatusSegment,
-    describeHermesUpdates([{ hostId: 'host-studio', name: 'Studio', online: true, version: '1.0.0' }], {
-      'host-studio': { behind: 3, version: null, command: 'hermes update' },
-    }) as StatusSegment,
     describeUpdate(status) as StatusSegment,
     describeBehind(status) as StatusSegment,
-    describeHermesVersion('2026.12.1', 'Local') as StatusSegment,
+    describeHermesVersion('2026.12.1', 'Local', {
+      stable: { state: 'current', behind: 0, version: '2026.12.1' },
+      main: { state: 'behind', behind: 14, version: null },
+      activeChannel: 'stable',
+      command: 'hermes update',
+      behind: null,
+      version: null,
+    }) as StatusSegment,
     describeVersion({ appVersion: '0.4.1', buildSha: 'aaaa1111bbbb', buildDate: '', status, checkedAtMs: NOW }),
   ];
 
@@ -673,12 +720,14 @@ describe('items the user takes off the bar', () => {
     expect(parseHiddenStatusItems('cache')).toEqual([]);
   });
 
-  it('ignores a saved choice for the context item, which left the bar for the composer', () => {
+  it('ignores saved choices for retired items such as context and hermes-update', () => {
     expect(HIDEABLE_STATUS_ITEMS.map((item) => item.id)).not.toContain('context');
-    expect(parseHiddenStatusItems(['context'])).toEqual([]);
-    expect(parseHiddenStatusItems(['context', 'rate'])).toEqual(['rate']);
-    expect(toggleHiddenStatusItem(['context', 'rate'], 'cache')).toEqual(['cache', 'rate']);
+    expect(HIDEABLE_STATUS_ITEMS.map((item) => item.id)).not.toContain('hermes-update');
+    expect(parseHiddenStatusItems(['context', 'hermes-update'])).toEqual([]);
+    expect(parseHiddenStatusItems(['context', 'hermes-update', 'rate'])).toEqual(['rate']);
+    expect(toggleHiddenStatusItem(['context', 'hermes-update', 'rate'], 'cache')).toEqual(['cache', 'rate']);
     expect(COLLAPSE_STEPS.map(([id]) => id)).not.toContain('context');
+    expect(COLLAPSE_STEPS.map(([id]) => id)).not.toContain('hermes-update');
   });
 
   it('hides an item and shows it again', () => {

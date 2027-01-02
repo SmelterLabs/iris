@@ -63,6 +63,7 @@ def test_install_rpc_registers_every_method_and_skips_when_absent():
     assert "tool_routes_set" in registered
     assert "title_generate" in registered
     assert "subagent_continue" in registered
+    assert "hermes_update" in registered
 
 
 def test_account_pool_rpc_validates_params_and_delegates(monkeypatch):

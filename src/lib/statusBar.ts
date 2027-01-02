@@ -1,4 +1,10 @@
 import { shortSha } from './deploy';
+import {
+  formatChannelStatus,
+  formatHermesVersionTag,
+  hermesBehindSummary,
+  type HermesUpdate,
+} from './hermesUpdates.svelte';
 import type {
   CompanionGatewayUpdateBatch,
   DeployStatus,
@@ -28,7 +34,7 @@ export const BRIDGE_PLUGIN = 'iris-gateway-bridge';
 export type SegmentTone = 'normal' | 'dim' | 'ok' | 'warn' | 'danger' | 'accent';
 export type SegmentIcon = 'flame' | 'snowflake' | 'cache' | 'bolt' | 'update' | 'behind' | 'chevron-up';
 export type SegmentMode = 'full' | 'compact' | 'hidden';
-export type SegmentAction = 'open-update' | 'open-hosts' | 'show-details' | 'open-gpus';
+export type SegmentAction = 'open-update' | 'open-hosts' | 'show-details' | 'open-gpus' | 'open-hermes';
 
 /**
  * Semantic theme color token for status bar icons that carry their own meaning
@@ -494,26 +500,41 @@ export function updateAvailable(
   return Boolean(status && status.appStale);
 }
 
-/** Connected Hermes gateway version segment, clearly separated from the Iris app version. */
+/**
+ * Connected Hermes gateway version & optional plain-text behind count(s), clearly separated from
+ * the Iris app version. Clicking opens the multi-gateway Hermes status popover.
+ */
 export function describeHermesVersion(
   hermesVersion: string | null | undefined,
   hostName?: string | null,
+  hermesUpdate?: HermesUpdate | null,
+  hostCount?: number,
 ): StatusSegment | null {
-  const cleaned = hermesVersion?.trim();
-  if (!cleaned || cleaned.toLowerCase() === 'unknown') return null;
-  const formatted = cleaned.startsWith('v') || cleaned.startsWith('V') ? cleaned : `v${cleaned}`;
+  const formatted = formatHermesVersionTag(hermesVersion);
+  if (!formatted) return null;
+  const baseText = `Hermes ${formatted}`;
+  const behind = hermesBehindSummary(hermesUpdate);
+  const stableLine = hermesUpdate?.stable
+    ? `Stable: ${formatChannelStatus(hermesUpdate.stable, 'stable').text}`
+    : null;
+  const mainLine = hermesUpdate?.main
+    ? `Main: ${formatChannelStatus(hermesUpdate.main, 'main').text}`
+    : null;
   return {
     id: 'hermes-version',
     side: 'right',
     icon: null,
-    text: `Hermes ${formatted}`,
-    compactText: null,
+    text: behind ? `${baseText} · ${behind}` : baseText,
+    compactText: behind ? baseText : null,
     tone: 'dim',
-    action: null,
+    action: 'open-hermes',
     label: 'Hermes gateway version',
     tooltip: [
       `Hermes gateway ${formatted}`,
       hostName ? `Host: ${hostName}` : null,
+      stableLine,
+      mainLine,
+      hostCount && hostCount > 1 ? 'Click to see all gateways.' : 'Click for details.',
     ]
       .filter(Boolean)
       .join('\n'),
@@ -1063,7 +1084,6 @@ export const HIDEABLE_STATUS_ITEMS: ReadonlyArray<{ id: string; label: string; t
   { id: 'gpu', label: 'GPU status', title: 'GPU status' },
   { id: 'account-usage', label: 'account usage', title: 'Account usage' },
   { id: 'behind', label: 'commits behind', title: 'Commits behind' },
-  { id: 'hermes-update', label: 'Hermes update note', title: 'Hermes update note' },
   { id: 'hermes-version', label: 'Hermes version', title: 'Hermes version' },
   { id: 'version', label: 'Iris version', title: 'Iris version' },
 ];
@@ -1100,15 +1120,14 @@ export function usageFiguresText(segments: readonly StatusSegment[]): string {
  */
 export const COLLAPSE_STEPS: ReadonlyArray<readonly [id: string, mode: Exclude<SegmentMode, 'full'>]> = [
   ['version', 'compact'],
-  ['hermes-version', 'hidden'],
-  ['hermes-update', 'compact'],
+  ['hermes-version', 'compact'],
   ['cache', 'compact'],
   ['messages', 'hidden'],
   ['gpu', 'compact'],
   ['behind', 'hidden'],
+  ['hermes-version', 'hidden'],
   ['rate', 'hidden'],
   ['turn-tokens', 'hidden'],
-  ['hermes-update', 'hidden'],
   ['bridge-update', 'compact'],
   ['update', 'compact'],
   ['cache', 'hidden'],

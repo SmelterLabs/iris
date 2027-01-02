@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Plain-text Hermes status bar readout and multi-gateway popover:** replaced the separate **Hermes update available** status bar button with an enhanced plain-text **Hermes v…** readout that appends non-zero `stable` and/or `main` behind counts for the primary gateway. Clicking **Hermes v…** opens a compact status bar popover listing every configured gateway's Hermes version and commits behind both **Stable** and **Main**, with a link to **Settings → Gateways** (and matching per-gateway rows on **Settings → Status** on phones). Powered by bridge plugin `0.19.0` (`GET /api/iris/hermes-update` and native WS `plugin.iris-gateway-bridge.hermes_update`) with isolated per-channel passive caches and automatic single-channel fallback on older gateways.
 - **Files and commands are easy to tell apart in replies:** Iris verifies candidate file paths and names against the session's working folder (via bridge plugin `0.18.0` on remote hosts, degrading cleanly on older hosts) so only real, openable files get the purple pill with an icon; missing names, examples, commands, settings and other values stay gray pills. Short ones no longer break across two lines.
 - **New look for approvals and questions from the agent:** the request is a clean peach card with its labels and **Copy** on the upper edge, the command on top and what it would do right below. It takes less room, options such as `--hard` are no longer split across lines, and a phone shows more of it at once.
 

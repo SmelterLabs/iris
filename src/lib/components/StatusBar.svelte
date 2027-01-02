@@ -3,6 +3,7 @@
   import { createGpuPoller, describeGpu, getHostGpus, GPU_IDLE_INTERVAL_MS, GPU_STREAMING_INTERVAL_MS, type GpuDevice, type GpuHost } from '../gpuStatus';
   import AccountUsageList from './AccountUsageList.svelte';
   import GpuStatusPanel from './GpuStatusPanel.svelte';
+  import HermesStatusPanel from './HermesStatusPanel.svelte';
   import StatusBarPanel from './StatusBarPanel.svelte';
   import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
   import { copyText } from '../contextMenus/clipboard';
@@ -38,7 +39,11 @@
     TurnRate,
     UpdateCheckResult,
   } from '../types';
-  import { describeHermesUpdates, hermesUpdates } from '../hermesUpdates.svelte';
+  import {
+    formatChannelStatus,
+    hermesUpdates,
+    orderHermesHosts,
+  } from '../hermesUpdates.svelte';
   import LabIcon from './LabIcon.svelte';
   import StatusBarIcon from './StatusBarIcon.svelte';
 
@@ -86,6 +91,7 @@
     updateCheck?: UpdateCheckResult | null;
     hermesVersion?: string | null;
     hermesHostName?: string | null;
+    hermesHostId?: string | null;
     onOpenUpdate: () => void;
     /** Ids of the items the user took off the bar (`HIDEABLE_STATUS_ITEMS`). */
     hiddenItems?: readonly string[];
@@ -133,6 +139,7 @@
     updateCheck = null,
     hermesVersion = null,
     hermesHostName = null,
+    hermesHostId = null,
     onOpenUpdate,
     hiddenItems = [],
     onHiddenItemsChange = null,
@@ -163,6 +170,8 @@
   });
 
   function toggleUsage(provider: string, trigger: HTMLButtonElement) {
+    gpuOpen = false;
+    hermesOpen = false;
     usageOpen = usageOpen?.provider === provider ? null : { provider, trigger };
   }
 
@@ -172,12 +181,15 @@
     if (restoreFocus) trigger?.focus();
   }
 
+  let hermesOpen = $state(false);
+  let hermesTrigger = $state<HTMLButtonElement | null>(null);
   let gpuReadings = $state<Record<string, GpuDevice[]>>({});
   let gpuOpen = $state(false);
   let gpuTrigger = $state<HTMLButtonElement | null>(null);
   let pageVisible = $state(typeof document === 'undefined' || !document.hidden);
   const gpuPanelId = $props.id();
   const usagePanelId = `${gpuPanelId}-usage`;
+  const hermesPanelId = `${gpuPanelId}-hermes`;
   const gpuEnabled = $derived(asPage || (!hiddenItems.includes('gpu') && gpuHostId !== null));
   const gpuTargets = $derived.by(() => {
     if (!gpuEnabled) return [];
@@ -214,6 +226,22 @@
     gpuOpen = false;
     if (restoreFocus) gpuTrigger?.focus();
   }
+
+  function closeHermesPanel(restoreFocus: boolean) {
+    hermesOpen = false;
+    if (restoreFocus) hermesTrigger?.focus();
+  }
+
+  const orderedHostStates = $derived(orderHermesHosts(hostStates, hermesHostId));
+  const resolvedHermesHostId = $derived(
+    hermesHostId ??
+      orderedHostStates.find((host) => host.online && host.version)?.hostId ??
+      orderedHostStates[0]?.hostId ??
+      null,
+  );
+  const primaryHermesUpdate = $derived(
+    resolvedHermesHostId ? (hermesUpdates.byHost[resolvedHermesHostId] ?? null) : null,
+  );
 
   // The bar's own reading follows its setting; the page asks when it is opened.
   onMount(() => {
@@ -268,11 +296,10 @@
     }
     list.push(gpuSegment);
     list.push(
-      describeHermesUpdates(hostStates, hermesUpdates.byHost),
       describeBridgeUpdate(hostStates, bridgeUpdateBatch),
       describeUpdate(deployStatus, updateCheck),
       describeBehind(deployStatus, updateCheck),
-      describeHermesVersion(hermesVersion, hermesHostName),
+      describeHermesVersion(hermesVersion, hermesHostName, primaryHermesUpdate, hostStates.length),
       describeVersion({
         appVersion,
         buildSha,
@@ -333,6 +360,16 @@
     if (!gpuEnabled || !gpuSegment || !gpuFits) gpuOpen = false;
   });
 
+  $effect(() => {
+    if (
+      hiddenItems.includes('hermes-version') ||
+      !allSegments.some((segment) => segment.id === 'hermes-version') ||
+      modes['hermes-version'] === 'hidden'
+    ) {
+      hermesOpen = false;
+    }
+  });
+
   const tooltipId = `${gpuPanelId}-tooltip`;
   let hovered = $state(false);
   let focused = $state(false);
@@ -383,7 +420,30 @@
       aria-haspopup="dialog"
       aria-controls={gpuOpen ? gpuPanelId : undefined}
       title={segment.tooltip}
-      onclick={() => (gpuOpen = !gpuOpen)}
+      onclick={() => {
+        hermesOpen = false;
+        usageOpen = null;
+        gpuOpen = !gpuOpen;
+      }}
+    >
+      {@render segmentBody(segment)}
+    </button>
+  {:else if segment.action === 'open-hermes'}
+    <button
+      type="button"
+      bind:this={hermesTrigger}
+      class="iris-status-segment iris-status-plain-action {TONE_CLASS[segment.tone]}"
+      data-segment={segment.id}
+      data-mode={modes[segment.id] ?? 'full'}
+      aria-expanded={hermesOpen}
+      aria-haspopup="dialog"
+      aria-controls={hermesOpen ? hermesPanelId : undefined}
+      title={segment.tooltip}
+      onclick={() => {
+        gpuOpen = false;
+        usageOpen = null;
+        hermesOpen = !hermesOpen;
+      }}
     >
       {@render segmentBody(segment)}
     </button>
@@ -479,7 +539,6 @@
 {#if asPage}
   {@const update = allSegments.find((segment) => segment.id === 'update')}
   {@const bridgeUpdate = allSegments.find((segment) => segment.id === 'bridge-update')}
-  {@const hermesUpdate = allSegments.find((segment) => segment.id === 'hermes-update')}
   <div class="space-y-3" data-status-page>
     {#if update}
       <button type="button" class="iris-btn-primary w-full px-4 py-2 text-sm" data-segment="update" onclick={onOpenUpdate}>
@@ -505,26 +564,23 @@
         </div>
       </button>
     {/if}
-    {#if hermesUpdate}
-      <button
-        type="button"
-        class="iris-control w-full rounded-lg px-4 py-2 text-left text-xs leading-relaxed"
-        data-segment="hermes-update"
-        onclick={() => onOpenSection?.('hosts')}
-      >
-        <div class="font-medium">{hermesUpdate.label}</div>
-        <div class="mt-0.5 opacity-85">{hermesUpdate.tooltip.split('\n').slice(1, -1).join(' · ')}</div>
-      </button>
-    {/if}
 
     {#snippet gateways()}
-      {#each hostStates as host (host.hostId)}
+      {#each orderedHostStates as host (host.hostId)}
         {@const bridge = describeHostBridgePlugin(host)}
+        {@const hostHermes = host.online ? (hermesUpdates.byHost[host.hostId] ?? null) : null}
+        {@const stable = formatChannelStatus(hostHermes?.stable, 'stable')}
+        {@const main = formatChannelStatus(hostHermes?.main, 'main')}
         <div class="flex items-baseline gap-2 py-2" data-status-host={host.hostId}>
           <span class="h-2 w-2 shrink-0 rounded-full {host.online ? 'iris-dot-ok' : 'iris-dot-err'}" aria-hidden="true"></span>
           <div class="min-w-0 flex-1 text-scaled-[13px] [overflow-wrap:anywhere]">
             <span class="iris-ink">{host.name}</span>
             <span class="iris-muted">{host.online ? 'Online' : 'Offline'}{host.version ? ` · Hermes ${host.version}` : ''}</span>
+            {#if host.online && hostHermes}
+              <p class="text-xs leading-relaxed iris-muted" data-status-host-hermes={host.hostId}>
+                Stable: {stable.text} · Main: {main.text}
+              </p>
+            {/if}
             {#each [...(host.error ? [host.error] : []), ...(host.issues ?? [])] as line (line)}
               <p class="text-xs leading-relaxed iris-muted">{line}</p>
             {/each}
@@ -606,7 +662,7 @@
 
     {#snippet versions()}
       <div class="iris-status-rows">
-        {#each allSegments.filter((segment) => segment.side === 'right' && !['update', 'bridge-update', 'hermes-update', 'gpu'].includes(segment.id)) as segment (segment.id)}
+        {#each allSegments.filter((segment) => segment.side === 'right' && !['update', 'bridge-update', 'gpu'].includes(segment.id)) as segment (segment.id)}
           {@render pageRow(segment)}
         {/each}
       </div>
@@ -704,6 +760,18 @@
     preferredAgentId={gpuAgentId}
     onRefresh={(hostId) => gpuPoller.refresh(hostId)}
     onClose={closeGpuPanel}
+  />
+{/if}
+
+{#if hermesOpen && hermesTrigger}
+  <HermesStatusPanel
+    id={hermesPanelId}
+    anchor={hermesTrigger}
+    hosts={hostStates}
+    updates={hermesUpdates.byHost}
+    primaryHostId={resolvedHermesHostId}
+    onOpenGateways={onOpenSection ? () => onOpenSection('hosts') : null}
+    onClose={closeHermesPanel}
   />
 {/if}
 

@@ -145,7 +145,7 @@ Lets Iris act as one approval center for every turn that waits for a tool approv
 
 ## Hermes Update Route
 
-`GET /api/iris/hermes-update` is a read-only, authenticated host-level route for clients on the HTTP API: it answers whether this gateway's Hermes has an update, from Hermes's own passive check (kept for a day, off when `updates.check` is `false`). The response includes `"bridge": { "version": 1 }` alongside `update_available`, `behind` (commits, `-1` when the number is unknown, `null` when the check could not run), `source_version`, `rollback_to` and `update_command`, with the meaning they have in Hermes's `/api/hermes/update/check`. It never installs anything. A Hermes without an update check answers 404 with a standard `iris_bridge_error` (`code: "update_check_unavailable"`).
+`GET /api/iris/hermes-update` (HTTP API) and WS `plugin.iris-gateway-bridge.hermes_update` (native session link) are read-only, authenticated host-level endpoints that report whether this gateway's Hermes is current or behind on **both** `stable` and `main`, using Hermes's own passive `check_for_updates` with isolated per-install, per-channel cache files under `<HERMES_HOME>/source-checks/` so neither channel overwrites the other's 24-hour cache or Hermes's default cache. Checks are skipped when `updates.check` is `false`. The response includes `"bridge": { "version": 1 }` (plus `plugin_version` and `fingerprint` on WS RPC), `current_version`, `active_channel`, `channels` (`stable` and `main`, each with `state` of `current` / `behind` / `ahead` / `unknown`, `behind`, and `version`), `update_command`, and backwards-compatible top-level `update_available`, `behind`, `source_version`, and `rollback_to`. When `stable` reports `rollback: true` (the installation is already newer than the latest stable release), `channels.stable` reports `state: "ahead"` and `behind: 0`. It never installs anything. A Hermes without an update check answers HTTP 404 with `code: "update_check_unavailable"` (or `supported: false` over WS RPC).
 
 ## Session Metrics Route
 
@@ -410,6 +410,7 @@ Starting in `0.9.0`, `plugin_rpc.py` also registers companion JSON-RPC methods o
 | `plugin.iris-gateway-bridge.subagents_list` | The sub-agents a session delegated to, from the profile's stored sessions. |
 | `plugin.iris-gateway-bridge.subagent_continue` | Continue a finished sub-agent on its existing conversation (`session_id`, `subagent_id`, `text`) using Hermes's `agent.subagents.continuation.continue_subagent` with `background=True`, returning `{ "status": "dispatched" \| "rejected" \| "unsupported", "subagent_id", "text", "delegation_id"?, "reason"? }`. |
 | `plugin.iris-gateway-bridge.background_processes_list` / `background_process_log` / `background_process_control` | List, read and stop or pause the profile's background processes. See [Background processes](#background-processes). |
+| `plugin.iris-gateway-bridge.hermes_update` | Report Hermes update status on both `stable` and `main` channels using isolated per-channel passive caches (returns `supported: false` when Hermes lacks an update check). |
 
 ### Background processes
 

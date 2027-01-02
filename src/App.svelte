@@ -647,7 +647,14 @@
       const match = hostHealth.find((h) => h.hostId === selectedHostId && h.version);
       if (match) return match;
     }
-    return hostHealth.find((h) => h.online && h.version) ?? hostHealth.find((h) => h.version) ?? null;
+    const isLocal = (h: HostHealthStatus) =>
+      /\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/i.test(`${h.baseUrl}/`);
+    return (
+      hostHealth.find((h) => isLocal(h) && h.online && h.version) ??
+      hostHealth.find((h) => h.online && h.version) ??
+      hostHealth.find((h) => h.version) ??
+      null
+    );
   });
 
   $effect(() => {
@@ -7548,6 +7555,7 @@
       {updateCheck}
       hermesVersion={activeHermesHost?.version ?? null}
       hermesHostName={activeHermesHost?.name ?? null}
+      hermesHostId={activeHermesHost?.hostId ?? null}
       onOpenUpdate={() => openUpdateDialog()}
       hiddenItems={statusBarHiddenItems}
       onHiddenItemsChange={(next) => {

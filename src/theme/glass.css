@@ -2544,6 +2544,23 @@ button.iris-ask-pill:focus-visible {
   outline-offset: -1px;
 }
 
+.iris-status-plain-action {
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  transition: color 120ms ease;
+}
+
+.iris-status-plain-action:hover,
+.iris-status-plain-action[aria-expanded='true'] {
+  color: var(--text);
+}
+
+.iris-status-plain-action:focus-visible {
+  outline: 2px solid var(--glass-input-focus);
+  outline-offset: -1px;
+}
+
 .iris-status-tone-normal {
   color: var(--text-muted);
 }
@@ -2569,7 +2586,8 @@ button.iris-ask-pill:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .iris-status-action {
+  .iris-status-action,
+  .iris-status-plain-action {
     transition: none;
   }
 }
