@@ -4,6 +4,7 @@
 @import "./theme/morning.css";
 @import "./theme/touch.css";
 @import "./theme/glass.css";
+@import "./theme/file-icons.css";
 @import "./theme/phone.css";
 
 /* A phone-sized window: narrower than a tablet in portrait, or too short for three panes
@@ -87,16 +88,6 @@
   border: 0;
   border-top: 1px solid var(--glass-hairline);
   margin: 0.9em 0;
-}
-
-.iris-md :not(pre) > code {
-  background-color: var(--glass-code-bg);
-  border: 1px solid var(--glass-hairline-strong);
-  border-radius: 4px;
-  padding: 0.1em 0.35em;
-  font-family: var(--font-mono);
-  font-size: 0.9em;
-  color: var(--ink);
 }
 
 .iris-md img {

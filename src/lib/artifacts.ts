@@ -201,18 +201,31 @@ export function artifactLinkTarget(href: string | null | undefined): string | nu
   return target && isArtifactPreviewable(target) ? target : null;
 }
 
+/** Office files have no viewer. The tab then offers to save the file or to show it in its folder. */
+const OFFICE = /\.(?:docx?|xlsx?|pptx?)$/i;
+/** Code and products that end like a file name: `console.log`, `response.json`, `Node.js`. */
+const NO_FILE_NAME =
+  /^(?:this|self|args|window|document|process|console|math|np|numpy|torch|mock|axios|requests?|req|res|resp|response)\.|^(?:node|next|nuxt|vue|three)\.js$/i;
+
+/** Whether a path is only a file's name, so that the file can be in any folder of the project. */
+export function isBareFileName(path: string): boolean {
+  return !/[/\\]/.test(path);
+}
+
 /**
- * The file a piece of inline code names, when it reads like a path: no spaces, a known
- * format, and either absolute or with a folder in front, so that a bare `config.json` in a
- * sentence does not become a link.
+ * The file a piece of inline code names, when it reads like one: no spaces, a known format, and
+ * an absolute path, a path with a folder, or a file name such as `config.json`. A name without
+ * an extension is a word, other than the few that only files have.
  */
 export function artifactPathFromCode(text: string | null | undefined): string | null {
   const raw = (text ?? '').trim();
   if (!raw || raw.length > 400 || /[\s<>|"*?(){}=;,$`]/.test(raw)) return null;
   const target = cleanArtifactTarget(raw);
-  if (!target || !isArtifactPreviewable(target)) return null;
+  if (!target || !(isArtifactPreviewable(target) || OFFICE.test(target))) return null;
   if (isAbsoluteArtifactPath(target)) return target;
-  return /[/\\]/.test(target) && !target.startsWith('-') ? target : null;
+  if (target.startsWith('-')) return null;
+  if (!isBareFileName(target)) return target;
+  return /\.|^(?:Dockerfile|Makefile|LICENSE)$/.test(target) && !NO_FILE_NAME.test(target) ? target : null;
 }
 
 /** The folder a path is in, with the separators the path uses; null at a root or for a bare name. */

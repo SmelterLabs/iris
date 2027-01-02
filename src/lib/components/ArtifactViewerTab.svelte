@@ -10,6 +10,7 @@
     closeArtifact,
     describePreviewProblem,
     failedPreview,
+    isBareFileName,
     openInArtifacts,
     replaceArtifactText,
     selectArtifact,
@@ -48,6 +49,7 @@
     type ArtifactFileActions,
     type ArtifactLoader,
   } from '../artifactsIpc';
+  import { searchProjectFiles } from '../attachmentsIpc';
   import { isTauriRuntime } from '../transport';
   import { formatMediaSize, isRemoteHttpUrl } from '../inlineMedia';
   import { codeBlockText } from '../codeBlock';
@@ -83,6 +85,8 @@
     load?: ArtifactLoader;
     /** Opens or saves a file outside the tab. Replaced in tests. */
     files?: ArtifactFileActions;
+    /** Finds files in the chat's folder. Replaced in tests. */
+    search?: typeof searchProjectFiles;
     /** Draws the diagrams of a rendered document. Replaced in tests. */
     drawDiagrams?: (root: HTMLElement, isCurrent: () => boolean) => Promise<number>;
     /** Registers an isolated local preview URL for HTML artifacts on desktop. Replaced in tests. */
@@ -94,6 +98,7 @@
     context,
     load = previewWorkspaceFile,
     files = artifactFileActions,
+    search = searchProjectFiles,
     drawDiagrams = renderMermaidBlocks,
     createHtmlUrl = isTauriRuntime() ? createHtmlPreviewUrl : null,
   }: Props = $props();
@@ -109,7 +114,14 @@
   type View =
     | { phase: 'idle' }
     | { phase: 'loading'; id: string }
-    | { phase: 'failed'; id: string; preview: FilePreview; problem: ArtifactProblem }
+    | {
+        phase: 'failed';
+        id: string;
+        preview: FilePreview;
+        problem: ArtifactProblem;
+        /** Files with the name that was asked for, to choose from. */
+        found?: { root: string; paths: string[] };
+      }
     | {
         phase: 'ready';
         id: string;
@@ -167,6 +179,53 @@
     documentUrls = [];
   }
 
+  /** Most files of one name that are offered. */
+  const MAX_FOUND = 8;
+
+  /**
+   * Looks for a file that was named without its folder, below the chat's folder. `done` when the
+   * view has moved on: to the one file of that name, or to a choice between several. Otherwise the
+   * folder that has no such file, or null when there was nothing to look for or nowhere to look.
+   */
+  async function findByName(target: ArtifactItem, token: number): Promise<'done' | { emptyIn: string } | null> {
+    const session = context.session;
+    const root = (session?.agentId === target.agentId && session.cwd) || target.base;
+    if (!root || !isBareFileName(target.path)) return null;
+    const name = target.path.toLowerCase();
+    const found = await search(target.agentId, root, name, undefined, name.startsWith('.')).catch(() => null);
+    if (token !== loadToken) return 'done';
+    if (found?.status !== 'ok') return null;
+    const paths = found.entries
+      .filter((entry) => entry.kind === 'file' && entry.name.toLowerCase() === name)
+      .map((entry) => entry.path);
+    if (paths.length === 0) return { emptyIn: root };
+    // The name alone already leads to this one.
+    if (root === target.base && paths.some(isBareFileName)) return null;
+    if (paths.length === 1) {
+      openFound(target, root, paths[0]);
+      return 'done';
+    }
+    const some = paths.length > MAX_FOUND ? ` The first ${MAX_FOUND} are listed.` : '';
+    view = {
+      phase: 'failed',
+      id: target.id,
+      preview: failedPreview('missing', target, ''),
+      problem: {
+        title: 'Which one?',
+        detail: `${paths.length} files have this name. Choose one to open.${some}`,
+        retry: false,
+      },
+      found: { root, paths: paths.slice(0, MAX_FOUND) },
+    };
+    return 'done';
+  }
+
+  /** Show the file that was meant in the place of `target`, which named it without its folder. */
+  function openFound(target: ArtifactItem, root: string, path: string) {
+    openInArtifacts({ path, agentId: target.agentId, base: root, sessionKey });
+    closeArtifact(sessionKey, target.id);
+  }
+
   async function show(target: ArtifactItem) {
     const token = ++loadToken;
     releaseView();
@@ -184,6 +243,8 @@
       return;
     }
     if (target.format.kind === 'unsupported') {
+      view = { phase: 'loading', id: target.id };
+      if ((await findByName(target, token)) === 'done') return;
       // The backend is not asked about this file, so where it is comes from its session.
       const local =
         target.agentId === context.session?.agentId && context.sessionIsLocal !== false;
@@ -244,6 +305,11 @@
       }
     } else if (preview.status === 'ok') {
       preview = failedPreview('error', target, '');
+    }
+    if (preview.status === 'missing') {
+      const found = await findByName(target, token);
+      if (found === 'done') return;
+      if (found) preview = { ...preview, reason: `No file with this name was found in ${found.emptyIn}.` };
     }
     view = { phase: 'failed', id: target.id, preview, problem: describePreviewProblem(preview) };
   }
@@ -1046,7 +1112,22 @@
         >
           <h2 class="text-sm font-medium iris-ink">{failed.problem.title}</h2>
           <p class="max-w-[19rem] text-xs leading-relaxed iris-muted">{failed.problem.detail}</p>
-          {#if shownPath}
+          {#if failed.found}
+            {@const { root, paths } = failed.found}
+            <ul class="flex max-w-full flex-col items-stretch gap-1.5" data-artifact-found>
+              {#each paths as path (path)}
+                <li>
+                  <button
+                    type="button"
+                    class="iris-control w-full px-3 py-1.5 text-left text-xs [overflow-wrap:anywhere] pointer-coarse:min-h-11"
+                    onclick={() => openFound(item, root, path)}
+                  >
+                    {path}
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {:else if shownPath}
             <p class="max-w-full break-all font-mono text-scaled-[10.5px] iris-dim">{shownPath}</p>
           {/if}
           <div class="mt-1 flex flex-wrap items-center justify-center gap-1.5">

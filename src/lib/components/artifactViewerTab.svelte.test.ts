@@ -15,6 +15,7 @@ import {
   usesOtherFiles,
 } from '../artifacts';
 import type { ArtifactFileActions, ArtifactLoader } from '../artifactsIpc';
+import type { ProjectFilesOutcome, searchProjectFiles } from '../attachmentsIpc';
 import type { RightRailContext } from '../rightRailTabs';
 import type { ProjectPins } from '../projectPins';
 import type { AgentConfig, ProjectPin, SessionSummary } from '../types';
@@ -68,6 +69,20 @@ function loader(files: Record<string, FilePreview>) {
   return { load, calls };
 }
 
+/** A project that holds `paths`, and what was looked for in it. */
+function finder(paths: string[] = [], status: ProjectFilesOutcome['status'] = 'ok') {
+  const search = vi.fn<typeof searchProjectFiles>(async (_agentId, root, query) => ({
+    status,
+    message: null,
+    root,
+    entries: paths
+      .filter((path) => path.toLowerCase().includes(query))
+      .map((path) => ({ path, name: path.split('/').pop()!, kind: 'file' as const, size: 1, hostPath: `${root}/${path}` })),
+    truncated: false,
+  }));
+  return { search };
+}
+
 async function settle() {
   for (let i = 0; i < 6; i += 1) {
     await Promise.resolve();
@@ -98,6 +113,7 @@ interface Initial {
   sessionIsLocal: boolean;
   files: ArtifactFileActions;
   createHtmlUrl?: ((html: string) => Promise<string | null>) | null;
+  search: typeof searchProjectFiles;
 }
 
 function render(load: ArtifactLoader, initial: Partial<Initial> = {}) {
@@ -112,6 +128,7 @@ function render(load: ArtifactLoader, initial: Partial<Initial> = {}) {
     files: initial.files ?? fileActions(true).files,
     drawDiagrams,
     createHtmlUrl: initial.createHtmlUrl ?? null,
+    search: initial.search ?? finder().search,
   });
   mounted = mount(ArtifactViewerTab, { target: document.body, props });
   flushSync();
@@ -607,6 +624,84 @@ describe('taking a file out of the viewer', () => {
     open('notes.md');
     await settle();
     expect(problem()).toBeNull();
+  });
+});
+
+describe('a file named without its folder', () => {
+  it('opens the one file of that name in its place', async () => {
+    const { load, calls } = loader({ 'src/lib/tiles.js': ok('/workspace/demo-app/src/lib/tiles.js', 'let a;') });
+    const { search } = finder(['src/lib/tiles.js', 'src/lib/tiles.js.map', 'docs/old-tiles.js']);
+    render(load, { search });
+    open('tiles.js');
+    await settle();
+    expect(search).toHaveBeenCalledWith('agent-alpha', '/workspace/demo-app', 'tiles.js', undefined, false);
+    expect(calls.map((call) => call.path)).toEqual(['tiles.js', 'src/lib/tiles.js']);
+    expect(view()?.dataset.artifactView).toBe('source');
+    expect(pillNames()).toEqual(['tiles.js']);
+
+    // Clicking the name again leads to the same artifact.
+    open('tiles.js');
+    await settle();
+    expect(pillNames()).toEqual(['tiles.js']);
+    expect(view()?.dataset.artifactView).toBe('source');
+  });
+
+  it('asks which one when several files have the name', async () => {
+    const { load } = loader({ 'docs/README.md': ok('/workspace/demo-app/docs/README.md', '# Docs') });
+    render(load, { search: finder(['docs/README.md', 'plugins/README.md']).search });
+    open('README.md');
+    await settle();
+    expect(errorState()?.textContent).toContain('2 files have this name');
+    const choices = [...document.querySelectorAll<HTMLButtonElement>('[data-artifact-found] button')];
+    expect(choices.map((choice) => choice.textContent?.trim())).toEqual(['docs/README.md', 'plugins/README.md']);
+    choices[0].click();
+    await settle();
+    expect(view()?.textContent).toContain('Docs');
+    expect(pillNames()).toEqual(['README.md']);
+  });
+
+  it('says where it looked when there is none, and only that it is missing when it could not look', async () => {
+    const { load } = loader({});
+    const { props } = render(load, { search: finder([]).search });
+    open('gone.md');
+    await settle();
+    expect(errorState()?.textContent).toContain('No file with this name was found in /workspace/demo-app.');
+
+    props.search = finder([], 'no_bridge').search;
+    button('Try again')?.click();
+    await settle();
+    expect(errorState()?.textContent).toContain('It may have been moved, renamed or deleted.');
+
+    props.search = vi.fn(async () => Promise.reject(new Error('offline')));
+    button('Try again')?.click();
+    await settle();
+    expect(errorState()?.textContent).toContain('It may have been moved, renamed or deleted.');
+  });
+
+  it('looks nowhere for a path with a folder, or for a name that is found at once', async () => {
+    const { search } = finder(['docs/guide.md']);
+    const { load } = loader({ 'README.md': ok('/workspace/demo-app/README.md', '# Demo') });
+    render(load, { search });
+    open('docs/gone.md');
+    await settle();
+    expect(errorState()?.dataset.artifactError).toBe('missing');
+    open('README.md');
+    await settle();
+    expect(view()?.textContent).toContain('Demo');
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('finds an Office file, which it then shows in its folder', async () => {
+    const { load, calls } = loader({});
+    const actions = fileActions(true);
+    render(load, { search: finder(['offers/budget.xlsx']).search, files: actions.files });
+    open('budget.xlsx');
+    await settle();
+    expect(errorState()?.dataset.artifactError).toBe('unsupported');
+    button('Reveal in folder')?.click();
+    await settle();
+    expect(actions.calls).toEqual([['reveal', 'agent-alpha', 'offers/budget.xlsx', '/workspace/demo-app', 'host-local']]);
+    expect(calls).toEqual([]);
   });
 });
 

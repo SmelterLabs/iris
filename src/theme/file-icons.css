@@ -1,0 +1,103 @@
+/*
+ * The icon in front of a file name, one for each kind of file (`fileIcons.ts`), drawn for the
+ * dark and for the light theme. Sources and licence: `src/assets/file-icons/README.md`.
+ */
+[data-file-icon='markdown']::before { background-image: url('../assets/file-icons/dusk/markdown.svg'); }
+[data-file-icon='html']::before { background-image: url('../assets/file-icons/dusk/html.svg'); }
+[data-file-icon='svg']::before { background-image: url('../assets/file-icons/dusk/svg.svg'); }
+[data-file-icon='image']::before { background-image: url('../assets/file-icons/dusk/image.svg'); }
+[data-file-icon='pdf']::before { background-image: url('../assets/file-icons/dusk/pdf.svg'); }
+[data-file-icon='typescript']::before { background-image: url('../assets/file-icons/dusk/typescript.svg'); }
+[data-file-icon='typescript-react']::before { background-image: url('../assets/file-icons/dusk/typescript-react.svg'); }
+[data-file-icon='javascript']::before { background-image: url('../assets/file-icons/dusk/javascript.svg'); }
+[data-file-icon='javascript-react']::before { background-image: url('../assets/file-icons/dusk/javascript-react.svg'); }
+[data-file-icon='json']::before { background-image: url('../assets/file-icons/dusk/json.svg'); }
+[data-file-icon='rust']::before { background-image: url('../assets/file-icons/dusk/rust.svg'); }
+[data-file-icon='python']::before { background-image: url('../assets/file-icons/dusk/python.svg'); }
+[data-file-icon='go']::before { background-image: url('../assets/file-icons/dusk/go.svg'); }
+[data-file-icon='css']::before { background-image: url('../assets/file-icons/dusk/css.svg'); }
+[data-file-icon='sass']::before { background-image: url('../assets/file-icons/dusk/sass.svg'); }
+[data-file-icon='database']::before { background-image: url('../assets/file-icons/dusk/database.svg'); }
+[data-file-icon='bash']::before { background-image: url('../assets/file-icons/dusk/bash.svg'); }
+[data-file-icon='powershell']::before { background-image: url('../assets/file-icons/dusk/powershell.svg'); }
+[data-file-icon='yaml']::before { background-image: url('../assets/file-icons/dusk/yaml.svg'); }
+[data-file-icon='toml']::before { background-image: url('../assets/file-icons/dusk/toml.svg'); }
+[data-file-icon='config']::before { background-image: url('../assets/file-icons/dusk/config.svg'); }
+[data-file-icon='xml']::before { background-image: url('../assets/file-icons/dusk/xml.svg'); }
+[data-file-icon='svelte']::before { background-image: url('../assets/file-icons/dusk/svelte.svg'); }
+[data-file-icon='vue']::before { background-image: url('../assets/file-icons/dusk/vue.svg'); }
+[data-file-icon='diff']::before { background-image: url('../assets/file-icons/dusk/diff.svg'); }
+[data-file-icon='c']::before { background-image: url('../assets/file-icons/dusk/c.svg'); }
+[data-file-icon='c-header']::before { background-image: url('../assets/file-icons/dusk/c-header.svg'); }
+[data-file-icon='cpp']::before { background-image: url('../assets/file-icons/dusk/cpp.svg'); }
+[data-file-icon='cpp-header']::before { background-image: url('../assets/file-icons/dusk/cpp-header.svg'); }
+[data-file-icon='java']::before { background-image: url('../assets/file-icons/dusk/java.svg'); }
+[data-file-icon='kotlin']::before { background-image: url('../assets/file-icons/dusk/kotlin.svg'); }
+[data-file-icon='csharp']::before { background-image: url('../assets/file-icons/dusk/csharp.svg'); }
+[data-file-icon='ruby']::before { background-image: url('../assets/file-icons/dusk/ruby.svg'); }
+[data-file-icon='php']::before { background-image: url('../assets/file-icons/dusk/php.svg'); }
+[data-file-icon='swift']::before { background-image: url('../assets/file-icons/dusk/swift.svg'); }
+[data-file-icon='lua']::before { background-image: url('../assets/file-icons/dusk/lua.svg'); }
+[data-file-icon='text']::before { background-image: url('../assets/file-icons/dusk/text.svg'); }
+[data-file-icon='log']::before { background-image: url('../assets/file-icons/dusk/log.svg'); }
+[data-file-icon='csv']::before { background-image: url('../assets/file-icons/dusk/csv.svg'); }
+[data-file-icon='lock']::before { background-image: url('../assets/file-icons/dusk/lock.svg'); }
+[data-file-icon='ms-word']::before { background-image: url('../assets/file-icons/dusk/ms-word.svg'); }
+[data-file-icon='ms-powerpoint']::before { background-image: url('../assets/file-icons/dusk/ms-powerpoint.svg'); }
+[data-file-icon='docker']::before { background-image: url('../assets/file-icons/dusk/docker.svg'); }
+[data-file-icon='makefile']::before { background-image: url('../assets/file-icons/dusk/makefile.svg'); }
+[data-file-icon='license']::before { background-image: url('../assets/file-icons/dusk/license.svg'); }
+[data-file-icon='git']::before { background-image: url('../assets/file-icons/dusk/git.svg'); }
+[data-file-icon='editorconfig']::before { background-image: url('../assets/file-icons/dusk/editorconfig.svg'); }
+[data-file-icon='ms-excel']::before { background-image: url('../assets/file-icons/dusk/ms-excel.svg'); }
+[data-file-icon='file']::before { background-image: url('../assets/file-icons/dusk/file.svg'); }
+
+:root[data-theme='morning'] [data-file-icon='markdown']::before { background-image: url('../assets/file-icons/morning/markdown.svg'); }
+:root[data-theme='morning'] [data-file-icon='html']::before { background-image: url('../assets/file-icons/morning/html.svg'); }
+:root[data-theme='morning'] [data-file-icon='svg']::before { background-image: url('../assets/file-icons/morning/svg.svg'); }
+:root[data-theme='morning'] [data-file-icon='image']::before { background-image: url('../assets/file-icons/morning/image.svg'); }
+:root[data-theme='morning'] [data-file-icon='pdf']::before { background-image: url('../assets/file-icons/morning/pdf.svg'); }
+:root[data-theme='morning'] [data-file-icon='typescript']::before { background-image: url('../assets/file-icons/morning/typescript.svg'); }
+:root[data-theme='morning'] [data-file-icon='typescript-react']::before { background-image: url('../assets/file-icons/morning/typescript-react.svg'); }
+:root[data-theme='morning'] [data-file-icon='javascript']::before { background-image: url('../assets/file-icons/morning/javascript.svg'); }
+:root[data-theme='morning'] [data-file-icon='javascript-react']::before { background-image: url('../assets/file-icons/morning/javascript-react.svg'); }
+:root[data-theme='morning'] [data-file-icon='json']::before { background-image: url('../assets/file-icons/morning/json.svg'); }
+:root[data-theme='morning'] [data-file-icon='rust']::before { background-image: url('../assets/file-icons/morning/rust.svg'); }
+:root[data-theme='morning'] [data-file-icon='python']::before { background-image: url('../assets/file-icons/morning/python.svg'); }
+:root[data-theme='morning'] [data-file-icon='go']::before { background-image: url('../assets/file-icons/morning/go.svg'); }
+:root[data-theme='morning'] [data-file-icon='css']::before { background-image: url('../assets/file-icons/morning/css.svg'); }
+:root[data-theme='morning'] [data-file-icon='sass']::before { background-image: url('../assets/file-icons/morning/sass.svg'); }
+:root[data-theme='morning'] [data-file-icon='database']::before { background-image: url('../assets/file-icons/morning/database.svg'); }
+:root[data-theme='morning'] [data-file-icon='bash']::before { background-image: url('../assets/file-icons/morning/bash.svg'); }
+:root[data-theme='morning'] [data-file-icon='powershell']::before { background-image: url('../assets/file-icons/morning/powershell.svg'); }
+:root[data-theme='morning'] [data-file-icon='yaml']::before { background-image: url('../assets/file-icons/morning/yaml.svg'); }
+:root[data-theme='morning'] [data-file-icon='toml']::before { background-image: url('../assets/file-icons/morning/toml.svg'); }
+:root[data-theme='morning'] [data-file-icon='config']::before { background-image: url('../assets/file-icons/morning/config.svg'); }
+:root[data-theme='morning'] [data-file-icon='xml']::before { background-image: url('../assets/file-icons/morning/xml.svg'); }
+:root[data-theme='morning'] [data-file-icon='svelte']::before { background-image: url('../assets/file-icons/morning/svelte.svg'); }
+:root[data-theme='morning'] [data-file-icon='vue']::before { background-image: url('../assets/file-icons/morning/vue.svg'); }
+:root[data-theme='morning'] [data-file-icon='diff']::before { background-image: url('../assets/file-icons/morning/diff.svg'); }
+:root[data-theme='morning'] [data-file-icon='c']::before { background-image: url('../assets/file-icons/morning/c.svg'); }
+:root[data-theme='morning'] [data-file-icon='c-header']::before { background-image: url('../assets/file-icons/morning/c-header.svg'); }
+:root[data-theme='morning'] [data-file-icon='cpp']::before { background-image: url('../assets/file-icons/morning/cpp.svg'); }
+:root[data-theme='morning'] [data-file-icon='cpp-header']::before { background-image: url('../assets/file-icons/morning/cpp-header.svg'); }
+:root[data-theme='morning'] [data-file-icon='java']::before { background-image: url('../assets/file-icons/morning/java.svg'); }
+:root[data-theme='morning'] [data-file-icon='kotlin']::before { background-image: url('../assets/file-icons/morning/kotlin.svg'); }
+:root[data-theme='morning'] [data-file-icon='csharp']::before { background-image: url('../assets/file-icons/morning/csharp.svg'); }
+:root[data-theme='morning'] [data-file-icon='ruby']::before { background-image: url('../assets/file-icons/morning/ruby.svg'); }
+:root[data-theme='morning'] [data-file-icon='php']::before { background-image: url('../assets/file-icons/morning/php.svg'); }
+:root[data-theme='morning'] [data-file-icon='swift']::before { background-image: url('../assets/file-icons/morning/swift.svg'); }
+:root[data-theme='morning'] [data-file-icon='lua']::before { background-image: url('../assets/file-icons/morning/lua.svg'); }
+:root[data-theme='morning'] [data-file-icon='text']::before { background-image: url('../assets/file-icons/morning/text.svg'); }
+:root[data-theme='morning'] [data-file-icon='log']::before { background-image: url('../assets/file-icons/morning/log.svg'); }
+:root[data-theme='morning'] [data-file-icon='csv']::before { background-image: url('../assets/file-icons/morning/csv.svg'); }
+:root[data-theme='morning'] [data-file-icon='lock']::before { background-image: url('../assets/file-icons/morning/lock.svg'); }
+:root[data-theme='morning'] [data-file-icon='ms-word']::before { background-image: url('../assets/file-icons/morning/ms-word.svg'); }
+:root[data-theme='morning'] [data-file-icon='ms-powerpoint']::before { background-image: url('../assets/file-icons/morning/ms-powerpoint.svg'); }
+:root[data-theme='morning'] [data-file-icon='docker']::before { background-image: url('../assets/file-icons/morning/docker.svg'); }
+:root[data-theme='morning'] [data-file-icon='makefile']::before { background-image: url('../assets/file-icons/morning/makefile.svg'); }
+:root[data-theme='morning'] [data-file-icon='license']::before { background-image: url('../assets/file-icons/morning/license.svg'); }
+:root[data-theme='morning'] [data-file-icon='git']::before { background-image: url('../assets/file-icons/morning/git.svg'); }
+:root[data-theme='morning'] [data-file-icon='editorconfig']::before { background-image: url('../assets/file-icons/morning/editorconfig.svg'); }
+:root[data-theme='morning'] [data-file-icon='ms-excel']::before { background-image: url('../assets/file-icons/morning/ms-excel.svg'); }
+:root[data-theme='morning'] [data-file-icon='file']::before { background-image: url('../assets/file-icons/morning/file.svg'); }

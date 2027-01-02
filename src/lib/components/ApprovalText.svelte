@@ -8,13 +8,13 @@
    */
   interface Props {
     text: string;
-    /** A command: fixed width, broken anywhere. */
+    /** A command: fixed width. Its words stay whole, an option with its dashes too. */
     command?: boolean;
     /**
      * `summary`: the line that says what is asked. `quote`: the agent's own words, a few lines
-     * at a time. `quiet`: text that stands behind the rest.
+     * at a time. `quiet`: text that stands behind the rest. `ask`: what a command would do.
      */
-    look?: 'plain' | 'summary' | 'quote' | 'quiet';
+    look?: 'plain' | 'summary' | 'quote' | 'quiet' | 'ask';
     /** A heading; the way to the rest of the text then stands beside it, which saves a line. */
     label?: string;
     /** There is text below that was never in view. */
@@ -37,9 +37,13 @@
     summary: 'max-h-40 text-scaled-[13px] font-medium iris-ink',
     quote: 'max-h-[3lh] compact:max-h-[2lh] text-xs iris-muted',
     quiet: 'max-h-40 text-scaled-[11px] iris-dim',
+    ask: 'max-h-40 text-xs iris-ask-ink',
   };
 
   const shown = $derived(approvalText(text));
+
+  /** An option (`--hard`) at every odd place: a line may end after a dash, but not inside one. */
+  const OPTION = /((?<!\S)-[^\s]+)/;
 
   let boxEl = $state<HTMLElement | null>(null);
   let linesBelow = $state(0);
@@ -95,7 +99,7 @@
   }
 </script>
 
-{#snippet pieces()}{#each shown.segments as segment}{#if segment.kind === 'text'}{segment.text}{:else if segment.kind === 'rtl'}<bdi>{segment.text}</bdi>{:else if segment.kind === 'gap'}<span class="italic opacity-70" data-approval-gap>{segment.text}</span>{:else}<span class="iris-tint-warn rounded px-1 font-mono" data-approval-code>{segment.text}</span>{/if}{/each}{/snippet}
+{#snippet pieces()}{#each shown.segments as segment}{#if segment.kind === 'text'}{#if command}{#each segment.text.split(OPTION) as part, i}{#if i % 2}<span class="inline-block max-w-full">{part}</span>{:else}{part}{/if}{/each}{:else}{segment.text}{/if}{:else if segment.kind === 'rtl'}<bdi>{segment.text}</bdi>{:else if segment.kind === 'gap'}<span class="italic opacity-70" data-approval-gap>{segment.text}</span>{:else}<span class="iris-tint-warn rounded px-1 font-mono" data-approval-code>{segment.text}</span>{/if}{/each}{/snippet}
 
 {#snippet more()}
   {#if linesBelow > 0}
@@ -119,7 +123,7 @@
   {/if}
   <!-- One line on purpose: the text keeps its white space, so the markup adds none. -->
   {#if command}
-    <pre bind:this={boxEl} dir="ltr" onscroll={measure} data-approval-text="command" style:max-height={grownTo} class="scroll-mt-4 max-h-28 overflow-auto font-mono text-scaled-[11px] leading-relaxed whitespace-pre-wrap break-all iris-ink">{@render pieces()}</pre>
+    <pre bind:this={boxEl} dir="ltr" onscroll={measure} data-approval-text="command" style:max-height={grownTo} class="scroll-mt-4 max-h-28 overflow-auto font-mono text-scaled-[11px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] iris-ink">{@render pieces()}</pre>
   {:else}
     <p bind:this={boxEl} dir="ltr" onscroll={measure} data-approval-text={look === 'summary' || look === 'quote' ? look : 'description'} style:max-height={grownTo} class="scroll-mt-4 overflow-auto leading-relaxed whitespace-pre-line [overflow-wrap:anywhere] {LOOKS[look]}">{@render pieces()}</p>
   {/if}

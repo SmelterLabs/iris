@@ -92,8 +92,7 @@
 
   /** Opens the first text, as they stand on the card, that was not read to its end. */
   async function showRest() {
-    const first = summary ? commandUnread : !descriptionUnread;
-    const next = first ? commandText : descriptionText;
+    const next = commandUnread ? commandText : descriptionText;
     const focused = actionsEl?.contains(document.activeElement);
     next?.showRest(room());
     await tick();
@@ -116,6 +115,10 @@
     if (!words.reasoning) return { label: 'The agent gave no reason', text: null };
     return reasoningShown ? { label: 'What the agent was thinking', text: words.reasoning } : null;
   });
+
+  /** Without room on the edge (a phone held upright) what does not name the request stands below it. */
+  const belowText = $derived(viewport.compact && !viewport.short);
+  const INLINE_FACT = 'inline-flex items-center gap-1 text-scaled-[11px] iris-muted';
 
   const cardId = $props.id();
   const restHintId = `${cardId}-rest`;
@@ -190,12 +193,9 @@
       return 'iris-btn-danger';
     }
     if (choice === 'once') {
-      return 'iris-btn-warn-solid';
+      return 'iris-btn-ask-solid';
     }
-    if (choice === 'always') {
-      return 'iris-btn-quiet';
-    }
-    return 'iris-btn-warn';
+    return 'iris-btn-quiet';
   }
 
   /**
@@ -238,14 +238,12 @@
   }
 </script>
 
-{#snippet timeLeft()}
+{#snippet timeLeft(look = 'iris-ask-pill')}
   <span
-    class="iris-pill inline-flex shrink-0 items-center gap-1 px-2 py-0.5 font-mono text-scaled-[11px] tabular-nums {lastMinute
-      ? 'iris-warn-ink'
-      : 'iris-muted'}"
+    class="{look} tabular-nums {lastMinute ? 'iris-warn-ink' : ''}"
     title="The agent goes on without this action if nobody answers in time."
   >
-    <svg viewBox="0 0 16 16" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+    <svg viewBox="0 0 16 16" class="h-[1.1em] w-[1.1em] shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
       <circle cx="8" cy="8" r="6.25" />
       <path d="M8 4.75V8l2.25 1.5" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
@@ -253,7 +251,31 @@
   </span>
 {/snippet}
 
-{#snippet description(look: 'plain' | 'quiet')}
+{#snippet facts(look = 'iris-ask-pill')}
+  {#if waiting > 0 && !expiry}
+    <span class={look} data-approval-waiting>{waiting} more waiting</span>
+  {/if}
+  {#if approval.reason && !expiry}
+    <span class="{look} iris-warn-ink">{approvalLabel(approval.reason)}</span>
+  {/if}
+{/snippet}
+
+{#snippet agentSaid()}
+  <!-- The agent's own words: a claim, set apart from what the card knows. -->
+  {#if said && !expiry}
+    <div class="my-2" data-approval-said>
+      {#if said.text}
+        {#key said.text}
+          <ApprovalText text={said.text} label={said.label} look="quote" />
+        {/key}
+      {:else}
+        <p class="text-scaled-[11px] iris-dim">{said.label}</p>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet description(look: 'ask' | 'quiet')}
   {#if approval.description}
     <div class="mt-2">
       {#key approval.description}
@@ -270,70 +292,50 @@
 {/snippet}
 
 <div
-  class="iris-approval-card mb-2.5 overflow-hidden px-4 py-3"
+  class="iris-approval-card mb-2.5"
   class:iris-approval-card-expired={Boolean(expiry)}
   role="region"
   aria-label={copy ? copy.title : 'Approval required'}
   data-approval-state={expiry ? 'expired' : 'active'}
 >
-  <!-- Header -->
-  <div class="flex items-center justify-between gap-2">
-    <div class="flex min-w-0 items-center gap-2">
-      <span
-        class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md"
-        style={expiry
-          ? 'background: var(--glass-hairline); color: var(--text-dim);'
-          : 'background: var(--warn-soft); color: var(--warn-ink);'}
-        aria-hidden="true"
-      >
+  <!-- On the upper edge: what this is, who asks, and the time left. -->
+  <div class="iris-ask-edge">
+    <span class="iris-ask-pill iris-ask-title">
+      <svg viewBox="0 0 16 16" class="h-[1.2em] w-[1.2em] shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
         {#if expiry}
-          <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="1.5">
-            <circle cx="8" cy="8" r="6.25" />
-            <path d="M8 4.75V8l2.25 1.5" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
+          <circle cx="8" cy="8" r="6.25" />
+          <path d="M8 4.75V8l2.25 1.5" stroke-linecap="round" stroke-linejoin="round" />
         {:else}
-          <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="1.5">
-            <path d="M8 1.75 13 3.75v4.1c0 3.05-2.1 5.45-5 6.4-2.9-.95-5-3.35-5-6.4v-4.1l5-2Z" stroke-linejoin="round" />
-            <path d="M8 5.4v3.1" stroke-linecap="round" />
-            <circle cx="8" cy="10.75" r="0.65" fill="currentColor" stroke="none" />
-          </svg>
+          <path d="M8 1.75 13 3.75v4.1c0 3.05-2.1 5.45-5 6.4-2.9-.95-5-3.35-5-6.4v-4.1l5-2Z" stroke-linejoin="round" />
+          <path d="M8 5.4v3.1" stroke-linecap="round" />
+          <circle cx="8" cy="10.75" r="0.65" fill="currentColor" stroke="none" />
         {/if}
-      </span>
-      <span class="text-xs font-semibold tracking-tight {expiry ? 'iris-muted' : 'iris-ink'}" data-approval-title>
-        {copy ? copy.title : 'Approval required'}
-      </span>
-      {#if origin}
-        <span
-          class="iris-pill max-w-full truncate px-2 py-0.5 text-scaled-[10.5px] font-medium iris-text"
-          title={origin}
-          data-approval-origin
-        >
-          {origin}
-        </span>
-      {/if}
-      {#if approval.tool}
-        <span class="iris-pill px-2 py-0.5 font-mono text-scaled-[10px] iris-muted">
-          {approvalLabel(approval.tool)}
-        </span>
-      {/if}
-    </div>
-    <div class="flex shrink-0 items-center gap-2">
-      {#if waiting > 0 && !expiry}
-        <span class="iris-pill px-2 py-0.5 text-scaled-[11px] iris-muted" data-approval-waiting>{waiting} more waiting</span>
-      {/if}
-      {#if countdown && !viewport.compact}{@render timeLeft()}{/if}
-      {#if approval.reason && !expiry}
-        <span class="iris-tint-warn shrink-0 rounded-full px-2 py-0.5 text-scaled-[10px] font-medium">
-          {approvalLabel(approval.reason)}
-        </span>
-      {/if}
-    </div>
+      </svg>
+      <span data-approval-title>{copy ? copy.title : 'Approval required'}</span>
+    </span>
+    {#if origin}
+      <span class="iris-ask-pill iris-ask-pill-shrink" title={origin} data-approval-origin>{origin}</span>
+    {/if}
+    {#if approval.tool && !belowText}
+      <span class="iris-ask-pill iris-ask-pill-shrink font-mono">{approvalLabel(approval.tool)}</span>
+    {/if}
+    <span class="flex-1"></span>
+    {#if !belowText}{@render facts()}{/if}
+    {#if countdown && !viewport.compact}{@render timeLeft()}{/if}
+    {#if approval.command}
+      <button type="button" class="iris-ask-pill iris-tap" onclick={copyCommand} title="Copy command">
+        <svg viewBox="0 0 16 16" class="h-[1.2em] w-[1.2em] shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="5.5" y="5.5" width="7.5" height="8" rx="1.5" />
+          <path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v6A1.5 1.5 0 0 0 4 11.5h1.5" />
+        </svg>
+        <span class={viewport.narrow ? 'sr-only' : ''}>{copied ? 'Copied' : 'Copy'}</span>
+      </button>
+    {/if}
   </div>
 
-  <!-- What is asked: read from the request, else the gateway's own description. -->
   {#if stale && !expiry}
     <div
-      class="iris-tint-warn mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs"
+      class="iris-tint-warn mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs"
       role="status"
       data-approval-stale
       title={staleDetail ?? undefined}
@@ -351,38 +353,21 @@
       {/if}
     </div>
   {/if}
+
+  <!-- What is asked. A file change opens with a line that sums it up, when the request proves one. -->
   {#if copy}
-    <p class="mt-2 text-xs leading-relaxed iris-muted" data-approval-expired-detail>{copy.detail}</p>
+    <p class="mb-2 text-xs leading-relaxed iris-muted" data-approval-expired-detail>{copy.detail}</p>
   {:else if summary}
-    <div class="mt-2" data-approval-summary>
+    <div class="mb-2" data-approval-summary>
       {#key summary}
         <ApprovalText text={summary} look="summary" />
       {/key}
     </div>
-  {:else}
-    {@render description('plain')}
+    {@render agentSaid()}
   {/if}
 
-  <!-- The agent's own words: a claim, set apart from what the card knows. -->
-  {#if said && !expiry}
-    <div class="mt-2 border-l-2 pl-2.5" style="border-color: var(--glass-hairline);" data-approval-said>
-      {#if said.text}
-        {#key said.text}
-          <ApprovalText text={said.text} label={said.label} look="quote" />
-        {/key}
-      {:else}
-        <p class="text-scaled-[11px] iris-dim">{said.label}</p>
-      {/if}
-    </div>
-  {/if}
-
-  <!-- Command / Target -->
   {#if approval.command}
-    <div
-      class="mt-2.5 flex items-start justify-between gap-2 rounded-lg px-3 py-2"
-      class:opacity-70={Boolean(expiry)}
-      style="background: var(--glass-code-bg); box-shadow: inset 0 0 0 1px var(--glass-hairline);"
-    >
+    <div class="flex" class:opacity-70={Boolean(expiry)}>
       {#key approval.command}
         <ApprovalText
           bind:this={commandText}
@@ -392,56 +377,53 @@
           bind:unreadLines={commandLines}
         />
       {/key}
-      <button
-        type="button"
-        class="iris-tap iris-wash-hover shrink-0 rounded px-1.5 py-0.5 text-scaled-[10px] iris-dim compact:text-xs"
-        onclick={copyCommand}
-        title="Copy command"
-      >
-        {copied ? 'Copied' : 'Copy'}
-      </button>
     </div>
   {/if}
 
-  {#if summary && !copy}
-    {@render description('quiet')}
+  {#if !copy}
+    {@render description(summary ? 'quiet' : 'ask')}
+    {#if !summary}{@render agentSaid()}{/if}
   {/if}
 
-  <!-- Why the gateway asked -->
+  <!-- Why the gateway asked. Its sentence says so itself; only a screen reader needs the heading. -->
   {#if approval.why && !expiry}
-    <div class="mt-2 flex items-baseline gap-1.5 text-xs" data-approval-why>
-      <span class="shrink-0 font-medium iris-text">Why you are asked</span>
+    <div class="mt-1" data-approval-why>
+      <span class="sr-only">Why you are asked</span>
       {#key approval.why}
-        <ApprovalText text={approval.why} />
+        <ApprovalText text={approval.why} look="quiet" />
       {/key}
-    </div>
-  {/if}
-
-  <!-- On a phone a tall card scrolls with its end in view, so the time left stands there. -->
-  {#if !expiry && (unread || (countdown && viewport.compact && !viewport.short))}
-    <div class="mt-3 flex items-center justify-between gap-2">
-      {#if countdown && viewport.compact}{@render timeLeft()}{/if}
-      {#if orderedChoices.some((choice) => !canAnswer(choice))}
-        <p id={restHintId} class="ml-auto text-right text-xs font-medium iris-warn-ink" data-approval-unread>Scroll the text above to its end to approve.</p>
-      {/if}
     </div>
   {/if}
 
   <!-- How far the wider choices reach (shown only for choices offered on this card). -->
   {#if scopeNotes.length > 0}
     <ul
-      class="text-scaled-[11px] leading-snug iris-muted {viewport.short
-        ? 'mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5'
-        : 'mt-2.5 space-y-0.5'}"
+      class="mt-1 text-scaled-[11px] leading-relaxed iris-dim {viewport.compact && !viewport.short
+        ? 'space-y-0.5'
+        : 'flex flex-wrap items-baseline gap-x-4'}"
       aria-label="Permission scope"
       data-approval-scope
     >
       {#each scopeNotes as note (note.choice)}
         <li id={scopeId(note.choice)} data-approval-scope-choice={note.choice}>
-          <span class="font-medium iris-text">{note.label}:</span>{' '}{note.detail}
+          <span class="font-medium iris-muted">{note.label}:</span>{' '}{note.detail}
         </li>
       {/each}
     </ul>
+  {/if}
+
+  <!-- On a phone a tall card scrolls with its end in view, so the time left stands there. -->
+  {#if (unread && !expiry) || (belowText && (approval.tool || (!expiry && (countdown || waiting > 0 || approval.reason))))}
+    <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+      {#if countdown && viewport.compact}{@render timeLeft(INLINE_FACT)}{/if}
+      {#if belowText}
+        {#if approval.tool}<span class="{INLINE_FACT} font-mono">{approvalLabel(approval.tool)}</span>{/if}
+        {@render facts(INLINE_FACT)}
+      {/if}
+      {#if unread && !expiry && orderedChoices.some((choice) => !canAnswer(choice))}
+        <p id={restHintId} class="ml-auto text-right text-xs font-medium iris-warn-ink" data-approval-unread>Scroll the text above to its end to approve.</p>
+      {/if}
+    </div>
   {/if}
 
   <!-- Actions -->
@@ -456,24 +438,25 @@
       ? 'flex justify-end'
       : 'flex flex-wrap items-center justify-end max-md:grid max-md:grid-cols-[3fr_5fr]'}"
     data-approval-actions
+    data-ask-answers
   >
     {#if expiry}
       <button
         type="button"
-        class="iris-btn-quiet px-3.5 py-1.5 text-xs"
+        class="iris-btn-quiet px-4 py-1.5 text-xs"
         onclick={() => onDismiss?.()}
       >
         Dismiss
       </button>
     {:else}
       <!-- On its side a phone has no height for a line more, but width in this one. -->
-      {#if countdown && viewport.short && !unread}{@render timeLeft()}{/if}
+      {#if countdown && viewport.short && !unread}{@render timeLeft(INLINE_FACT)}{/if}
       {#each shownChoices as choice (choice)}
         <button
           type="button"
           disabled={submitting || stale}
           aria-describedby={scopeIdForChoice(choice)}
-          class="px-3.5 py-1.5 text-xs disabled:opacity-50 compact:flex-1 compact:px-2 compact:text-sm max-md:last:odd:col-span-2 {choice === 'deny' || choice === 'once'
+          class="px-4 py-1.5 text-xs font-medium disabled:opacity-50 compact:flex-1 compact:px-2 compact:text-sm max-md:last:odd:col-span-2 {choice === 'deny' || choice === 'once'
             ? 'compact:min-h-12.5'
             : 'compact:min-h-11'} {choice === 'deny' ? 'mr-auto compact:mr-0' : ''} {buttonStyle(choice)}"
           onclick={() => void handleClick(choice)}
@@ -484,7 +467,7 @@
       {#if unread && orderedChoices.some((choice) => choice !== 'deny')}
         <button
           type="button"
-          class="iris-btn-warn px-3.5 py-1.5 text-xs compact:min-h-12.5 compact:flex-1 compact:px-2 compact:text-sm"
+          class="iris-btn-ask px-4 py-1.5 text-xs font-medium compact:min-h-12.5 compact:flex-1 compact:px-2 compact:text-sm"
           aria-describedby={restHintId}
           onclick={() => void showRest()}
           data-approval-show-rest

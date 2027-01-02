@@ -95,11 +95,24 @@ describe('renderMarkdown', () => {
     expect(html).toContain(
       `data-artifact-path="${encodeURIComponent('src/lib/artifacts.ts')}" title="Open src/lib/artifacts.ts in Artifacts"`,
     );
-    expect(html).toContain('<code>src/<wbr>lib/<wbr>artifacts.ts:42</code></span>');
+    expect(html).toContain(
+      '<code><span class="iris-file-folder">src/<wbr>lib/<wbr></span>artifacts.ts:42</code></span>',
+    );
     expect(html).toContain(`data-artifact-path="${encodeURIComponent('C:\\workspace\\demo-app\\notes.md')}"`);
-    expect(html).toContain('<code>pnpm run test</code>');
-    expect(html).toContain('<code>config.json</code>');
-    expect(html.match(/data-artifact-path=/g)).toHaveLength(2);
+    expect(html).toContain('<code data-unbroken="">pnpm run test</code>');
+    // A name alone is a file as well.
+    expect(html).toContain('data-artifact-path="config.json"');
+    expect(html.match(/data-artifact-path=/g)).toHaveLength(3);
+  });
+
+  it('gives a file the icon of its kind, and keeps a short name on one line', () => {
+    const html = renderMarkdown('`src/app.py`, `Dockerfile`, [the guide](docs/guide.md) and `src/components/a-very-long-folder/view.ts`; run `git status`.');
+    expect([...html.matchAll(/data-file-icon="([^"]+)"( data-unbroken="")?/g)].map(([, icon, whole]) => [icon, Boolean(whole)])).toEqual([
+      ['python', true], ['docker', true], ['markdown', true], ['typescript', false],
+    ]);
+    expect(html).toContain('<code data-unbroken="">git status</code>');
+    // The text cannot give itself the look of a file.
+    expect(renderMarkdown('<span class="iris-artifact-link" data-file-icon="python">x</span>')).not.toContain('data-file-icon');
   });
 
   it('escapes inline code and keeps paths inside fenced code literal', () => {
@@ -126,6 +139,7 @@ describe('renderMarkdown', () => {
       `data-artifact-path="${encodeURIComponent('/workspace/demo-app/src/app.ts')}" title="Open /workspace/demo-app/src/app.ts in Artifacts"`,
     );
     expect(file).toContain('<code>src/app.ts</code></span>');
+    expect(file.match(/data-file-icon=/g)).toHaveLength(1);
 
     // Code after a link is linked again.
     const after = renderMarkdown('[`a/b.ts`](https://example.com/x) then `src/c.ts`', { cache: false });

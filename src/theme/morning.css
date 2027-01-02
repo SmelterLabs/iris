@@ -44,6 +44,13 @@
   --warn-edge: rgb(180 108 0 / 0.42);
   --warn-glow: rgb(190 118 0 / 0.40);
 
+  /* A request that waits for an answer: the approval card and the agent's question. */
+  --ask: #f2a085;
+  --ask-ink: #963c1e;
+  --ask-on-fill: #2e1008;
+  --ask-soft: rgb(243 140 105 / 0.15);
+  --ask-edge: rgb(200 92 58 / 0.4);
+
   --err: #b01f38;
   --err-ink: #a01a31;
   --err-soft: rgb(212 52 82 / 0.12);

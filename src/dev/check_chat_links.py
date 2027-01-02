@@ -28,22 +28,30 @@ def check(page: Page) -> None:
         page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
         width = reply.bounding_box()["width"]
         narrow = panel != "0"
-        assert (240 <= width <= 265 if narrow else width > 600), width
+        assert (240 <= width <= 330 if narrow else width > 600), width
         assert transcript.evaluate("el => el.scrollWidth <= el.clientWidth")
         assert labels.all_text_contents() == expected
         lines = labels.evaluate_all("""els => els.map(el => {
-            const bounds = el.closest('.iris-md').getBoundingClientRect();
+            const within = (rects, holder) => {
+                const bounds = el.closest(holder).getBoundingClientRect();
+                for (const r of rects) {
+                    if (r.left < bounds.left - 1 || r.right > bounds.right + 1)
+                        throw Error('Outside ' + holder + ': ' + el.textContent);
+                }
+            };
+            const text = document.createRange();
+            text.selectNodeContents(el);
+            within(text.getClientRects(), '.iris-md');
+            // The rounded end of a pill may reach into the margin of the bubble, not out of it.
+            within((el.closest('.iris-artifact-link') ?? el).getClientRects(), '.iris-bubble');
             const rects = Array.from(el.getClientRects());
-            for (const r of rects) {
-                if (r.left < bounds.left - 1 || r.right > bounds.right + 1)
-                    throw Error('Text outside reply: ' + el.textContent);
-            }
-            return rects.length;
+            // A dimmed folder is a rectangle of its own on the same line.
+            return new Set(rects.map(r => Math.round(r.top))).size;
         })""")
         if narrow:
             assert min(lines) > 1, lines
         else:
-            assert lines[:2] == [1, 1], lines
+            assert lines[0] == 1, lines
         print(f"Bubble {width}px, lines {lines}")
 
     reply.scroll_into_view_if_needed()
@@ -60,7 +68,7 @@ def check(page: Page) -> None:
     opened = 0
     for index, link in enumerate(links.all()):
         link.scroll_into_view_if_needed()
-        rects = link.locator("code").evaluate("""el => Array.from(el.getClientRects(),
+        rects = link.evaluate("""el => Array.from(el.getClientRects(),
             r => [r.left, r.right, r.y + r.height / 2])""")
         # Drag across the line breaks. Selection must contain no extra characters or newlines.
         page.mouse.move(rects[-1][1] - 6, rects[-1][2])

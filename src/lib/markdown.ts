@@ -15,6 +15,7 @@ import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
 import { Marked, type Token, type Tokens } from 'marked';
 import { artifactLinkTarget, artifactPathFromCode, cleanArtifactTarget } from './artifacts';
+import { fileIcon } from './fileIcons';
 import {
   isLocalMediaTarget,
   isRemoteHttpUrl,
@@ -94,18 +95,27 @@ const EMBEDDED_IMAGE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i;
 /** The controls of the text being rendered (`replyHtml.ts`). */
 let slots = new ReplySlots();
 
+/** Up to this length a file name or a command stays on one line; a longer one may need two. */
+const UNBROKEN_CHARS = 28;
+
+function unbroken(text: string): Record<string, string> {
+  return text.length <= UNBROKEN_CHARS ? { 'data-unbroken': '' } : {};
+}
+
 /**
  * Native buttons form atomic boxes, and even a focusable inline wrapper can
  * swallow drag selection at a label's edges in Chromium. Keep the label in
  * text flow. The empty button provides keyboard activation without adding
  * anything to the text copied from the message.
  */
-function renderArtifactLink(target: string, labelHtml: string): string {
+function renderArtifactLink(target: string, labelHtml: string, label: string): string {
   const action = `Open ${target} in Artifacts`;
   const attributes = {
     class: 'iris-artifact-link',
     'data-artifact-path': encodeURIComponent(target),
     title: action,
+    'data-file-icon': fileIcon(target),
+    ...unbroken(label),
   };
   const mark = slots.mark(attributes, `<button type="button" aria-label="${escapeHtml(action)}"></button>`);
   return `<span ${mark}>${labelHtml}</span>`;
@@ -352,18 +362,26 @@ const markedInstance = new Marked({
         linkDepth -= 1;
       }
       const artifact = artifactLinkTarget(href);
-      if (artifact) return renderArtifactLink(artifact, label);
+      if (artifact) return renderArtifactLink(artifact, label, token.text);
       const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : '';
       return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"${titleAttr}${revealAttribute(href)}>${label}</a>`;
     },
     codespan(token: Tokens.Codespan): string {
       const artifact = linkDepth === 0 ? artifactPathFromCode(token.text) : null;
-      const attr = artifact || linkDepth ? '' : revealAttribute(token.text, true);
       // Soft breaks preserve the text node contents used by selection and copy.
-      const escaped = escapeHtml(token.text);
-      const label = artifact || attr ? escaped.replace(/[/\\]/g, '$&<wbr>') : escaped;
-      const code = `<code${attr}>${label}</code>`;
-      return artifact ? renderArtifactLink(artifact, code) : code;
+      const breakable = (text: string) => escapeHtml(text).replace(/[/\\]/g, '$&<wbr>');
+      if (artifact) {
+        const name = Math.max(token.text.lastIndexOf('/'), token.text.lastIndexOf('\\')) + 1;
+        const folder = name
+          ? `<span ${slots.mark({ class: 'iris-file-folder' })}>${breakable(token.text.slice(0, name))}</span>`
+          : '';
+        return renderArtifactLink(artifact, `<code>${folder}${escapeHtml(token.text.slice(name))}</code>`, token.text);
+      }
+      const attr = linkDepth ? '' : revealAttribute(token.text, true);
+      if (attr) return `<code${attr}>${breakable(token.text)}</code>`;
+      // Only text with a place to end a line at needs to be kept on one.
+      const whole = /[\s-]/.test(token.text) && token.text.length <= UNBROKEN_CHARS;
+      return `<code${whole ? ` ${slots.mark(unbroken(token.text))}` : ''}>${escapeHtml(token.text)}</code>`;
     },
     image(token: Tokens.Image): string {
       const href = (token.href ?? '').trim();

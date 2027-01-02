@@ -212,12 +212,12 @@ describe('what is asked, and why', () => {
     for (let i = 1; i < parts.length; i += 1) expect(follows(parts[i - 1], parts[i])).toBe(true);
   });
 
-  it('keeps the description on top of a command, and invents no summary', () => {
+  it('puts what a command would do right under it, and invents no summary', () => {
     const { target } = render();
     expect(target.querySelector('[data-approval-summary]')).toBeNull();
     expect(said(target)).toBeNull();
     const description = target.querySelector('[data-approval-text="description"]')!;
-    expect(follows(description, target.querySelector('[data-approval-text="command"]')!)).toBe(true);
+    expect(follows(target.querySelector('[data-approval-text="command"]')!, description)).toBe(true);
   });
 
   it('shows the words of the agent as plain text with hidden characters spelled out', () => {
@@ -403,6 +403,15 @@ describe('what the user reads on the card', () => {
     expect(enabled(target)).toEqual(['Deny', ...ALLOW]);
   });
 
+  it('keeps an option of a command whole, and its text as it was sent', () => {
+    const command = 'git log -2 --oneline && git show --stat HEAD~1 -- a-b.ts';
+    const { target } = render({ approval: approval({ command }) });
+    expect(box(target, 'command').textContent).toBe(command);
+    expect([...box(target, 'command').querySelectorAll('span')].map((part) => part.textContent)).toEqual([
+      '-2', '--oneline', '--stat', '--',
+    ]);
+  });
+
   it('a long reason of the gateway is not required reading', () => {
     const why = Array.from({ length: 40 }, (_, i) => `rule ${i}`).join('\n');
     const { target } = render({ approval: approval({ command: 'pnpm run check', why }) });
@@ -521,9 +530,9 @@ describe('what the user reads on the card', () => {
     rest(target)!.click();
     await vi.advanceTimersByTimeAsync(0);
     flushSync();
-    expect(box(target, 'description').scrollTop).toBeGreaterThan(0);
-    expect(box(target, 'command').scrollTop).toBe(0);
-    expect(rest(target)!.textContent?.trim()).toBe('Show the rest (14 lines)');
+    expect(box(target, 'command').scrollTop).toBeGreaterThan(0);
+    expect(box(target, 'description').scrollTop).toBe(0);
+    expect(rest(target)!.textContent?.trim()).toBe('Show the rest (13 lines)');
   });
 
   it('pages down to the end without skipping a line, and can be denied at any time', () => {
@@ -573,9 +582,9 @@ describe('ApprovalCard — permission scope notes and prominence', () => {
     expect(byText('Deny').getAttribute('aria-describedby')).toBeNull();
 
     // Approve Once stays prominent; Always Allow is quiet and never styled as primary.
-    expect(byText('Approve Once').classList.contains('iris-btn-warn-solid')).toBe(true);
+    expect(byText('Approve Once').classList.contains('iris-btn-ask-solid')).toBe(true);
     expect(byText('Always Allow').classList.contains('iris-btn-quiet')).toBe(true);
-    expect(byText('Always Allow').classList.contains('iris-btn-warn-solid')).toBe(false);
+    expect(byText('Always Allow').classList.contains('iris-btn-ask-solid')).toBe(false);
 
     // No extra confirmation step and unchanged gateway payload.
     vi.advanceTimersByTime(CARD_GUARD_MS);

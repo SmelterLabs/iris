@@ -9,6 +9,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - **Open a web page where you want it:** right-click an HTML file in a reply, in a message you sent, or in Files, Changes or Environment, and choose **Open in Artifacts** or **Open in browser** (your default browser, in the desktop app, for files on this computer).
+- **File type icons:** files in replies now carry a small icon for their kind (Markdown, JavaScript, Python, PDF, Word and about 40 more), in colors that suit the dark and the light theme.
+- **Click a file name without its folder:** a name such as `tiles.js` in a reply now opens the file, wherever it is in the chat's folder. If several files have that name, Iris asks which one.
+
+### Changed
+
+- **Files and commands are easy to tell apart in replies:** everything that opens a file is a purple pill with an icon, and commands, settings and other values are gray pills. Short ones no longer break across two lines.
+- **New look for approvals and questions from the agent:** the request is a clean peach card with its labels and **Copy** on the upper edge, the command on top and what it would do right below. It takes less room, options such as `--hard` are no longer split across lines, and a phone shows more of it at once.
 
 ### Fixed
 
