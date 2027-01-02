@@ -2130,7 +2130,7 @@
           onclick={() => {
             search = '';
             agentFilter = null;
-            onHostFilterChange(null);
+            if (hostFilter !== null) onHostFilterChange(null);
           }}
         >
           Show all

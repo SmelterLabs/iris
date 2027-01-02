@@ -516,8 +516,15 @@
   let loadingSessions = $state(false);
 
   let selectedSessionKey = $state<string | null>(null);
-  /** The host whose agents and sessions are shown; null is All hosts. Saved with the `ui` preferences. */
-  let hostFilter = $state<string | null>(null);
+  /** The saved host selection persisted in `ui.hostFilter`; null is All hosts. */
+  let savedHostFilter = $state<string | null>(null);
+  /**
+   * True while an in-memory reveal (deep link, search jump, restart reopen, paired first open)
+   * or startup agent widens the host view to All hosts without overwriting `savedHostFilter`.
+   */
+  let hostFilterWidened = $state(false);
+  /** The host whose agents and sessions are shown right now; null is All hosts. */
+  const hostFilter = $derived(hostFilterWidened ? null : savedHostFilter);
   /** The agent chip currently active in the sidebar; null is All agents. */
   let sidebarAgentFilter = $state<string | null>(null);
   /** The agent whose chip the sidebar opens on (Settings); null is All agents. Applied at startup only. */
@@ -728,7 +735,11 @@
     if ('autoResumeAfterRestart' in ui) autoResumeAfterRestart = parseAutoResumeAfterRestart(ui.autoResumeAfterRestart);
     if ('mutedAlerts' in ui) mutedAlerts = parseMutedAlerts(ui.mutedAlerts);
     if ('startupAgentId' in ui) startupAgentId = parseStartupAgentId(ui.startupAgentId);
-    if ('hostFilter' in ui) hostFilter = parseHostFilter(ui.hostFilter, config.hosts);
+    if ('hostFilter' in ui) {
+      const next = parseHostFilter(ui.hostFilter, config.hosts);
+      if (next !== savedHostFilter) hostFilterWidened = false;
+      savedHostFilter = next;
+    }
     if ('newSessionDefaults' in ui) newSessionDefaults = parseNewSessionDefaults(ui.newSessionDefaults);
   }
 
@@ -774,7 +785,7 @@
       rightRailSplit,
       rightRailSecondaryTab,
       environmentHiddenSections,
-      hostFilter,
+      hostFilter: savedHostFilter,
       // An empty string clears the saved value; leaving the key out would keep it.
       startupAgentId: startupAgentId ?? '',
     };
@@ -802,9 +813,12 @@
 
   /** Select a host, or All hosts with null, and remember the choice. */
   function setHostFilter(next: string | null) {
-    if (next === hostFilter) return;
-    hostFilter = next;
-    if (bootstrap) void persistUiQuietly();
+    const changedSaved = next !== savedHostFilter;
+    const hadOverride = hostFilterWidened;
+    if (!changedSaved && !hadOverride) return;
+    hostFilterWidened = false;
+    savedHostFilter = next;
+    if (changedSaved && bootstrap) void persistUiQuietly();
   }
 
   /** How long the size note stays up; matches the `iris-zoom-indicator` animation. */
@@ -4115,7 +4129,10 @@
     agentSettings = parseAgentSettings(config.agentSettings);
 
     const agentIds = new Set(config.agents.map((a) => a.id));
-    setHostFilter(parseHostFilter(hostFilter, config.hosts));
+    const validSavedHostFilter = parseHostFilter(savedHostFilter, config.hosts);
+    if (validSavedHostFilter !== savedHostFilter) {
+      setHostFilter(validSavedHostFilter);
+    }
     if (selectedSession && !agentIds.has(selectedSession.agentId)) selectedSessionKey = null;
     sessions = sessions.filter((s) => agentIds.has(s.agentId));
     if (gatewayApprovalRecords.some((rec) => !agentIds.has(rec.approval.agentId))) {
@@ -4247,11 +4264,13 @@
           uiConnection.stop();
           return;
         }
-        ({ hostFilter, agentFilter: sidebarAgentFilter } = resolveStartupView(
+        const startupView = resolveStartupView(
           startupAgentId,
-          hostFilter,
+          savedHostFilter,
           data.config.agents,
-        ));
+        );
+        hostFilterWidened = startupView.hostFilter === null && savedHostFilter !== null;
+        sidebarAgentFilter = startupView.agentFilter;
         void refreshAppUpdateCheck(updateChannel);
         void refreshBridgeUpdateBatch();
         if (updateCheckTimer) clearInterval(updateCheckTimer);
@@ -6289,7 +6308,7 @@
     // Only widen the in-memory host view when the target lives on a different host;
     // never overwrite the user's saved hostFilter preference in config.json.
     if (hostFilter !== null && hostFilter !== found.hostId) {
-      hostFilter = null;
+      hostFilterWidened = true;
     }
     sessionReveal = {
       seq: ++sessionRevealSeq,

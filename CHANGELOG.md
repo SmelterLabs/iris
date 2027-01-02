@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Deep-link host widening no longer overwrites the saved host filter:** temporarily widening the sidebar to All hosts to reveal a session on another host (or a startup agent on another host) now stays in memory only, so toggling the sidebar, rail, or any other UI preference afterwards no longer wipes `ui.hostFilter` in `config.json`. Explicitly selecting a host pill or **All** clears the override and persists as expected.
 - **Combined app and local gateway updates:** when an update also restarts the local Hermes gateway and that restart fails to start, Iris now surfaces the error in the update result and top deploy banner while rebuilding instead of silently discarding it.
 
 ## [0.9.0] - 2027-01-01
