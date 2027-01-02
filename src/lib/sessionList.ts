@@ -2,7 +2,7 @@
 // than what happened on screen: a session list requested before a session was created, a
 // list that arrives while a turn runs, and the answer to a pin, archive or rename.
 import type { GatewayPushEvent } from './ipc';
-import { sessionKeyOf } from './pendingSessions';
+import { UNTITLED_SESSION_TITLE, sessionKeyOf } from './pendingSessions';
 import { mergeLiveSummary } from './sessionTitles';
 import type { AgentConfig, SessionSummary } from './types';
 
@@ -123,19 +123,91 @@ export function mergeSessionList(
   ctx: SessionListContext,
 ): SessionSummary[] {
   const known = new Map(previous.map((s) => [sessionKeyOf(s), s]));
-  const listed = fresh.map((item) => {
+  const listed: SessionSummary[] = [];
+  const listedKeys = new Set<string>();
+  for (const item of fresh) {
     const key = sessionKeyOf(item);
+    if (listedKeys.has(key)) continue;
+    listedKeys.add(key);
     const existing = known.get(key);
     const merged = existing && ctx.isLive(key) ? mergeLiveSummary(existing, item) : item;
-    return ctx.reviewTitle(existing, merged);
-  });
-  const listedKeys = new Set(listed.map(sessionKeyOf));
-  const kept = previous.filter((s) => {
+    listed.push(ctx.reviewTitle(existing, merged));
+  }
+  const kept: SessionSummary[] = [];
+  for (const s of previous) {
     const key = sessionKeyOf(s);
-    if (listedKeys.has(key)) return false;
-    return key === ctx.openedKey || (ctx.createdAtMs.get(key) ?? -Infinity) >= ctx.requestedAtMs;
-  });
+    if (listedKeys.has(key)) continue;
+    if (key === ctx.openedKey || (ctx.createdAtMs.get(key) ?? -Infinity) >= ctx.requestedAtMs) {
+      listedKeys.add(key);
+      kept.push(s);
+    }
+  }
   return reconcileSessions(previous, kept.length > 0 ? [...kept, ...listed] : listed);
+}
+
+/**
+ * Place `session` at the front of `sessions` while removing any existing entry with the same
+ * session key (plus any keys listed in `removeKeys`, such as a parent row replaced by a fork).
+ * Guarantees no duplicate session keys are left in the list.
+ */
+export function upsertSessionFront(
+  sessions: readonly SessionSummary[],
+  session: SessionSummary,
+  removeKeys?: readonly string[],
+): SessionSummary[] {
+  const key = sessionKeyOf(session);
+  const drop = removeKeys && removeKeys.length > 0 ? new Set([key, ...removeKeys]) : null;
+  return [
+    session,
+    ...sessions.filter((item) => {
+      const itemKey = sessionKeyOf(item);
+      return drop ? !drop.has(itemKey) : itemKey !== key;
+    }),
+  ];
+}
+
+export interface InFlightCreateSpec {
+  agentId: string;
+  requestedTitle?: string | null;
+}
+
+/**
+ * Whether a previously unknown gateway session row looks like the empty session currently being
+ * created by an in-flight `createSession` call for the same agent, and should be held back from
+ * the sidebar until `createSession` settles so no duplicate row appears.
+ */
+export function matchesInFlightCreate(
+  session: Pick<
+    SessionSummary,
+    'agentId' | 'archived' | 'messageCount' | 'preview' | 'title' | 'titleOrigin'
+  >,
+  inFlight: readonly InFlightCreateSpec[],
+  options: { known: boolean; hasLiveRun: boolean },
+): boolean {
+  if (inFlight.length === 0 || options.known || options.hasLiveRun) return false;
+  if (session.archived || session.messageCount > 0) return false;
+  if (session.preview.trim() !== '') return false;
+  const title = session.title.trim();
+  const isUntitled = (session.titleOrigin ?? 'none') === 'none' || title === UNTITLED_SESSION_TITLE;
+  for (const create of inFlight) {
+    if (create.agentId !== session.agentId) continue;
+    if (isUntitled) return true;
+    const requested = create.requestedTitle?.trim();
+    if (requested && title === requested) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether an orphaned session (one Iris created for a failed first turn and could not delete yet)
+ * still looks empty on the gateway and should remain hidden. Once the gateway reports messages,
+ * a preview, or a live run on it, it holds a real conversation and must be shown.
+ */
+export function isEmptyOrphanedSession(
+  session: Pick<SessionSummary, 'messageCount' | 'preview'>,
+  hasLiveRun: boolean,
+): boolean {
+  return !hasLiveRun && session.messageCount === 0 && session.preview.trim() === '';
 }
 
 /**
