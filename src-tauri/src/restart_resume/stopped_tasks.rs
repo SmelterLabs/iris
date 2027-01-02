@@ -249,6 +249,70 @@ pub fn owner_candidates(task: &Value) -> Vec<String> {
     ids
 }
 
+fn collapse_ws(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// True when `label` looks like an auto-generated label derived from `command` (ignoring repeated
+/// whitespace and a trailing clip ellipsis). When `check_all_lines` is true (used for withheld
+/// commands), every non-comment line is checked; otherwise only the first non-empty line — the
+/// one the bridge builds automatic labels from — is checked so an explicit label matching a later
+/// line of an ordinary multi-line command is preserved.
+fn label_derived_from_command(label: &str, command: &str, check_all_lines: bool) -> bool {
+    let collapsed_label = collapse_ws(label);
+    let needle = collapsed_label
+        .trim_end_matches(|c| c == '…')
+        .trim_end_matches("...")
+        .trim_end();
+    if needle.is_empty() {
+        return true;
+    }
+    let needle_is_comment = needle.starts_with('#');
+    let collapsed_command = collapse_ws(command);
+    if !collapsed_command.is_empty()
+        && (needle_is_comment || !collapsed_command.starts_with('#'))
+        && collapsed_command.starts_with(needle)
+    {
+        return true;
+    }
+    let mut lines = command
+        .lines()
+        .map(collapse_ws)
+        .filter(|line| !line.is_empty());
+    if check_all_lines {
+        lines.any(|normalized| {
+            (needle_is_comment || !normalized.starts_with('#')) && normalized.starts_with(needle)
+        })
+    } else {
+        lines.next().is_some_and(|first| {
+            (needle_is_comment || !first.starts_with('#')) && first.starts_with(needle)
+        })
+    }
+}
+
+/// True when `label` (with trailing clip ellipsis removed) matches a `#` comment line of
+/// `raw_command` (after stripping `#`) that itself contained a secret masked by
+/// `redact_command_secrets`. Catches a commented-out command whose secret was cut mid-token by
+/// the bridge's 80-character label clip while preserving genuine human comment titles.
+fn label_from_secret_comment_line(label: &str, raw_command: &str) -> bool {
+    let collapsed_label = collapse_ws(label);
+    let needle = collapsed_label
+        .trim_end_matches(|c| c == '…')
+        .trim_end_matches("...")
+        .trim_end();
+    if needle.is_empty() {
+        return true;
+    }
+    raw_command.lines().any(|line| {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with('#') {
+            return false;
+        }
+        let stripped = collapse_ws(trimmed.trim_start_matches('#'));
+        !stripped.is_empty() && stripped.starts_with(needle) && redact_command_secrets(line).1
+    })
+}
+
 /// One normalized task of `background_tasks::list_running_for_restart` as a journal record, with
 /// secrets masked. `None` for a row without an id or a command.
 pub fn stopped_task_from_listing(task: &Value) -> Option<StoppedBackgroundTask> {
@@ -259,9 +323,22 @@ pub fn stopped_task_from_listing(task: &Value) -> Option<StoppedBackgroundTask> 
         .get("commandRedacted")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let label = text(task, "label")
-        .map(|l| redact_command_secrets(l).0)
-        .filter(|l| l != &command && !command.starts_with(l.trim_end_matches('…')));
+    let command_withheld = masked || bridge_redacted;
+    let label = text(task, "label").and_then(|raw_label| {
+        // Compare against the command as received before Iris masks it so a label cut mid-secret
+        // (e.g., at the bridge's 80-char clip limit) or collapsed across repeated spaces is
+        // dropped instead of surviving masking as an unmasked prefix.
+        if label_derived_from_command(raw_label, raw_command, command_withheld)
+            || (command_withheld && label_from_secret_comment_line(raw_label, raw_command))
+        {
+            return None;
+        }
+        let (redacted_label, _) = redact_command_secrets(raw_label);
+        if label_derived_from_command(&redacted_label, &command, command_withheld) {
+            return None;
+        }
+        Some(redacted_label)
+    });
     Some(StoppedBackgroundTask {
         task_id: clip(task_id, 120),
         command: clip(&command, MAX_STORED_COMMAND_CHARS),
@@ -273,7 +350,7 @@ pub fn stopped_task_from_listing(task: &Value) -> Option<StoppedBackgroundTask> 
             .filter(|t| t.is_finite() && *t > 0.0)
             .map(|t| t as u64),
         persist_on_release: task.get("persistOnRelease").and_then(Value::as_bool),
-        command_withheld: masked || bridge_redacted,
+        command_withheld,
     })
 }
 
@@ -480,6 +557,139 @@ mod tests {
 
         assert!(stopped_task_from_listing(&json!({ "id": "p3" })).is_none());
         assert!(stopped_task_from_listing(&json!({ "command": "x" })).is_none());
+    }
+
+    #[test]
+    fn withheld_label_cut_mid_key_by_80_char_bridge_limit_is_dropped() {
+        let opaque = "Aa1".repeat(16);
+        assert_eq!(opaque.len(), 48);
+        let raw_command = format!("./agent-sync --workspace demo --key {opaque}");
+        // Mirrors background_processes._clip_label (79 chars + '…').
+        let cut_prefix: String = raw_command.chars().take(79).collect();
+        let bridge_label = format!("{cut_prefix}…");
+        assert_eq!(bridge_label.chars().count(), 80);
+
+        let row = json!({
+            "id": "proc_cutkey",
+            "command": raw_command,
+            "label": bridge_label,
+            "commandRedacted": false,
+        });
+        let rec = stopped_task_from_listing(&row).expect("record");
+        assert!(rec.command_withheld);
+        assert_eq!(rec.command, "./agent-sync --workspace demo --key ***");
+        assert_eq!(rec.label, None, "auto-label cut mid-key must be dropped");
+        let stored = serde_json::to_string(&rec).unwrap();
+        assert!(
+            !stored.contains(&opaque[..12]),
+            "no unmasked key prefix may survive in the record: {stored}"
+        );
+    }
+
+    #[test]
+    fn withheld_multiline_command_with_repeated_spaces_drops_derived_label_and_keeps_titles() {
+        // Multi-line command with repeated spaces on line 1 where bridge collapsed spaces.
+        let multi_raw = json!({
+            "id": "proc_multi_ws",
+            "command": "SECRET_TOKEN=xyz  uvicorn app:app\n--reload --port 8000",
+            "label": "SECRET_TOKEN=xyz uvicorn app:app",
+            "commandRedacted": false,
+        });
+        let rec = stopped_task_from_listing(&multi_raw).expect("record");
+        assert!(rec.command_withheld);
+        assert_eq!(rec.label, None, "collapsed first-line label must be dropped");
+        assert!(!serde_json::to_string(&rec).unwrap().contains("xyz"));
+
+        // Already-redacted multi-line command with repeated spaces.
+        let multi_masked = json!({
+            "id": "proc_multi_masked",
+            "command": "SECRET_TOKEN=***  uvicorn app:app\n--reload",
+            "label": "SECRET_TOKEN=*** uvicorn app:app",
+            "commandRedacted": true,
+        });
+        let rec = stopped_task_from_listing(&multi_masked).expect("record");
+        assert!(rec.command_withheld);
+        assert_eq!(rec.label, None, "masked first-line label with collapsed spaces must be dropped");
+
+        // Leading human `#` comment title is preserved (and still redacted).
+        let comment_titled = json!({
+            "id": "proc_comment_title",
+            "command": "# Staging deploy watcher\nSECRET_TOKEN=xyz  ./deploy.sh",
+            "label": "Staging deploy watcher",
+            "commandRedacted": false,
+        });
+        let rec = stopped_task_from_listing(&comment_titled).expect("record");
+        assert!(rec.command_withheld);
+        assert_eq!(rec.label.as_deref(), Some("Staging deploy watcher"));
+
+        // Explicit human label on a withheld command is preserved, with secrets masked.
+        let explicit = json!({
+            "id": "proc_explicit",
+            "command": "API_KEY=topsecret ./worker.sh",
+            "label": "Sync worker token=topsecret",
+            "commandRedacted": false,
+        });
+        let rec = stopped_task_from_listing(&explicit).expect("record");
+        assert!(rec.command_withheld);
+        assert_eq!(rec.label.as_deref(), Some("Sync worker token=***"));
+        assert!(!serde_json::to_string(&rec).unwrap().contains("topsecret"));
+    }
+
+    #[test]
+    fn withheld_label_cut_mid_key_inside_leading_comment_is_dropped() {
+        let opaque = "Aa1".repeat(16);
+        assert_eq!(opaque.len(), 48);
+        let comment_body = format!("./agent-sync --workspace demo --key {opaque}");
+        let raw_command = format!("# {comment_body}\nnpm run watch");
+        // Mirrors background_processes._label stripping `#` and clipping to 79 chars + '…'.
+        let cut_prefix: String = comment_body.chars().take(79).collect();
+        let bridge_label = format!("{cut_prefix}…");
+        assert_eq!(bridge_label.chars().count(), 80);
+
+        let row = json!({
+            "id": "proc_comment_cutkey",
+            "command": raw_command,
+            "label": bridge_label,
+            "commandRedacted": false,
+        });
+        let rec = stopped_task_from_listing(&row).expect("record");
+        assert!(rec.command_withheld);
+        assert_eq!(rec.label, None, "comment-derived label cut mid-key must be dropped");
+        let stored = serde_json::to_string(&rec).unwrap();
+        assert!(
+            !stored.contains(&opaque[..12]),
+            "no unmasked key prefix from a comment line may survive: {stored}"
+        );
+    }
+
+    #[test]
+    fn explicit_label_matching_later_line_of_ordinary_command_is_kept() {
+        let row = json!({
+            "id": "proc_multiline_explicit",
+            "command": "cd /workspace/demo-app\nnpm run dev",
+            "label": "npm run dev",
+            "commandRedacted": false,
+        });
+        let rec = stopped_task_from_listing(&row).expect("record");
+        assert!(!rec.command_withheld);
+        assert_eq!(
+            rec.label.as_deref(),
+            Some("npm run dev"),
+            "explicit label matching a later line of a non-withheld command must be kept"
+        );
+
+        let first_line_auto = json!({
+            "id": "proc_multiline_first",
+            "command": "cd /workspace/demo-app\nnpm run dev",
+            "label": "cd /workspace/demo-app",
+            "commandRedacted": false,
+        });
+        let rec = stopped_task_from_listing(&first_line_auto).expect("record");
+        assert!(!rec.command_withheld);
+        assert_eq!(
+            rec.label, None,
+            "automatic label duplicating the first line is still omitted"
+        );
     }
 
     #[test]

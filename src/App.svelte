@@ -6732,6 +6732,8 @@
 
   <RestartResumeToast
     notice={restartResumeNotice}
+    {sessions}
+    agents={bootstrap?.config.agents ?? []}
     onDismiss={() => {
       if (restartResumeNotice) dismissedRestartNoticeId = restartResumeNotice.restartId;
       restartResumeNotice = null;

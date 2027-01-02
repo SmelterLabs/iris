@@ -1,10 +1,12 @@
 import type {
   ActiveSessionHint,
+  AgentConfig,
   RestartResumeCounts,
   RestartResumeState,
   RestartResumeUpdatedEvent,
   RestartSessionEntry,
   SessionSummary,
+  StoppedBackgroundTask,
 } from './types';
 
 export const DEFAULT_AUTO_RESUME_AFTER_RESTART = true;
@@ -100,12 +102,208 @@ export function sessionsToReattachFromResume(
   return targets;
 }
 
+export interface StoppedTaskSessionNotice {
+  agentId: string;
+  sessionId: string;
+  taskCount: number;
+  /** Concise labels for stopped tasks in this session (never includes withheld commands). */
+  taskLabels: string[];
+}
+
 export interface RestartResumeNotice {
   restartId: string;
   tone: 'info' | 'warn';
   headline: string;
   detail: string | null;
   waitingSessions: ActiveSessionHint[];
+  stoppedTaskSessions: StoppedTaskSessionNotice[];
+}
+
+export interface ResolvedRestartSessionLabel {
+  /** Session title, or a clean fallback when the session has not loaded yet or is missing. */
+  title: string;
+  /** Agent display name when known. */
+  agentName: string | null;
+  /** Human-readable target label suitable for buttons and chips. */
+  displayLabel: string;
+  /** True when the backing session had a non-empty title in `sessions`. */
+  hasSessionTitle: boolean;
+}
+
+const MAX_STOPPED_TASK_LABEL_CHARS = 60;
+
+function collapseWhitespace(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim();
+}
+
+function clipText(raw: string, limit = MAX_STOPPED_TASK_LABEL_CHARS): string {
+  const flat = collapseWhitespace(raw);
+  if (flat.length <= limit) return flat;
+  return `${flat.slice(0, limit - 1).trimEnd()}…`;
+}
+
+/**
+ * True when `label` matches a prefix of any non-comment line (or a verbatim `#` pragma line, or a
+ * masked `#` comment line) of `command`, ignoring repeated whitespace and trailing clip ellipses.
+ * Genuine leading-comment titles without masked secrets and explicit human labels return `false`.
+ */
+function labelDerivedFromCommand(label: string, command: string): boolean {
+  const collapsedLabel = collapseWhitespace(label);
+  const needle = collapsedLabel.replace(/(?:…|\.{3})+$/, '').trimEnd();
+  if (!needle) return true;
+  const needleIsComment = needle.startsWith('#');
+  const collapsedCommand = collapseWhitespace(command);
+  if (
+    collapsedCommand &&
+    (needleIsComment || !collapsedCommand.startsWith('#')) &&
+    collapsedCommand.startsWith(needle)
+  ) {
+    return true;
+  }
+  for (const line of command.split(/\r?\n/)) {
+    const normalized = collapseWhitespace(line);
+    if (!normalized) continue;
+    if (normalized.startsWith('#')) {
+      if (needleIsComment && normalized.startsWith(needle)) return true;
+      const stripped = collapseWhitespace(normalized.replace(/^#+/, ''));
+      const looksMasked = normalized.includes('***') || /\[redacted\]/i.test(normalized);
+      if (stripped && looksMasked && stripped.startsWith(needle)) return true;
+      continue;
+    }
+    if (normalized.startsWith(needle)) return true;
+  }
+  return false;
+}
+
+function extractStoppedTaskLabel(task: StoppedBackgroundTask): string | null {
+  const rawLabel = collapseWhitespace(task.label ?? '');
+  const rawCommand = task.command ?? '';
+  if (rawLabel) {
+    if (task.commandWithheld && labelDerivedFromCommand(rawLabel, rawCommand)) {
+      return null;
+    }
+    return clipText(rawLabel);
+  }
+  if (task.commandWithheld) {
+    return null;
+  }
+  const firstLine = rawCommand
+    .split(/\r?\n/)
+    .map((line) => collapseWhitespace(line))
+    .find((line) => line.length > 0);
+  return firstLine ? clipText(firstLine) : null;
+}
+
+function extractStoppedTaskLabels(entry: RestartSessionEntry): string[] {
+  const labels: string[] = [];
+  for (const task of entry.backgroundTasks ?? []) {
+    const label = extractStoppedTaskLabel(task);
+    if (label && !labels.includes(label)) {
+      labels.push(label);
+    }
+  }
+  return labels;
+}
+
+function collectStoppedTaskSessions(
+  source: RestartResumeState | RestartResumeUpdatedEvent,
+): StoppedTaskSessionNotice[] {
+  const seen = new Set<string>();
+  const items: StoppedTaskSessionNotice[] = [];
+  for (const entry of source.sessions) {
+    const taskCount = stoppedTaskCount(entry);
+    if (taskCount === 0) continue;
+    if (entry.state !== 'skipped' && entry.state !== 'reattached') continue;
+    const agentId = entry.agentId?.trim() ?? '';
+    const sessionId = entry.sessionId?.trim() ?? '';
+    if (!agentId || !sessionId) continue;
+    const key = `${agentId}:${sessionId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({
+      agentId,
+      sessionId,
+      taskCount,
+      taskLabels: extractStoppedTaskLabels(entry),
+    });
+  }
+  return items;
+}
+
+/** Shorten a long session ID for fallback display before the session list loads. */
+export function shortRestartSessionId(sessionId: string): string {
+  const trimmed = sessionId.trim();
+  if (!trimmed) return 'chat';
+  return trimmed.length > 12 ? `${trimmed.slice(0, 8)}…` : trimmed;
+}
+
+/**
+ * Resolve a human-readable chat label for a restart-resume target from live `sessions` and
+ * `agents`. Prefers the session's title (disambiguated with the agent name when multiple agents
+ * exist), falling back cleanly to the agent name and/or a short session ID if the session list
+ * hasn't loaded yet or the session is missing.
+ */
+export function resolveRestartSessionLabel(
+  target: Pick<ActiveSessionHint, 'agentId' | 'sessionId'>,
+  sessions: readonly Pick<SessionSummary, 'id' | 'agentId' | 'title' | 'agentName'>[],
+  agents: readonly Pick<AgentConfig, 'id' | 'name'>[],
+): ResolvedRestartSessionLabel {
+  const session = sessions.find(
+    (s) => s.agentId === target.agentId && s.id === target.sessionId,
+  );
+  const agent = agents.find((a) => a.id === target.agentId);
+  const agentName = session?.agentName?.trim() || agent?.name?.trim() || null;
+  const sessionTitle = session?.title?.trim() || '';
+  const distinctSessionAgents = new Set(sessions.map((s) => s.agentId).filter(Boolean)).size;
+  const multiAgent = agents.length > 1 || distinctSessionAgents > 1;
+
+  if (sessionTitle) {
+    const displayLabel =
+      multiAgent && agentName ? `${sessionTitle} (${agentName})` : sessionTitle;
+    return {
+      title: sessionTitle,
+      agentName,
+      displayLabel,
+      hasSessionTitle: true,
+    };
+  }
+
+  const shortId = shortRestartSessionId(target.sessionId);
+  if (agentName) {
+    const fallback = `${agentName} · ${shortId}`;
+    return {
+      title: fallback,
+      agentName,
+      displayLabel: fallback,
+      hasSessionTitle: false,
+    };
+  }
+
+  const fallback = `Chat ${shortId}`;
+  return {
+    title: fallback,
+    agentName: null,
+    displayLabel: fallback,
+    hasSessionTitle: false,
+  };
+}
+
+/**
+ * Format a concise stopped-task hint/tooltip summary for one session notice.
+ * Never invents or exposes withheld command text; falls back to the task count when no safe
+ * labels are available.
+ */
+export function formatStoppedTasksSummary(
+  item: Pick<StoppedTaskSessionNotice, 'taskCount' | 'taskLabels'>,
+  maxShown = 2,
+): string {
+  const labels = item.taskLabels.map((l) => l.trim()).filter((l) => l.length > 0);
+  if (labels.length === 0) {
+    return plural(item.taskCount, 'stopped background task');
+  }
+  const shown = labels.slice(0, Math.max(1, maxShown));
+  const remaining = Math.max(0, item.taskCount - shown.length);
+  return remaining > 0 ? `${shown.join(', ')} (+${remaining} more)` : shown.join(', ');
 }
 
 function isWaitingForUserEntry(entry: RestartSessionEntry): boolean {
@@ -167,6 +365,7 @@ export function describeRestartResumeNotice(
 
   const counts = readCounts(source);
   const { handedToAgent, notHandedToAgent } = countStoppedBackgroundTasks(source);
+  const stoppedTaskSessions = collectStoppedTaskSessions(source);
   const waitingEntries = source.sessions.filter(isWaitingForUserEntry);
   const waitingSessions: ActiveSessionHint[] = waitingEntries.map((entry) => ({
     agentId: entry.agentId,
@@ -236,8 +435,9 @@ export function describeRestartResumeNotice(
       headline.startsWith('The gateway restart stopped')
         ? notHandedToAgent === 1 ? 'It was' : 'They were'
         : `${plural(notHandedToAgent, 'background task')} stopped by the restart ${notHandedToAgent === 1 ? 'was' : 'were'}`;
+    const chatTargetPhrase = stoppedTaskSessions.length > 1 ? 'in those chats' : 'in the chat';
     detailParts.push(
-      `${subject} not handed back to ${notHandedToAgent === 1 ? 'its agent' : 'their agents'}${autoResumeOff ? ' because auto-resume is off' : ''}; ask in the chat if ${notHandedToAgent === 1 ? 'it is' : 'they are'} still needed.`,
+      `${subject} not handed back to ${notHandedToAgent === 1 ? 'its agent' : 'their agents'}${autoResumeOff ? ' because auto-resume is off' : ''}; ask ${chatTargetPhrase} if ${notHandedToAgent === 1 ? 'it is' : 'they are'} still needed.`,
     );
   }
 
@@ -247,5 +447,6 @@ export function describeRestartResumeNotice(
     headline,
     detail: detailParts.length > 0 ? detailParts.join(' ') : null,
     waitingSessions,
+    stoppedTaskSessions,
   };
 }
