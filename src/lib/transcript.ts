@@ -1667,30 +1667,22 @@ export function buildLiveTurn(run: ActiveRunState): Turn {
   open.boundary = startSec;
   open.lastAt = startSec;
   const noticeKind = runNoticeKind(run);
-  // Followed from the middle: the stored transcript has what the turn did so far and is
-  // reloaded as the turn goes on, so only the state of the turn (and how it ended, when it
-  // did not end well) is shown here.
-  const stateOnly = !isOwnRun(run) && run.joined === true;
   if (isOwnRun(run)) {
     turn.blocks.push(liveUserBlock(`${turn.id}/user`, run));
-  } else if (stateOnly) {
-    // Nothing opens it.
   } else if (noticeKind) {
     turn.noticeKind = noticeKind;
     openActivity(open).items.push(
       noticeItem(`${turn.id}/notice`, STATUS_DISPLAY_KINDS[noticeKind], run.noticeText ?? '', run.noticeTitle ?? null, noticeKind),
     );
   }
-  // Any other turn started elsewhere has its message in the stored transcript only;
-  // `mergeTurns` puts that message in front once it is loaded.
+  // Any other turn started elsewhere (including a joined inflight turn) has its user message
+  // in the stored transcript; `mergeTurns` puts that message in front and deduplicates any
+  // already-stored blocks once history is loaded.
 
   const tools = new Map(run.toolCalls.map((call) => [call.id, call]));
   // Text that may still grow: the newest part of a run that has not ended.
   const growing = isRunTerminal(run.status) ? null : (run.parts[run.parts.length - 1] ?? null);
-  // A steer that still waits is in no stored transcript yet, so it is shown here in any case.
-  const parts = stateOnly
-    ? run.parts.filter((part) => part.kind === 'steer' && part.heldBy)
-    : orderLikeStored(run.parts);
+  const parts = orderLikeStored(run.parts);
   parts.forEach((part) => {
     const at = typeof part.at === 'number' ? part.at / 1000 : null;
     switch (part.kind) {
@@ -1885,9 +1877,19 @@ export interface LiveMatchContext {
   /**
    * Set for a turn that was not sent from this window. There is no sent text to compare, so
    * its stored copy is told by what opens it (the same kind of gateway notice, or a message)
-   * and by when it was written.
+   * and by when it was written (or, for a joined inflight turn, its prompt, shared tool ids,
+   * open-turn shape, or overlapping reply text).
    */
-  foreign?: { noticeKind: string | null };
+  foreign?: {
+    noticeKind: string | null;
+    joined?: boolean;
+    /** Prompt text from `snapshot.inflight.user` for an external joined turn, when known. */
+    promptText?: string | null;
+    /** Tool call ids observed on a joined run, for matching a stored turn from earlier. */
+    toolIds?: readonly string[];
+    /** Accumulated reply text on a joined run, for matching a stored turn from earlier. */
+    replyText?: string;
+  };
   /** The run is shown by its state only, so no stored turn is replaced by it. */
   unmatched?: boolean;
   /** Local start time of the run in milliseconds. */
@@ -1899,6 +1901,42 @@ export interface LiveMatchContext {
   historyAnchorId: number | null;
   /** Timestamps of the stored turns' user messages in seconds, by turn id. */
   turnStartedAt?: Record<string, number | null>;
+}
+
+function joinedPromptsMatch(storedPrompt: string, livePrompt: string): boolean {
+  const storedNorm = normalizeForMatch(storedPrompt);
+  const liveNorm = normalizeForMatch(sentMatchKey(livePrompt));
+  if (!storedNorm || !liveNorm) return false;
+  if (storedNorm === liveNorm) return true;
+  // `session_link.rs` caps `snapshot.inflight.user` with a trailing ellipsis.
+  if (liveNorm.endsWith('…')) {
+    const prefix = liveNorm.slice(0, -1).trimEnd();
+    return prefix.length > 0 && storedNorm.startsWith(prefix);
+  }
+  return false;
+}
+
+function turnHasToolId(turn: Turn, ids: ReadonlySet<string>): boolean {
+  for (const block of turn.blocks) {
+    if (block.kind !== 'activity') continue;
+    for (const item of block.items) {
+      if (item.kind === 'tool' && ids.has(item.id)) return true;
+    }
+  }
+  return false;
+}
+
+function turnOverlapsReply(turn: Turn, replyText: string): boolean {
+  const liveNorm = normalizeForMatch(replyText);
+  if (!liveNorm) return false;
+  for (const block of turn.blocks) {
+    if (block.kind !== 'reply') continue;
+    const storedNorm = normalizeForMatch(block.text);
+    if (storedNorm && (storedNorm === liveNorm || liveNorm.startsWith(storedNorm) || storedNorm.startsWith(liveNorm))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -1923,10 +1961,37 @@ export function findLiveTurnInHistory(history: Turn[], context: LiveMatchContext
   }
 
   const storedId = numericMessageId(turn.id);
+  const startedAt = context.turnStartedAt?.[turn.id] ?? null;
+
+  if (context.foreign?.joined) {
+    const prompt = context.foreign.promptText?.trim();
+    if (prompt && !turn.noticeKind) {
+      const user = firstUserBlock(turn);
+      return user && joinedPromptsMatch(user.matchText, prompt) ? index : -1;
+    }
+    if (context.historyAnchorId !== null && storedId !== null && storedId > context.historyAnchorId) {
+      return index;
+    }
+    if (startedAt !== null && startedAt >= context.startedAtMs / 1000 - FOREIGN_MATCH_SLACK_SEC) {
+      return index;
+    }
+    if (context.foreign.toolIds && context.foreign.toolIds.length > 0) {
+      if (turnHasToolId(turn, new Set(context.foreign.toolIds))) return index;
+    }
+    // An in-progress stored turn often has only the user message / notice and tool steps, with no
+    // final assistant reply written yet.
+    if (!turn.blocks.some((block) => block.kind === 'reply')) {
+      return index;
+    }
+    if (context.foreign.replyText && turnOverlapsReply(turn, context.foreign.replyText)) {
+      return index;
+    }
+    return -1;
+  }
+
   if (context.historyAnchorId !== null && storedId !== null) {
     return storedId > context.historyAnchorId ? index : -1;
   }
-  const startedAt = context.turnStartedAt?.[turn.id] ?? null;
   if (context.foreign) {
     // Nothing but the time tells this turn from an earlier one of the same kind.
     if (startedAt === null) return -1;
@@ -2133,6 +2198,163 @@ function ephemeralInsertIndex(history: Turn[], entry: EphemeralTurn): number {
 }
 
 /**
+ * Merge a joined foreign live turn onto its already-persisted stored turn without duplicating
+ * blocks or losing earlier stored steps when the gateway's replay ring was truncated.
+ */
+function mergeJoinedTurn(stored: Turn, live: Turn): Turn {
+  const liveToolsById = new Map<string, ToolActivity>();
+  for (const block of live.blocks) {
+    if (block.kind !== 'activity') continue;
+    for (const item of block.items) {
+      if (item.kind === 'tool') liveToolsById.set(item.id, item);
+    }
+  }
+
+  const storedToolIds = new Set<string>();
+  const storedReasoning = new Set<string>();
+  const storedReplies: string[] = [];
+  const storedSteers = new Set<string>();
+  const storedStatuses = new Set<string>();
+  const storedHasNotice = Boolean(stored.noticeKind);
+
+  const merged: TurnBlock[] = stored.blocks.map((block) => {
+    if (block.kind === 'user') {
+      if (block.steer) storedSteers.add(normalizeForMatch(block.matchText));
+      return block;
+    }
+    if (block.kind === 'reply') {
+      const norm = normalizeForMatch(block.text);
+      if (norm) storedReplies.push(norm);
+      return block;
+    }
+    let upgraded = false;
+    const items = block.items.map((item) => {
+      if (item.kind === 'tool') {
+        storedToolIds.add(item.id);
+        const liveTool = liveToolsById.get(item.id);
+        if (
+          liveTool &&
+          (item.state === 'running' || item.state === 'unknown') &&
+          (liveTool.state === 'done' || liveTool.state === 'error')
+        ) {
+          upgraded = true;
+          return {
+            ...item,
+            state: liveTool.state,
+            durationSec: liveTool.durationSec ?? item.durationSec,
+            result: liveTool.result ?? item.result,
+          };
+        }
+        return item;
+      }
+      if (item.kind === 'reasoning') {
+        const norm = normalizeForMatch(item.text);
+        if (norm) storedReasoning.add(norm);
+        return item;
+      }
+      storedStatuses.add(`${item.tone}:${normalizeForMatch(item.text)}`);
+      return item;
+    });
+    return upgraded ? { ...block, items } : block;
+  });
+
+  const hasStoredUser = firstUserBlock(stored) !== null;
+
+  for (const block of live.blocks) {
+    if (block.kind === 'user') {
+      if (!block.steer) {
+        if (hasStoredUser) continue;
+        merged.unshift(block);
+        continue;
+      }
+      const norm = normalizeForMatch(block.matchText);
+      if (!block.waitsFor && norm && storedSteers.has(norm)) continue;
+      if (norm) storedSteers.add(norm);
+      merged.push(block);
+      continue;
+    }
+
+    if (block.kind === 'reply') {
+      const norm = normalizeForMatch(block.text);
+      if (!norm || storedReplies.includes(norm)) continue;
+      const last = merged[merged.length - 1];
+      if (last && last.kind === 'reply') {
+        const prevNorm = normalizeForMatch(last.text);
+        if (prevNorm && norm.startsWith(prevNorm)) {
+          merged[merged.length - 1] = {
+            ...last,
+            text: block.text,
+            atMs: block.atMs ?? last.atMs,
+          };
+          storedReplies.push(norm);
+          continue;
+        }
+        if (prevNorm && prevNorm.startsWith(norm)) continue;
+      }
+      if (storedReplies.some((prev) => prev.startsWith(norm))) continue;
+      // When the gateway hydrated combined assistant text from `snapshot.inflight.assistant`
+      // after an earlier interim reply was already stored before a tool call, strip the
+      // already-stored prefix so the earlier reply is never repeated.
+      let replyText = block.text;
+      for (let i = merged.length - 1; i >= 0; i -= 1) {
+        const prior = merged[i];
+        if (prior.kind !== 'reply') continue;
+        const priorTrimmed = prior.text.trim();
+        if (priorTrimmed && replyText.trimStart().startsWith(priorTrimmed)) {
+          const offset = replyText.indexOf(priorTrimmed);
+          replyText = replyText.slice(offset + priorTrimmed.length).trim();
+        }
+        break;
+      }
+      const nextNorm = normalizeForMatch(replyText);
+      if (!nextNorm || storedReplies.includes(nextNorm)) continue;
+      storedReplies.push(nextNorm);
+      merged.push(replyText === block.text ? block : { ...block, text: replyText });
+      continue;
+    }
+
+    const keptItems: ActivityItem[] = [];
+    for (const item of block.items) {
+      if (item.kind === 'tool') {
+        if (storedToolIds.has(item.id)) continue;
+        storedToolIds.add(item.id);
+        keptItems.push(item);
+      } else if (item.kind === 'reasoning') {
+        const norm = normalizeForMatch(item.text);
+        if (!norm || storedReasoning.has(norm)) continue;
+        storedReasoning.add(norm);
+        keptItems.push(item);
+      } else {
+        if (storedHasNotice && item.id.endsWith('/notice')) continue;
+        const key = `${item.tone}:${normalizeForMatch(item.text)}`;
+        if (storedStatuses.has(key)) continue;
+        storedStatuses.add(key);
+        keptItems.push(item);
+      }
+    }
+    if (keptItems.length === 0) continue;
+
+    const last = merged[merged.length - 1];
+    if (last && last.kind === 'activity') {
+      merged[merged.length - 1] = {
+        ...last,
+        items: [...last.items, ...keptItems],
+        state: block.state,
+        durationSec: block.state === 'running' ? null : (block.durationSec ?? last.durationSec),
+      };
+    } else {
+      merged.push({ ...block, items: keptItems });
+    }
+  }
+
+  return {
+    ...live,
+    blocks: merged,
+    noticeKind: stored.noticeKind ?? live.noticeKind,
+  };
+}
+
+/**
  * The turns to show: stored turns, any unpersisted in-memory turns in chronological order,
  * and then the live turn. A stored copy of the live turn is left out, so a message is never
  * shown twice.
@@ -2172,6 +2394,10 @@ export function mergeTurns(
   const duplicateTurn = history[duplicate];
   const duplicateInBase = base.indexOf(duplicateTurn);
   if (duplicateInBase === -1) return [...base, live];
+  if (context.foreign?.joined) {
+    const shown = mergeJoinedTurn(duplicateTurn, live);
+    return [...base.slice(0, duplicateInBase), shown, ...base.slice(duplicateInBase + 1)];
+  }
   // A turn another client started streams without its message: keep the stored one in front.
   const message = context.foreign && !live.noticeKind ? firstUserBlock(duplicateTurn) : null;
   const shown = message && live.blocks[0]?.kind !== 'user' ? { ...live, blocks: [message, ...live.blocks] } : live;
@@ -2186,10 +2412,23 @@ export function liveMatchContext(
   turnStartedAt?: Record<string, number | null>,
 ): LiveMatchContext {
   const own = isOwnRun(run);
+  const noticeKind = runNoticeKind(run);
+  const joined = !own && run.joined === true;
   return {
     inputText: own ? (run.sentText ?? run.userText) : '',
-    foreign: own ? undefined : { noticeKind: runNoticeKind(run) },
-    unmatched: !own && run.joined === true,
+    foreign: own
+      ? undefined
+      : {
+          noticeKind,
+          ...(joined
+            ? {
+                joined: true,
+                promptText: noticeKind === null ? (run.noticeText ?? null) : null,
+                toolIds: run.toolCalls.map((call) => call.id),
+                replyText: run.content,
+              }
+            : {}),
+        },
     startedAtMs: run.startedAt,
     historyAnchorId,
     turnStartedAt: turnStartedAt ?? historyTurnTimes(messages),
