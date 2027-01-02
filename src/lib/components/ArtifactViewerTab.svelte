@@ -12,6 +12,7 @@
     failedPreview,
     isBareFileName,
     openInArtifacts,
+    replaceArtifactFile,
     replaceArtifactText,
     selectArtifact,
     shelfFor,
@@ -192,6 +193,8 @@
     const root = (session?.agentId === target.agentId && session.cwd) || target.base;
     if (!root || !isBareFileName(target.path)) return null;
     const name = target.path.toLowerCase();
+    // The chat can change while the search runs; the answer belongs on the shelf it was asked from.
+    const shelfKey = sessionKey;
     const found = await search(target.agentId, root, name, undefined, name.startsWith('.')).catch(() => null);
     if (token !== loadToken) return 'done';
     if (found?.status !== 'ok') return null;
@@ -202,7 +205,7 @@
     // The name alone already leads to this one.
     if (root === target.base && paths.some(isBareFileName)) return null;
     if (paths.length === 1) {
-      openFound(target, root, paths[0]);
+      replaceArtifactFile(shelfKey, target.id, { path: paths[0], agentId: target.agentId, base: root });
       return 'done';
     }
     const some = paths.length > MAX_FOUND ? ` The first ${MAX_FOUND} are listed.` : '';
@@ -218,12 +221,6 @@
       found: { root, paths: paths.slice(0, MAX_FOUND) },
     };
     return 'done';
-  }
-
-  /** Show the file that was meant in the place of `target`, which named it without its folder. */
-  function openFound(target: ArtifactItem, root: string, path: string) {
-    openInArtifacts({ path, agentId: target.agentId, base: root, sessionKey });
-    closeArtifact(sessionKey, target.id);
   }
 
   async function show(target: ArtifactItem) {
@@ -1120,7 +1117,7 @@
                   <button
                     type="button"
                     class="iris-control w-full px-3 py-1.5 text-left text-xs [overflow-wrap:anywhere] pointer-coarse:min-h-11"
-                    onclick={() => openFound(item, root, path)}
+                    onclick={() => replaceArtifactFile(sessionKey, item.id, { path, agentId: item.agentId, base: root })}
                   >
                     {path}
                   </button>

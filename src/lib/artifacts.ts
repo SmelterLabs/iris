@@ -541,6 +541,20 @@ export function closeArtifact(sessionKey: string, id: string): void {
   if (next !== shelf) writeShelf(sessionKey, next);
 }
 
+/**
+ * Put a file in the place of an item, such as the one that only a name stood for. Nothing happens
+ * when the item was closed meanwhile, and the rail stays as it is.
+ */
+export function replaceArtifactFile(sessionKey: string, id: string, request: ArtifactFileRequest): void {
+  const shelf = shelfFor(state, sessionKey);
+  const file = artifactItemFor(request);
+  if (!file || !shelf.items.some((item) => item.id === id)) return;
+  const items = shelf.items
+    .filter((item) => item.id === id || item.id !== file.id)
+    .map((item) => (item.id === id ? file : item));
+  writeShelf(sessionKey, { items, activeId: shelf.activeId === id ? file.id : shelf.activeId });
+}
+
 /** Show the newer text of an artifact made of text. Nothing is opened or selected. */
 export function replaceArtifactText(sessionKey: string, id: string, text: string): void {
   const shelf = shelfFor(state, sessionKey);

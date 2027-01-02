@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   failedPreview,
   openInArtifacts,
+  registerArtifactRail,
   resetArtifacts,
   setArtifactSession,
   type FilePreview,
@@ -644,6 +645,36 @@ describe('a file named without its folder', () => {
     await settle();
     expect(pillNames()).toEqual(['tiles.js']);
     expect(view()?.dataset.artifactView).toBe('source');
+  });
+
+  it('keeps the answer with the chat it was asked in, and the rail as it is', async () => {
+    const { load } = loader({ 'src/tiles.js': ok('/workspace/demo-app/src/tiles.js', 'let a;') });
+    let answer = () => {};
+    const { search } = finder(['src/tiles.js']);
+    const slow: typeof search = vi.fn(async (...args: Parameters<typeof search>) => {
+      await new Promise<void>((resolve) => (answer = resolve));
+      return search(...args);
+    });
+    const { props } = render(load, { search: slow });
+    open('tiles.js');
+    await settle();
+    const showRail = vi.fn();
+    const release = registerArtifactRail(showRail);
+    // Another rail tab and another chat, while the folder is still being searched.
+    props.active = false;
+    props.context = { ...props.context, session: OTHER_SESSION };
+    flushSync();
+    answer();
+    await settle();
+    expect(showRail).not.toHaveBeenCalled();
+    expect(pillNames()).toEqual([]);
+
+    props.active = true;
+    props.context = { ...props.context, session: SESSION };
+    await settle();
+    expect(pillNames()).toEqual(['tiles.js']);
+    expect(view()?.dataset.artifactView).toBe('source');
+    release();
   });
 
   it('asks which one when several files have the name', async () => {
