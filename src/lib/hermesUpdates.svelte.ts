@@ -1,15 +1,31 @@
-/** Which connected gateways have a Hermes update, as each Hermes itself reports it. */
+/** Which connected gateways have a Hermes update on `stable` and `main`, as each Hermes reports it. */
 import type { StatusSegment } from './statusBar';
 import { invokeCommand } from './transport';
 import type { HostHealthStatus } from './types';
 
-export interface HermesUpdate {
-  /** Commits behind; null when Hermes could not count them. */
+export type HermesChannelState = 'current' | 'behind' | 'ahead' | 'unknown';
+
+export interface HermesChannelStatus {
+  state: HermesChannelState;
+  /** Commits behind (`0` when current or ahead; `null` when unknown or uncountable). */
   behind: number | null;
-  /** The release on offer, on a channel that follows releases. */
+  /** The release tag on offer, on a channel that follows releases. */
   version: string | null;
+}
+
+export interface HermesUpdate {
+  /** Status against the `stable` release channel, when reported. */
+  stable: HermesChannelStatus | null;
+  /** Status against the `main` branch, when reported. */
+  main: HermesChannelStatus | null;
+  /** Channel the gateway is configured to track (`'stable'`, `'main'`, `'canary'`, etc.). */
+  activeChannel: string | null;
   /** How that installation is updated. */
   command: string | null;
+  /** Summary commits behind on the primary update channel; null when current or uncountable. */
+  behind: number | null;
+  /** Summary release on offer on the primary update channel, if any. */
+  version: string | null;
 }
 
 /** Hermes keeps its own answer for a day, so asking again costs it little. */
@@ -47,10 +63,32 @@ export class HermesUpdates {
 
 export const hermesUpdates = new HermesUpdates();
 
+function primaryBehindChannel(update: HermesUpdate): HermesChannelStatus | null {
+  if (update.activeChannel === 'stable' && update.stable) {
+    return update.stable.state === 'behind' ? update.stable : null;
+  }
+  if (update.activeChannel === 'main' && update.main) {
+    return update.main.state === 'behind' ? update.main : null;
+  }
+  if (update.stable?.state === 'behind') return update.stable;
+  if (update.main?.state === 'behind') return update.main;
+  return null;
+}
+
+/** Whether the reported status means an update is due on this gateway's tracked channel. */
+export function hasHermesUpdate(update: HermesUpdate | null | undefined): boolean {
+  if (!update) return false;
+  if (update.stable || update.main) return primaryBehindChannel(update) !== null;
+  return Boolean(update.behind || update.version);
+}
+
 /** `Hermes 2.4.0`, `12 commits behind`, or '' when Hermes only knows that there is one. */
 export function hermesUpdateDetail(update: HermesUpdate): string {
-  if (update.version) return `Hermes ${update.version}`;
-  return update.behind ? `${update.behind} commit${update.behind === 1 ? '' : 's'} behind` : '';
+  const primary = primaryBehindChannel(update);
+  const version = primary?.version ?? update.version;
+  const behind = primary?.behind ?? update.behind;
+  if (version) return `Hermes ${version}`;
+  return behind ? `${behind} commit${behind === 1 ? '' : 's'} behind` : '';
 }
 
 /** The quiet note in the status bar; null when no connected Hermes has an update. */
@@ -60,7 +98,7 @@ export function describeHermesUpdates(
 ): StatusSegment | null {
   const due = hosts.flatMap((host) => {
     const update = host.online ? updates[host.hostId] : null;
-    return update ? [{ name: host.name, update }] : [];
+    return update && hasHermesUpdate(update) ? [{ name: host.name, update }] : [];
   });
   if (due.length === 0) return null;
   const where = hosts.length === 1 ? '' : ` · ${due[0].name}${due.length > 1 ? ` +${due.length - 1}` : ''}`;

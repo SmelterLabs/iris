@@ -2664,9 +2664,31 @@ const handlers: Record<string, Handler> = {
   get_account_pool: ({ agentId }) => clone(accountPool(agentId)),
   get_account_usage: () => previewAccountUsage(),
   check_usage_source: () => 3,
-  // One sample gateway is a few commits behind, so the note can be seen.
-  get_hermes_update: ({ hostId }) =>
-    hostId === 'host-studio' ? { behind: 12, version: null, command: 'hermes update' } : null,
+  // Sample hosts demonstrate dual-channel update states: local current on stable & behind on main,
+  // remote behind on both stable and main.
+  get_hermes_update: ({ hostId }) => {
+    if (hostId === 'host-local') {
+      return {
+        stable: { state: 'current', behind: 0, version: '2026.12.1' },
+        main: { state: 'behind', behind: 6, version: null },
+        activeChannel: 'stable',
+        command: 'hermes update',
+        behind: null,
+        version: null,
+      };
+    }
+    if (hostId === 'host-studio') {
+      return {
+        stable: { state: 'behind', behind: 2, version: '2026.12.1' },
+        main: { state: 'behind', behind: 14, version: null },
+        activeChannel: 'main',
+        command: 'hermes update',
+        behind: 14,
+        version: null,
+      };
+    }
+    return null;
+  },
   get_host_gpus: ({ hostId }) => {
     if (!state.config.hosts.some((host) => host.id === hostId)) return [];
     const gb = 1024 ** 3;

@@ -585,7 +585,14 @@ describe('narrow windows', () => {
       },
     ]) as StatusSegment,
     describeHermesUpdates([{ hostId: 'host-studio', name: 'Studio', online: true, version: '1.0.0' }], {
-      'host-studio': { behind: 3, version: null, command: 'hermes update' },
+      'host-studio': {
+        stable: null,
+        main: { state: 'behind', behind: 3, version: null },
+        activeChannel: 'main',
+        command: 'hermes update',
+        behind: 3,
+        version: null,
+      },
     }) as StatusSegment,
     describeUpdate(status) as StatusSegment,
     describeBehind(status) as StatusSegment,

@@ -305,7 +305,16 @@ describe('the status bar as a page of Settings', () => {
   it('opens Gateways from the Hermes update note, on the bar and on the phone page', () => {
     const onOpenSection = vi.fn();
     const hostStates = [{ hostId: 'host-remote', name: 'Studio Server', online: true, version: '1.0.0', issues: [] }];
-    hermesUpdates.byHost = { 'host-remote': { behind: 12, version: null, command: 'hermes update' } };
+    hermesUpdates.byHost = {
+      'host-remote': {
+        stable: null,
+        main: { state: 'behind', behind: 12, version: null },
+        activeChannel: 'main',
+        command: 'hermes update',
+        behind: 12,
+        version: null,
+      },
+    };
     for (const asPage of [false, true]) {
       component = mount(StatusBar, { target: document.body, props: { ...props, asPage, hostStates, onOpenSection } as never });
       flushSync();

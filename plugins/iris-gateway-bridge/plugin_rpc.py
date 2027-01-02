@@ -1199,6 +1199,28 @@ def rpc_bridge_update_cancel(
         raise ValueError(exc.message) from None
 
 
+def rpc_hermes_update(
+    params: dict[str, Any], *, session_id: Optional[str] = None
+) -> dict[str, Any]:
+    from . import bridge_info, hermes_update
+
+    _ = (params, session_id)
+    try:
+        result = hermes_update.read_update()
+    except ImportError:
+        return {
+            "bridge": bridge_info.bridge_meta(hermes_update.HERMES_UPDATE_API_VERSION),
+            "supported": False,
+        }
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: Hermes update RPC failed: %s", exc)
+        raise RuntimeError("The Hermes update check failed.") from None
+    return {
+        "bridge": bridge_info.bridge_meta(hermes_update.HERMES_UPDATE_API_VERSION),
+        **result,
+    }
+
+
 RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("custom_endpoints", rpc_custom_endpoints),
     ("approvals", rpc_approvals),
@@ -1226,6 +1248,7 @@ RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("bridge_update_start", rpc_bridge_update_start),
     ("bridge_update_interrupt", rpc_bridge_update_interrupt),
     ("bridge_update_cancel", rpc_bridge_update_cancel),
+    ("hermes_update", rpc_hermes_update),
 )
 
 

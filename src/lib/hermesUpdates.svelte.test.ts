@@ -1,11 +1,40 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { describeHermesUpdates, HERMES_UPDATE_INTERVAL_MS, HermesUpdates, type HermesUpdate } from './hermesUpdates.svelte';
+import {
+  describeHermesUpdates,
+  hasHermesUpdate,
+  HERMES_UPDATE_INTERVAL_MS,
+  HermesUpdates,
+  type HermesUpdate,
+} from './hermesUpdates.svelte';
 import { invokeCommand } from './transport';
 
 vi.mock('./transport', () => ({ invokeCommand: vi.fn() }));
 const ask = vi.mocked(invokeCommand);
 
-const UPDATE: HermesUpdate = { behind: 12, version: null, command: 'hermes update' };
+const UPDATE: HermesUpdate = {
+  stable: { state: 'ahead', behind: 0, version: '2.3.0' },
+  main: { state: 'behind', behind: 12, version: null },
+  activeChannel: 'main',
+  command: 'hermes update',
+  behind: 12,
+  version: null,
+};
+const CURRENT_ON_STABLE: HermesUpdate = {
+  stable: { state: 'current', behind: 0, version: '2.4.0' },
+  main: { state: 'behind', behind: 6, version: null },
+  activeChannel: 'stable',
+  command: 'hermes update',
+  behind: null,
+  version: null,
+};
+const RELEASE_UPDATE: HermesUpdate = {
+  stable: { state: 'behind', behind: null, version: '2.4.0' },
+  main: null,
+  activeChannel: 'stable',
+  command: null,
+  behind: null,
+  version: '2.4.0',
+};
 const host = (hostId: string, over: { online?: boolean; version?: string } = {}) => ({
   hostId, name: `Host ${hostId}`, online: true, version: '1.0.0', ...over,
 });
@@ -53,9 +82,13 @@ describe('asking the gateways', () => {
 });
 
 describe('the status bar note', () => {
-  it('is absent when nothing is due, known or online', () => {
+  it('is absent when nothing is due, current on active channel, known or online', () => {
+    expect(hasHermesUpdate(CURRENT_ON_STABLE)).toBe(false);
+    expect(hasHermesUpdate(UPDATE)).toBe(true);
+    expect(hasHermesUpdate(RELEASE_UPDATE)).toBe(true);
     expect(describeHermesUpdates([host('a')], {})).toBeNull();
     expect(describeHermesUpdates([host('a')], { a: null })).toBeNull();
+    expect(describeHermesUpdates([host('a')], { a: CURRENT_ON_STABLE })).toBeNull();
     expect(describeHermesUpdates([host('a', { online: false })], { a: UPDATE })).toBeNull();
   });
 
@@ -65,7 +98,7 @@ describe('the status bar note', () => {
     });
     const hosts = [host('a'), host('b'), host('c')];
     expect(describeHermesUpdates(hosts, { b: UPDATE })?.text).toBe('Hermes update available · Host b');
-    const both = describeHermesUpdates(hosts, { a: UPDATE, c: { behind: null, version: '2.4.0', command: null } });
+    const both = describeHermesUpdates(hosts, { a: UPDATE, c: RELEASE_UPDATE });
     expect(both?.text).toBe('Hermes update available · Host a +1');
     expect(both?.tooltip).toContain('Host a: 12 commits behind');
     expect(both?.tooltip).toContain('Host c: Hermes 2.4.0');

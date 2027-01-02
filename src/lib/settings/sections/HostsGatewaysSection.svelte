@@ -13,7 +13,7 @@
     interruptHostBridgeUpdate,
     startHostBridgeUpdate,
   } from '../../ipc';
-  import { hermesUpdateDetail, hermesUpdates } from '../../hermesUpdates.svelte';
+  import { hasHermesUpdate, hermesUpdateDetail, hermesUpdates } from '../../hermesUpdates.svelte';
   import { confirmGatewayRestart } from '../../gatewayRestartGuard.svelte';
   import { evaluateBridgeUpdateBatch } from '../../statusBar';
   import { isWebBackendRuntime, onEventsMissed } from '../../transport';
@@ -1299,7 +1299,10 @@
     {@const dependents = agentsOnHost(agents, host.id)}
     {@const link = describeHostSessionLink(host, agents, sessionLinks)}
     {@const bridge = describeHostBridgePlugin(health[host.id])}
-    {@const hermesUpdate = health[host.id]?.online ? hermesUpdates.byHost[host.id] : null}
+    {@const hermesUpdate =
+      health[host.id]?.online && hasHermesUpdate(hermesUpdates.byHost[host.id])
+        ? hermesUpdates.byHost[host.id]
+        : null}
     {@const editing = mode.kind === 'edit' && mode.id === host.id}
     {@const moved = editing && !isSameAddress(form.baseUrl, host.baseUrl)}
     {@const removingThis = mode.kind === 'remove' && mode.id === host.id}
