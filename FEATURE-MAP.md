@@ -22,7 +22,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/sessions.md#grouping-and-ordering)
 
-- **Session sidebar** — one list of the sessions of every agent on every host, up to 100 per agent.
+- **Session sidebar** — one list of the sessions of every agent on every host: up to 500 active and 100 archived per native agent, or one page of 100 on the older HTTP API.
 - **Grouping** — group by Updated (recent run plus calendar ranges), Project, Status, Agent or None.
 - **Ordering** — order by Updated, Created, Status, Name, Project or Agent, with **Order** (**Newest first** / **Oldest first**, or **A to Z** / **Z to A**).
 - **Compact rows** — one line per session instead of two.
@@ -60,7 +60,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/sessions.md#search-and-filters)
 
-- **Search everything** — Ctrl+K; words inside messages, chats by name, settings and actions on every host, naming hosts that could not be searched.
+- **Search everything** — Ctrl+K; words inside messages (native gateways, local or remote HTTPS), chats by name, settings and actions across every host, naming hosts that could not be searched.
 - **Open a found message** — reads back to it in a long chat, scrolls to the words and marks them.
 - **Sidebar search** — flat results over names, previews, agent, project, branch, model and folder of loaded sessions.
 - **Archived filter** — show archived sessions.
@@ -188,7 +188,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **iris:// session links** — open a session from another app, cold or while running.
 - **Agent, host and profile hints** — pick the right session when ids repeat.
 - **Single instance** — a second launch hands its link to the running window and focuses it.
-- **Windows protocol registration** — Iris registers iris:// for the current user at startup.
+- **Windows protocol registration** — Iris registers `iris://` for the current user when `iris.exe` starts.
 
 ## Send messages
 
@@ -196,9 +196,9 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Send a turn** — Enter or Send starts a durable gateway run with an idempotency key; the message appears at once as Sending.
 - **Failed send recovery** — a refused send puts the text and attachments back with the reason.
-- **First message creates the session** — a new session is created on the gateway with its first message, with its chosen model and reasoning effort applied first.
-- **Fork & Send** — a session started on another surface is forked with full history before sending.
-- **Continue the gateway's own chats** — Hermes terminal and desktop sessions on this computer take a message as they are over the session connection.
+- **First message creates the session** — a new session is created on the gateway with its first message, with its chosen model, supported reasoning effort, and Fast mode applied first.
+- **Fork & Send** — a session that cannot accept a direct send (such as one started on another surface) is forked with full history before sending.
+- **Continue the gateway's own chats** — Hermes terminal and desktop sessions on a native gateway (local or remote HTTPS) take a message as they are over the session connection.
 - **Per-session drafts** — typed text and attachments stay with their session when switching, and unsent text in existing chats survives reloads and mobile tab eviction device-locally without auto-sending.
 
 ## Write in the composer
@@ -258,7 +258,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Live streaming** — reply text, reasoning, tool calls and sub-agents stream in as the agent works.
 - **Background runs** — turns keep streaming while another session is open.
-- **Replies the gateway starts by itself** — on a local gateway, a finished background sub-agent or process starts the next reply without a message; it opens with a gray line saying what finished and streams live. [Details](docs/conversation.md#turns-started-elsewhere)
+- **Replies the gateway starts by itself** — on a native gateway connection, a finished background sub-agent or process starts the next reply without a message; it opens with a gray line saying what finished and streams live. [Details](docs/conversation.md#turns-started-elsewhere)
 - **Live status line** — one line says what the agent is doing and how long the turn has run.
 
 ## Read the transcript
@@ -269,6 +269,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Live and stored parity** — merge streamed turns with stored history to avoid duplicate replies.
 - **Gateway command replies** — show immediate gateway command usage, results and errors once in the originating chat without stuck running state or duplicates on reload.
 - **Reload transcript** — the open session's history can be reloaded in place, keeping the reading position, with Retry after a failure.
+- **Load earlier messages** — scroll up or request older pages beyond the newest 200 messages.
 - **Chat that cannot be shown** — a note with Try again takes the place of the messages, and other chats keep working ([test](src/chatDrawing.svelte.test.ts)).
 - **Jump to latest** — the chat follows its end until scrolled up, then offers a jump back.
 - **Screen reader announcements** — turn state changes are announced once.
@@ -305,7 +306,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Reply during an approval** — **Deny & send** denies the open request and gives the agent the message at once; **Send after I answer** lets it wait, and its bubble says so. [Details](docs/conversation.md#a-message-while-an-approval-waits)
 - **Show the rest** — one button opens the unread part of a long request; the allow buttons take its place once the end was on screen. [Details](docs/conversation.md#approvals)
 - **Approval countdown and expiry** — time left while the agent waits; an approval that ran out turns into an **Approval expired** notice with only Dismiss and stops counting as waiting. [Details](docs/conversation.md#approval-expiry)
-- **Gateway-wide approvals** — approvals from other clients and scheduled jobs appear and can be answered (needs the bridge plugin).
+- **Gateway-wide approvals** — approvals from other sessions appear and can be answered natively for live sessions on native gateways, or across all clients and scheduled jobs with the bridge plugin (bridge required on the older HTTP API).
 - **Approval pill, jump & persistent Needs attention** — the top bar counts pending approvals; the pill opens the one waiting session, or the waiting list when there are more. `Ctrl+Shift+A` goes to the next waiting session each time, soonest deadline first. A persistent **Needs attention** entry in the Sessions sidebar/view menu and `Ctrl+K` opens the Waiting List even at 0 or 1 items.
 - **Waiting list & per-profile coverage** — approvals and questions from every host, soonest deadline first, showing `host › agent` on every row (plus approval cards and compact headers on multi-host setups), with Deny, Open chat and Approve Once, then failed chats and scheduled jobs with the reason; failing per-profile approval reads preserve previously known approvals as **Couldn't verify — Refresh** (actions disabled) with a partial-coverage header warning instead of dropping them, and distinguish HTTP hosts without the bridge plugin as in-chat approvals only. [Details](docs/conversation.md#waiting-list)
 - **Approval notifications** — followed background runs can prompt on the desktop; other approvals update the window title.
@@ -315,7 +316,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/conversation.md#approvals)
 
-- **Question card** — a question the agent asks mid-turn shows above the composer with its offered answers, a typed answer and Skip (local gateways, over the session connection).
+- **Question card** — a question the agent asks mid-turn shows above the composer with its offered answers, a typed answer and Skip (native gateways, over the session connection).
 - **Question attention** — the row symbol, the top-bar pill, Ctrl+Shift+A and a desktop notification point to a waiting question.
 
 ## Talk to a chat
@@ -330,7 +331,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Platforms** — Windows, macOS and paired browsers (**Phone & web** / `iris-web`, over HTTPS or `localhost`) ask for the microphone on the first call; Linux asks nothing and offers GPT-Live only where the system webview has WebRTC, with the reason shown otherwise.
 - **Refused microphone** — after a Block on Windows, **Try again** in the call's note forgets the answer and asks once more.
 - **Hand-off** — what you ask for becomes a normal turn in your words; the reply is read back, long ones from their start.
-- **Spoken lines** — the voice's own lines and small talk it answered itself stay in the chat as quiet rows, shown only and kept until Iris closes.
+- **Spoken lines** — the voice's own lines and small talk it answered itself stay in the chat as quiet temporary rows until Iris closes (not stored in the transcript; separate from the recent spoken context passed on a hand-off).
 - **While a turn runs** — corrections join the turn marked as spoken, a new request replaces it, status questions are answered by the voice.
 - **Call state** — Connecting, Listening, Speaking, Hermes is working, Hermes needs you, Muted; a live caption line.
 - **Mute and hang up** — mute without ending; hanging up leaves a running turn alone; a spoken stop phrase hangs up.
@@ -353,23 +354,23 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/conversation.md#run-recovery)
 
-- **Stream resume** — a dropped run stream is polled and reopened from the last event seen, up to five times.
+- **Stream resume** — a dropped run stream is polled and reopened from the last event seen, up to five times, separately from reconnecting the host.
 - **Gateway restart handling** — interrupted runs say so and finished runs reload from history.
 
 ## See work started elsewhere
 
 [Technical details](docs/conversation.md#turns-started-elsewhere)
 
-- **Working sessions from other clients** — the sidebar marks sessions with a turn started elsewhere and refreshes when it ends (needs the bridge plugin).
-- **Live turns from other clients** — on a local gateway, a turn another client starts in an attached session streams in the chat; one already running shows its state and can be stopped.
+- **Working sessions from other clients** — the sidebar marks sessions with a turn started elsewhere and refreshes when it ends (bridge required on the older HTTP API).
+- **Live turns from other clients** — on a native gateway connection, a turn another client starts in an attached session streams in the chat; one already running shows its state and can be stopped.
 
 ## Watch session figures
 
 [Technical details](docs/conversation.md#session-metrics)
 
-- **Context ring** — beside Send in the composer: the provider's context use against the model's window, green, amber from 50% and red from 80%, with a popover of the figures on hover, focus or click (needs the bridge plugin).
-- **Compaction meter** — an amber strip on top of the message box while the gateway compacts the context, with an estimated percentage; green at 100% when it succeeds, then gone (gateways on this computer). Check: send a message with the word `compact` in Preview mode.
-- **Prompt cache countdown** — time left on the provider's cached prompt (needs the bridge plugin).
+- **Context ring** — beside Send in the composer: the provider's context use against the model's window, green, amber from 50% and red from 80%, with a popover of the figures on hover, focus or click (bridge required on the older HTTP API).
+- **Compaction meter** — an amber strip on top of the message box while the gateway compacts the context, with an estimated percentage; green at 100% when it succeeds, then gone (native gateways, local or remote HTTPS). Check: send a message with the word `compact` in Preview mode.
+- **Prompt cache countdown** — time left on the provider's cached prompt (bridge required on the older HTTP API).
 - **Turn tokens** — input and output tokens of one turn with cache reads and writes.
 - **Tokens per second** — live streaming estimate and final streamed generation or active model-time rate (excluding tool, approval, and question waits) with time to first token.
 
@@ -398,7 +399,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Sticky session model** — The picked model is sent with every turn and survives refreshes, restarts and forks.
 - **Served model shown live** — The model button shows the model answering a running turn.
 - **Provider groups and search** — Browse the connected providers, with the rest folded under Not connected, or search by name, id, lab or provider and pick the first match with Enter.
-- **Custom model availability** — See Ready or Stopped for each custom model when opening a shared model picker. The probe checks the exact model ID on its profile's endpoint.
+- **Custom model availability** — check the exact model ID on its profile's endpoint in a shared model picker and show Ready, Stopped, Checking, or Unverified.
 - **Favorite models** — Star models to pin them at the top of every picker.
 - **Favorite order** — Reorder or remove favorites in **Settings → Models**.
 - **Reload a model list** — Reload an agent's models from the picker, with a retry when the gateway is unreachable.
@@ -422,7 +423,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Default applied to new sessions** — Start a new session on the resolved default once its host confirms it offers it.
 - **Global fallback list** — Keep an ordered list of up to ten fallback models for all agents.
 - **Per-agent fallback list** — Set, inherit, clear or keep the host's own fallback list for one agent.
-- **Host fallback list view** — See the list Hermes actually uses, including read-only and longer host lists.
+- **Host fallback list view** — See the list Hermes actually uses, including read-only and longer host lists (up to 32 distinct valid entries; Iris edits up to 10).
 - **Confirmed clearing** — Confirm once before any fallback list is cleared, with every affected agent named.
 - **Global & per-agent sub-agent default model and reasoning effort** — Set a global default in **Settings → Models** or a per-agent override in **Settings → Agents → \<agent\> → Models** (all four inherit/pin combinations, compact effort selector when Same as agent, gateway drift detection with **Keep it** / **Use Iris's**, a **Different** list with **Match** under the global row, inline availability warning, quiet named-route hint for `model_map`/`profile_routes`, and graceful degradation without the bridge), synced directly to each profile's `delegation.provider`, `delegation.model`, and `delegation.reasoning_effort`.
 - **Global & per-agent computer use model** — Configure a temporary model and reasoning effort for multi-step browser, desktop, and MCP tool loops in **Settings → Models** and **Settings → Agents → \<agent\> → Models** (activation after 2nd step or immediately on 1st step, built-in toolset toggle, per-agent **Computer use tools** under **Advanced** with dynamically discovered MCP server chips and optional extra/exit tool lists, gateway drift detection with **Keep it** / **Use Iris's**, inline availability warnings, shown only when a connected gateway reports `tool_routes` support, which no released Hermes version has yet), synced to each profile's `tool_routes` (`name: computer_use`). [Details](docs/models.md#computer-use-model-routing)
@@ -434,10 +435,10 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/models.md#model-notices-in-the-chat)
 
-- **Fallback notice** — Show an amber warning line under a turn, as soon as the backup answers, naming the model that answered, the models that failed and a short reason (the full reason on hover).
+- **Fallback notice** — Show an amber warning line under a turn, as soon as the backup answers (from gateway switch events or when Iris detects a different answering model), naming the model that answered, the models that failed and a short reason (the full reason on hover).
 - **No-model-answered notice** — List every model tried, in the same warning style, when no model could answer a turn.
 - **Fallback marker on the model button** — While a chat's latest turn is answered by a fallback, the composer's model button shows that model with `⚠ · fallback`, without changing the chosen model; cleared by the next turn or by picking a model.
-- **Computer-use routed notice** — Show a quiet `↪ Used <Model> (<Effort>) for computer use` line outside collapsible activity when a turn uses a temporary tool route, never triggering fallback failure wording.
+- **Computer-use routed notice** — Show a quiet `↪ Used <Model> (<Effort>) for computer use` line outside collapsible activity when a turn uses a temporary tool route, never triggering fallback failure wording (unless a fallback switch takes precedence on the same turn).
 
 ## Sign in to providers
 
@@ -455,8 +456,8 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/models.md#provider-accounts)
 
-- **Accounts menu** — Switch which pooled account a provider uses first from the top bar.
-- **Account order** — Drag pooled accounts into the order they are tried.
+- **Accounts menu** — Inspect the open chat's profile and switch which pooled account a provider uses first from the top bar (requires the bridge plugin).
+- **Account order** — Drag pooled accounts (or use touch controls on a phone) into the order they are tried in **Settings → Providers & accounts**.
 - **Rename an account** — Give a pooled account a readable name.
 - **Try limited accounts again** — Clear rate-limit and quota marks on a provider's accounts in **Settings → Providers & accounts**.
 
@@ -471,7 +472,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **[Background tasks in the work pane](src/lib/components/ChatTaskRows.svelte)** — Scan single-line command rows (with spinning running indicator, plain-language titles, elapsed times, and a collapsible finished-tasks section) under the sub-agents, and select a task to open its output and controls in Agents. On their own they start as a count at the edge when the list would cover the messages. [Behavior checks](src/lib/components/backgroundTasksPanel.svelte.test.ts).
 - **Background tasks** — In the Agents tab: the commands agents left running in the background, for **This chat** or **All profiles**, with agent badge, link to the owning chat, live run time and state; in-place output viewer (follow, **Jump to latest**, **Refresh**); **Pause** / **Resume** where the gateway supports it and **Stop** behind a confirmation. Compact rows leave room for both details. The two sections scroll independently. Refresh preserves output and marks unavailable tasks stale until confirmed. Both scopes discover new commands during a running turn. The visible list also polls for running or paused tasks and connecting gateways. It explains what is missing on hosts that cannot list tasks. A gateway restart from Iris (banner or update) first lists the running tasks with Cancel, stop-and-continue and continue-without-stopping.
 - **Compare modal** — Side-by-side comparison of a whole run's final answers or full transcripts, one column per worker with up to four in view and the rest a sideways scroll away, with **Add worker** and per-column remove (`Esc` closes). A working column shows its current step, latest thought, last steps and latest message until the answer is there; only columns in or near the view read transcripts. Workers of other runs are never opened by themselves (except beside a run of one): they are counted (**10 in this run · 22 earlier**) and listed under their own heading in the pickers. A glass panel on a dimmed backdrop; each column's heading carries its model's tint and logo, a status pill (green Returned, red Failed or Needs approval, amber Stopped, accent Working, plain Queued, always with the words), chips for time, tool calls and tokens, and its own Copy, dimmed while there is nothing to copy. Full transcript opens on the newest 200 rows with **Load earlier** for the rest. Focus stays inside the view and the two views are keyboard tabs. Each column's picker is a bounded list of one-line entries (model, status, duration, start of the task) with full keyboard support, and final answers render as markdown. Offered wherever a session has two or more workers; the right-click **Compare…** item is left out below that.
-- **First-class `@model` routing** — Unified `@` composer palette inserts `@model:<provider>/<model>` chips; `iris_models` delegation provider routes `delegate_task` with fail-closed validation against authenticated providers; [bridge sync](src-tauri/src/deploy.rs) enables it in existing configurations that allow the bridge and have no backend set and preserves explicit choices in **Settings → Agents → \<agent\> → Models → Advanced**.
+- **First-class `@model` routing** — Unified `@` composer palette inserts `@model:<provider>/<model>` chips (a chip requests a model while the agent passes `target_model` when delegating); `iris_models` delegation provider routes `delegate_task` with fail-closed validation against authenticated providers; source/rebuild [bridge sync](src-tauri/src/deploy.rs) enables it in existing configurations that allow the bridge and have no backend set (distinct from one-click **Install bridge**, which leaves `delegation.backend` untouched) and preserves explicit choices in **Settings → Agents → \<agent\> → Models → Advanced**.
 - **Inline model mention pills** — `@model:` mentions in the composer and sent user messages render as static model-tinted pills with the model's logo and readable name: recognised models, every model the composer offers (custom providers included) and named routes. A pill is selected as one unit, the typed text stays what is selected and copied, a screen reader reads it as text in the sentence, and unknown or malformed mentions stay plain text. The composer's draft chips read the text by the same rules.
 
 ## Workspace rail frame
@@ -480,12 +481,21 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Open and close the rail** — panel button at the right end of the chat header (the Schedules header, or the corner of the empty view), `Ctrl+Shift+R`, or the rail's × (when one pane is open); tab content loads on demand.
 - **Split panes and maximize** — Split into up to two independent side-by-side panes (`Ctrl+\` or the header Split button); each pane has its own **×** button (and **Close pane** in its tab menu) to close that pane while keeping the other open, and Maximize expands the rail over the center chat column while keeping the sidebar visible.
-- **Switch tabs** — Up to seven tabs (Environment, Artifacts, Files, Terminal, Sandbox once one is set up, Changes, Agents) by click or arrow keys, `Home` and `End`; all named from 568 px per pane; below that only the open tab, while every tab still fits.
+- **Switch tabs** — Up to seven tabs (Environment, Artifacts, Files, Terminal, Sandbox once one is set up, Changes, Agents) by click or arrow keys, `Home` and `End`; all named from 568 px per pane; below that (scaled by app text size), narrow desktop panes name only the open tab when space allows, while every tab still fits.
 - **Resize the rail** — Drag, keyboard or double-click the left edge, from 320 px wide to a minimum of 480 px of chat beside the sidebar when space allows; `Esc` cancels a drag.
 - **Normal and Wide presets** — One button toggles between the default 420 px and half the window.
 - **Room for the chat in small windows** — Where the sidebar, the chat and the rail do not all fit, the sidebar closes while the rail is open, slides over the chat when asked for, and returns when the rail closes.
-- **Overlay in narrow windows** — In a phone-sized window the rail covers the workspace, cannot be resized, and names every tab.
+- **Overlay in narrow windows** — In a phone-sized window the rail covers the workspace, has a horizontally scrolling strip of named tabs, and omits resize, split and maximize.
 - **Remembered rail state** — Open state, width, tab, split state and secondary tab are saved in `ui` and restored at launch; the Sandbox tab is per session and never starts open.
+
+## Inspect the chat environment
+
+[Technical details](docs/workspace.md#rail-frame) · [Environment tab](src/lib/components/EnvironmentTab.svelte) · [Context usage detail](src/lib/components/ContextUsageDetail.svelte)
+
+- **Environment sections** — Inspect host health, project docs, session metrics, skills, session changes, open outputs, background tasks, and the optional **Sandbox setup** invite card; show or hide sections via **Customize sections (`⋮`)**.
+- **Instructions and memory** — Quick shortcuts to open project instruction files (`AGENTS.md`) and memory (`MEMORY.md`) in Artifacts.
+- **Context & Usage** — Inspect per-section context breakdown and inspect raw messages on demand.
+- **Session export** — Export the full session transcript as JSON.
 
 ## Artifacts
 
@@ -522,8 +532,8 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/workspace.md#changes-tab)
 
-- **Session-specific scope (`This session` default)** — Lists only files created, edited, patched, moved or deleted during the open session (from persisted tool calls and live runs), cross-referenced with git badges/line counts and working in non-git folders; a file without a difference reads **committed** only when the chat proves the commit, else **no current change**; empty state links to **Repo** when unrelated uncommitted files exist.
-- **Repository scope (`Repo`)** — Full list of files differing from the last commit across the repository, labelled **Repository**, with branch, kind letter and line counts; read-only.
+- **Session-specific scope (`This session` default)** — Lists only files created, edited, patched, moved or deleted during the open session (from up to 20 history pages and live runs), cross-referenced with git badges/line counts and working in non-git folders; a file without a difference reads **committed** only when the chat proves the commit, else **no current change**; empty state links to **Repo** when unrelated uncommitted files exist.
+- **Repository scope (`Repo`)** — Up to 2,000 files differing from the last commit across the repository, labelled **Repository**, with branch, kind letter and line counts; read-only.
 - **Diff and file preview in Artifacts** — Clicking a git-changed row opens or replaces its diff, with the file's line numbers, in the Artifacts tab; clicking a session file without a git change opens its workspace file preview in Artifacts (deleted files show a clear notice).
 - **Refresh on tool and turn end** — List reloads on open, on Refresh, when a live file-mutating tool finishes, and when a session turn finishes, with no timer.
 - **Secret diff refusal** — Secret files are listed but their diffs are never shown.
@@ -587,7 +597,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Install on Windows, macOS or Linux** — a setup program, a disk image (beta), or a `.deb` or AppImage (beta). [Steps](docs/quickstart.md#1-install-iris) · [release build](.github/workflows/release-installers.yml)
 - **Installation details** — see the Iris version, build date, commit and distance from the matching release tag separately from gateway versions. Locate the configuration file and copy a secret-free diagnostics summary (`Copy diagnostics`) for bug reports.
 - **Channel selection** — follow Stable tags or Main commits, with scheduled and on-demand checks.
-- **Update preview** — inspect version delta, action, active runs and plugin impact from the status bar.
+- **Update preview** — inspect version delta, action, active runs and plugin impact from the status bar or **Settings → Updates & about**.
 - **Verified installer or external link** — download a matching Windows installer over HTTPS from GitHub, verify its SHA-256 digest before launching, or open the release or source page when offered.
 - **Source updates** — switch to the selected tag or fast-forward Main, rebuild and relaunch where supported.
 - **Local build detection** — distinguish a development reload, a ready executable and a required rebuild.
@@ -596,13 +606,16 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Update other gateways together with Iris** — the Iris update dialog lists every other connected gateway whose bridge plugin will be behind after the update unchecked by default (opt-in) with a **Select all / Clear all** toggle (for both Stable installers and Main/Stable checkouts, including paired browsers), hands off wait-for-idle updates before Iris restarts without interrupting work or duplicating the local gateway's sync, and reports each gateway's result (**updated**, **waiting**, or **failed and restored**) in the quiet status bar slot once Iris is back. [Details](docs/transport.md#bridge-plugin-core)
 - **Hermes update note** — a quiet **Hermes update available** in the status bar and on **Settings → Gateways** when a connected gateway's own Hermes reports one, with the command that installs it. [Checks](src/lib/hermesUpdates.svelte.test.ts)
 - **Gateway recovery** — track restart stages and late health recovery without treating degraded status alone as a restart request.
+- **Restart timing** — wait for live work or confirm **Restart now** when offered.
+- **Resume active sessions** — reconnect or continue eligible work after an Iris-initiated restart by default (**Settings → Chat → Continue interrupted sessions**); pending questions and approvals still wait for you.
+- **Old Browser tab data** — inspect and delete leftover Windows data from earlier versions in **Settings → Updates & about**. [Details](docs/workspace.md#data-of-the-former-browser-tab)
 
 ## Connecting to gateways
 
 [Technical details](docs/transport.md#gateway-client)
 
-- **Multi-host gateway connection** — One window reaches every configured host over HTTP, with each agent at the host's address or its `/p/<profile>` prefix.
-- **Native gateway client** — Local gateways run end-to-end over one shared WebSocket (`/api/ws`) and authenticated loopback `native-http` tickets minted from the local `hermes` ticket channel, with zero `:8642` HTTP API traffic; remote hosts and hosts explicitly set to **HTTP API — older mode (:8642)** use the HTTP API.
+- **Multi-host gateway connection** — One window combines local native gateways, remote HTTPS native gateways, and older `:8642` HTTP API hosts (named HTTP profiles use `/p/<profile>`).
+- **Native gateway client** — Local hosts (via the local `hermes` ticket channel) and opted-in remote HTTPS hosts (via `X-Hermes-Session-Token` + single-use socket tickets) share one `/api/ws` socket and `native-http` per host with zero `:8642` traffic; existing remote hosts on `auto` and hosts explicitly set to **HTTP API — older mode (:8642)** use the HTTP API.
 - **Cross-agent lists** — Sessions, jobs, approvals and running turns are fetched from every agent in parallel. Each host's sessions show when that host answers. An offline agent is reported and doesn't hold back or break the list.
 
 ## Using Iris in a browser
@@ -611,7 +624,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Web server** — `iris-web` serves the Iris interface and supported commands over HTTP, with live events over SSE.
 - **Phone & web** — a switch in the desktop app's **Settings → Phone & web** serves this Iris to your phones, tablets and other browsers, over a private address or the home network. [Details](docs/transport.md#web-and-mobile-access-desktop-app)
-- **Device pairing** — a browser pairs once with a one-time code, scanned as a QR code or typed as six digits, and stays signed in with a key of its own that never leaves it; nothing but the pairing page answers an unpaired browser. On its first opening right after pairing, the newly paired device opens straight into the most recently active ordinary chat (leaving named links, notifications, later openings and the desktop window untouched). [Details](docs/transport.md#device-pairing)
+- **Device pairing** — a browser pairs once with a one-time code, scanned as a QR code or typed as six digits, and stays signed in with a key of its own that never leaves it; only the pairing flow, device sign-in route and `/api/health` answer an unpaired browser. On its first opening right after pairing, the newly paired device opens straight into the most recently active ordinary chat (leaving named links, notifications, later openings and the desktop window untouched). [Details](docs/transport.md#device-pairing)
 - **Paired devices** — list, rename and remove devices in Settings; removing one signs it out at once, and turning access off keeps the list.
 - **A layout per device** — sidebar, rail, text sizes, density, chat width and status bar are kept by each browser for itself; Smart Folders, grouping, ordering, favorites and the other workspace settings are shared and follow to every open device. [Details](docs/workspace.md#saved-preferences-per-device-or-shared)
 - **A private address** — with Tailscale on the computer, one button gives Iris a private https address for your own devices, at home or away, that a phone can install Iris from; it becomes the address in the pairing code, and a second button removes it. While it is in use the home network stays closed. Without it, Iris offers the home-network address and says what it cannot do. [Details](docs/transport.md#a-private-address)
@@ -619,8 +632,8 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Pairing for `iris-web`** — the same sign-in is in front of the headless server unless it is started with `--no-pairing`; `iris-web pair` prints a code. Loopback `X-Forwarded-For` headers are ignored by default and honored only with `--trust-proxy` (or automatically in desktop Phone & web only while a private-address forwarder is active).
 - **Web upload quotas & burst limits** — Browser attachment uploads enforce a staged storage cap (1 GiB / 500 files, pruning expired uploads before returning `507`) and per-client concurrency and rate limits (`429`); AI-triggering web routes (`send_turn`, `start_run`, live voice sessions, session title generation, and scheduled job runs) enforce per-device concurrency and rate limits (`429`), and the bridge plugin validates caller-supplied title models against the profile catalog and caps title bursts per profile.
 - **Installable web app** — The manifest and a cache-free service worker make Iris installable. An installed copy still needs the server.
-- **Background recovery on phones and tablets** — The event stream is replaced after the page was frozen, went silent or changed network. A page that missed updates, also because it was too slow for them, reads them again, so a running reply has no gaps. [Details](docs/transport.md#catching-up-after-missed-events)
-- **Desktop-only features explained** — Terminal and desktop rebuilds require the native app.
+- **Background recovery on phones and tablets** — The event stream is replaced after the page was frozen, went silent or changed network. A page that missed updates, also because it was too slow for them, requests replay and reconciles (showing a gap if events exceeded the replay window). [Details](docs/transport.md#catching-up-after-missed-events)
+- **Desktop-only features explained** — Terminal, local file-manager/open actions, native screen/clipboard capture, local path staging and desktop rebuilds require the native app.
 - **Attachments from a browser** — a phone, tablet or other browser attaches its own photos and files through the device's picker, paste or drop; each is sent to the server and then handled like any other attachment.
 - **Standalone Preview mode & static public demo** — runs Iris in-browser against in-memory sample data (two hosts, three agents, transcripts, approvals, sub-agents, schedules, diffs and files) with a top-bar **Preview mode** guide popover offering one-click interactive demos and a GitHub Releases download link; builds as a subpath-safe static site via `pnpm run build:demo` (`VITE_BASE_PATH`, `VITE_IRIS_FORCE_PREVIEW=1`) without probing `/api/health` or registering a service worker, and deploys automatically to GitHub Pages. [Details](TECHNICAL-GUIDE.md#standalone-preview-mode) · [Transport](docs/transport.md#standalone-preview-mode)
 
@@ -629,7 +642,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/transport.md#bridge-plugin-core)
 
 - **Plugin installation** — The plugin is copied into the gateway's Hermes home, enabled and loaded on restart. Iris can sync it for a gateway on the same computer.
-- **Version and fingerprint reporting** — `bridge_info.py` embeds the `plugin.yaml` version and line-ending-insensitive SHA-256 code fingerprint in `GET /api/iris/approvals` and WS `plugin.iris-gateway-bridge.approvals` for every profile (`0.15.1`).
+- **Version and fingerprint reporting** — `bridge_info.py` embeds the `plugin.yaml` version and line-ending-insensitive SHA-256 code fingerprint in `GET /api/iris/approvals` and WS `plugin.iris-gateway-bridge.approvals` for every profile (added in `0.15.1`).
 - **Verified self-update** — `bridge_update.py` lets a gateway download and verify official `stable` (checksummed archive) or `main` (commit-verified tarball) updates over HTTPS and apply them with a detached worker (transient systemd service on Linux, including non-root system units with lingering), strict per-gateway target isolation, in-band supervisor restarts with PID-identity checks, up to 24-hour wait-for-idle with cancellation, adapter-derived health verification (specific IPv4/IPv6 bind or same-family loopback, no proxies or redirects, falling back to supervisor unit + load marker when unknown or HTTPS) and plugin-load verification, and start-limit-safe automatic rollback that waits for post-restart work on an answering gateway before restoring, without Iris ever sending code or addresses.
 - **Session folder and git fields** — Session rows gain `cwd`, branch, repository root and title source, and `cwd` is stored on create.
 - **Additive, per-module routes** — Routes are added to the gateway's own table under every profile. A module that can't install leaves the others working.
