@@ -53,7 +53,7 @@ tauri-plugin-single-instance = { version = "2", optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 axum = { version = "0.8", features = ["json"] }
 uuid = { version = "1", features = ["v4"] }
-tower-http = { version = "0.6", features = ["fs", "compression-gzip", "compression-br"], optional = true }
+tower-http = { version = "0.7", features = ["fs", "compression-gzip", "compression-br"], optional = true }
 tokio-stream = { version = "0.1", features = ["sync"], optional = true }
 # The connections of the web server: `axum::serve` has no time limit for a request head. The
 # same version and features axum already builds with.
@@ -64,24 +64,24 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 tokio-util = { version = "0.7", features = ["io"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 futures-util = "0.3"
-libloading = "0.8"
+libloading = "0.9"
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"], optional = true }
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 directories = "6"
 thiserror = "2"
 # Attachments: clipboard, screen capture, picture decoding, transport encoding
 arboard = { version = "3", optional = true }
-xcap = { version = "0.9", optional = true }
+xcap = { version = "0.11", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
-base64 = "0.22"
-sha2 = "0.10"
+base64 = "0.23"
+sha2 = "0.11"
 # Web and mobile access: device keys and pairing codes from the operating system's random
 # source, compared in constant time; the pairing address as a QR code.
-getrandom = "0.3"
+getrandom = "0.4"
 subtle = "2"
 # The signature a paired browser signs in with. The same version rustls already builds with.
 ring = "0.17"
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 # Workspace rail terminal: ConPTY on Windows, POSIX PTY elsewhere
 portable-pty = { version = "0.9", optional = true }
 # The gateway's session connection (loopback WebSocket and remote wss:// via rustls, matching reqwest)
@@ -91,9 +91,9 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 # versions Tauri's runtime already builds with.
 [target.'cfg(windows)'.dependencies]
 webview2-com = { version = "0.39", optional = true }
-windows-core = { version = "0.62", optional = true }
+windows-core = { version = "0.101", optional = true }
 # Alerts as Windows notifications, and the registry key that gives them Iris's name and icon.
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"], optional = true }
+windows = { version = "0.101", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"], optional = true }
 
 # Voice calls: the webview setting and permission request for microphone capture. The same
 # version and feature level Tauri's runtime already builds with.
@@ -103,7 +103,7 @@ webkit2gtk = { version = "3", features = ["v2_40"], optional = true }
 [dev-dependencies]
 tempfile = "3"
 # Reads the compressed answers of the web server back.
-tower-http = { version = "0.6", features = ["decompression-gzip", "decompression-br"] }
+tower-http = { version = "0.7", features = ["decompression-gzip", "decompression-br"] }
 tokio = { version = "1", features = ["net", "io-util"] }
 # In-process TLS mock gateway for remote native HTTPS/WSS integration tests (same crates reqwest already builds).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
