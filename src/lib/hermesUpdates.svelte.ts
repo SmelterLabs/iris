@@ -238,10 +238,21 @@ export function describeGatewayHermesCard(
         : null;
   if (!other) return null;
   const tracked = update.activeChannel === 'main' ? update.main : update.stable;
-  const trackedState = tracked?.state === 'ahead' ? 'ahead of' : 'up to date on';
+  if (tracked?.state === 'current') {
+    return {
+      kind: 'info',
+      text: `Hermes is up to date on ${update.activeChannel} (${other}).`,
+    };
+  }
+  if (tracked?.state === 'ahead') {
+    return {
+      kind: 'info',
+      text: `Hermes is ahead of ${update.activeChannel} (${other}).`,
+    };
+  }
   return {
     kind: 'info',
-    text: `Hermes is ${trackedState} ${update.activeChannel} (${other}).`,
+    text: `Hermes status on ${update.activeChannel} is unknown (${other}).`,
   };
 }
 

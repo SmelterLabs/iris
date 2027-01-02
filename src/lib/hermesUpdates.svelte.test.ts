@@ -226,6 +226,50 @@ describe('plain-text behind summaries and channel formatting', () => {
       detail: '9 behind main',
       command: 'hermes update',
     });
+
+    // Tracked channel unknown with the other channel behind must NOT claim "up to date".
+    const stableUnknownMainBehind: HermesUpdate = {
+      stable: { state: 'unknown', behind: null, version: null },
+      main: { state: 'behind', behind: 6, version: null },
+      activeChannel: 'stable',
+      command: 'hermes update',
+      behind: null,
+      version: null,
+    };
+    expect(hasHermesUpdate(stableUnknownMainBehind)).toBe(false);
+    expect(describeGatewayHermesCard(stableUnknownMainBehind)).toEqual({
+      kind: 'info',
+      text: 'Hermes status on stable is unknown (6 behind main).',
+    });
+
+    const mainUnknownStableBehind: HermesUpdate = {
+      stable: { state: 'behind', behind: 2, version: '1.2.0' },
+      main: { state: 'unknown', behind: null, version: null },
+      activeChannel: 'main',
+      command: 'hermes update',
+      behind: null,
+      version: null,
+    };
+    expect(hasHermesUpdate(mainUnknownStableBehind)).toBe(false);
+    expect(describeGatewayHermesCard(mainUnknownStableBehind)).toEqual({
+      kind: 'info',
+      text: 'Hermes status on main is unknown (2 behind stable (v1.2.0)).',
+    });
+
+    // Tracked stable ahead with main behind reports "ahead of" neutrally.
+    const stableAheadMainBehind: HermesUpdate = {
+      stable: { state: 'ahead', behind: 0, version: '1.1.2' },
+      main: { state: 'behind', behind: 4, version: null },
+      activeChannel: 'stable',
+      command: 'hermes update',
+      behind: null,
+      version: null,
+    };
+    expect(hasHermesUpdate(stableAheadMainBehind)).toBe(false);
+    expect(describeGatewayHermesCard(stableAheadMainBehind)).toEqual({
+      kind: 'info',
+      text: 'Hermes is ahead of stable (4 behind main).',
+    });
   });
 
   it('orders the primary or local host first without disturbing other hosts', () => {
