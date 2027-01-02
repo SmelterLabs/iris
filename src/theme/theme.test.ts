@@ -346,7 +346,7 @@ describe('Dusk to Morning Glass theme', () => {
           ['the lines left to read', color('--warn-ink'), over(color('--glass-code-bg'), surface), 4.5],
           ['Deny', color('--err-ink'), over(color('--err-soft'), surface), 4.5],
           ['Open chat', color('--text'), over(color('--glass-pill'), surface), 4.5],
-          ['Approve Once', color('--accent-on-fill'), color('--warn'), 4.5],
+          ['Approve Once', color('--ask-on-fill'), color('--ask'), 4.5],
           ['a switched-off button', color('--text-muted'), over(color('--glass-wash'), surface), 4.5],
           // Symbols need 3:1 (WCAG 1.4.11).
           ['the amber diamond', color('--warn'), surface, 3],
@@ -356,6 +356,27 @@ describe('Dusk to Morning Glass theme', () => {
         for (const [name, ink, below, least] of pairs) {
           expect(contrast(ink, below), `${theme}: ${name} on ${where}`).toBeGreaterThanOrEqual(least);
         }
+      }
+    }
+  });
+
+  it('keeps the approval card and the question card readable in both themes', async () => {
+    for (const [theme, tokens] of Object.entries(await readThemes())) {
+      const color = (name: string) => parseColor(tokens[name]);
+      const sheet = color('--glass-option-bg');
+      const top = over(color('--ask-soft'), sheet);
+      const pairs: Array<[string, Rgb, Rgb]> = [
+        ...['--ink', '--ask-ink', '--text-muted', '--err-ink'].map(
+          (ink): [string, Rgb, Rgb] => [ink, color(ink), top],
+        ),
+        // The quiet lines stand under the command, where a third of the colour is gone.
+        ['--text-dim', color('--text-dim'), over({ ...color('--ask-soft'), a: color('--ask-soft').a * 0.67 }, sheet)],
+        ['a label on the edge', color('--ask-ink'), sheet],
+        ['a choice', color('--ask-ink'), over(color('--ask-soft'), top)],
+        ['the filled button', color('--ask-on-fill'), color('--ask')],
+      ];
+      for (const [name, ink, below] of pairs) {
+        expect(contrast(ink, below), `${theme}: ${name}`).toBeGreaterThanOrEqual(4.5);
       }
     }
   });

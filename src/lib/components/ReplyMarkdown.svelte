@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import { isArtifactPreviewable, openInArtifacts } from '../artifacts';
+  import { fileIcon } from '../fileIcons';
   import {
     classifyMediaExtension,
     formatMediaSize,
@@ -352,6 +353,7 @@
     const canOpen = inArtifacts || (result.local && result.openable);
     const fileEl = document.createElement(canOpen ? 'button' : 'span');
     fileEl.className = canOpen ? 'iris-media-file-btn' : 'iris-media-file-chip';
+    fileEl.dataset.fileIcon = fileIcon(path);
     fileEl.title = inArtifacts ? `Open ${path} in Artifacts` : canOpen ? `Open ${path}` : path;
     if (canOpen && fileEl instanceof HTMLButtonElement) {
       fileEl.type = 'button';

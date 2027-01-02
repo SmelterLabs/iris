@@ -34,6 +34,7 @@ it.each([
   ['`My Documents/report final.html`', 'My Documents/report final.html'],
   ['[**`report`**](docs/report%20final.html#L10)', 'docs/report final.html'],
   ['[`folder`](docs)', 'docs'],
+  ['[`main.ts`](main.ts)', 'main.ts'],
   ['[**`output`**](/workspace/demo/build%20files/)', '/workspace/demo/build files/'],
 ])('uses the destination of %s alongside message actions', (text, path) => {
   const { openFolder } = show(text);
@@ -57,7 +58,7 @@ it('reports backend errors and allows absolute paths without a project', async (
   await vi.waitFor(() => expect(report).toHaveBeenCalledWith('File missing'));
 });
 
-it.each(['[`src/main.ts`](https://example.org/file)', '`npm test`', '`https://example.org/path`'])(
+it.each(['[`src/main.ts`](https://example.org/file)', '`npm test`', '`https://example.org/path`', '`main.ts`'])(
   'leaves %s alone', (text) => {
     show(text);
     expect(menuItemById('reveal')).toBeNull();

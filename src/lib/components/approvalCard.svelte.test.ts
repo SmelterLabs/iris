@@ -22,12 +22,14 @@ const NOW = 5_000_000;
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
 });
 
 afterEach(() => {
   while (mounted.length > 0) unmount(mounted.pop()!);
   document.body.innerHTML = '';
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 function approval(extra: Partial<RunApprovalRequest> = {}): RunApprovalRequest {
@@ -135,6 +137,33 @@ describe('ApprovalCard', () => {
     expect(target.querySelector('[data-approval-countdown]')?.textContent?.trim()).toBe('4:10 left');
   });
 
+  it.each([
+    [1000, true],
+    [400, false],
+  ])('in an edge of %d px, has the time and the tool on the edge: %s', (width, onEdge) => {
+    const size = (edge: number) =>
+      function (this: Element) {
+        return this.classList.contains('iris-ask-edge') ? edge : 0;
+      };
+    const spies = [
+      vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(size(width)),
+      vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(size(28)),
+    ];
+    const { target } = render({ approval: approval({ reason: 'high_risk' }) });
+    const edge = target.querySelector('.iris-ask-edge')!;
+    // Each of them once, wherever it stands.
+    for (const text of ['4:12 left', 'terminal', 'high_risk']) {
+      const places = [...target.querySelectorAll('span')].filter(
+        (span) => span.children.length === 0 && span.textContent?.trim().toLowerCase() === text,
+      );
+      expect(places, text).toHaveLength(1);
+      expect(edge.contains(places[0]), text).toBe(onEdge);
+    }
+    expect(edge.textContent).toContain('Approval required');
+    expect(edge.textContent).toContain('Copy');
+    spies.forEach((spy) => spy.mockRestore());
+  });
+
   it('shows no countdown when the start of the wait is not known exactly', () => {
     const { target } = render({ approval: approval({ exactStart: false }) });
     expect(target.querySelector('[data-approval-countdown]')).toBeNull();
@@ -212,12 +241,12 @@ describe('what is asked, and why', () => {
     for (let i = 1; i < parts.length; i += 1) expect(follows(parts[i - 1], parts[i])).toBe(true);
   });
 
-  it('keeps the description on top of a command, and invents no summary', () => {
+  it('puts what a command would do right under it, and invents no summary', () => {
     const { target } = render();
     expect(target.querySelector('[data-approval-summary]')).toBeNull();
     expect(said(target)).toBeNull();
     const description = target.querySelector('[data-approval-text="description"]')!;
-    expect(follows(description, target.querySelector('[data-approval-text="command"]')!)).toBe(true);
+    expect(follows(target.querySelector('[data-approval-text="command"]')!, description)).toBe(true);
   });
 
   it('shows the words of the agent as plain text with hidden characters spelled out', () => {
@@ -277,13 +306,6 @@ describe('the approval card in the chat', () => {
     });
     return { ...run, status: 'waiting_for_approval', pendingApproval: open, queuedApprovals };
   }
-
-  beforeEach(() => {
-    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
-  });
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
 
   function renderChat(activeRun: ActiveRunState) {
     const target = document.createElement('div');
@@ -401,6 +423,15 @@ describe('what the user reads on the card', () => {
     expect(box(target, 'command').innerHTML.replace(/<!--.*?-->/g, '')).toBe('pnpm run check\npnpm run test');
     expect(target.querySelector('[data-approval-more], [data-approval-coded], [data-approval-code]')).toBeNull();
     expect(enabled(target)).toEqual(['Deny', ...ALLOW]);
+  });
+
+  it('keeps an option of a command whole, and its text as it was sent', () => {
+    const command = 'git log -2 --oneline && git show --stat HEAD~1 -- a-b.ts';
+    const { target } = render({ approval: approval({ command }) });
+    expect(box(target, 'command').textContent).toBe(command);
+    expect([...box(target, 'command').querySelectorAll('span')].map((part) => part.textContent)).toEqual([
+      '-2', '--oneline', '--stat', '--',
+    ]);
   });
 
   it('a long reason of the gateway is not required reading', () => {
@@ -521,9 +552,9 @@ describe('what the user reads on the card', () => {
     rest(target)!.click();
     await vi.advanceTimersByTimeAsync(0);
     flushSync();
-    expect(box(target, 'description').scrollTop).toBeGreaterThan(0);
-    expect(box(target, 'command').scrollTop).toBe(0);
-    expect(rest(target)!.textContent?.trim()).toBe('Show the rest (14 lines)');
+    expect(box(target, 'command').scrollTop).toBeGreaterThan(0);
+    expect(box(target, 'description').scrollTop).toBe(0);
+    expect(rest(target)!.textContent?.trim()).toBe('Show the rest (13 lines)');
   });
 
   it('pages down to the end without skipping a line, and can be denied at any time', () => {
@@ -573,9 +604,9 @@ describe('ApprovalCard — permission scope notes and prominence', () => {
     expect(byText('Deny').getAttribute('aria-describedby')).toBeNull();
 
     // Approve Once stays prominent; Always Allow is quiet and never styled as primary.
-    expect(byText('Approve Once').classList.contains('iris-btn-warn-solid')).toBe(true);
+    expect(byText('Approve Once').classList.contains('iris-btn-ask-solid')).toBe(true);
     expect(byText('Always Allow').classList.contains('iris-btn-quiet')).toBe(true);
-    expect(byText('Always Allow').classList.contains('iris-btn-warn-solid')).toBe(false);
+    expect(byText('Always Allow').classList.contains('iris-btn-ask-solid')).toBe(false);
 
     // No extra confirmation step and unchanged gateway payload.
     vi.advanceTimersByTime(CARD_GUARD_MS);

@@ -894,20 +894,100 @@ select optgroup {
   box-shadow: 0 0 0 2px var(--glass-input-focus);
 }
 
-/* A path written as code keeps its chip and takes the link's colour and underline. */
+/* A file in text is a pill with the icon of its kind, whether it was written as a link, a path or
+   only a name. Everything else written as code is the neutral pill below: nothing to open. */
+.iris-md .iris-artifact-link,
+.iris-md .iris-media-file-btn[data-file-icon] {
+  border: 0;
+  border-radius: var(--g-radius-pill);
+  background: linear-gradient(180deg, var(--accent-selection), var(--accent-soft) 70%);
+  box-shadow:
+    inset 0 0 0 1px var(--glass-selected-edge),
+    inset 0 1px 0 var(--glass-sheen),
+    0 2px 5px -2px var(--glass-lift);
+  color: var(--accent-ink);
+  transition: background var(--g-ease), box-shadow var(--g-ease), color var(--g-ease);
+}
+
 .iris-md .iris-artifact-link {
+  padding: 0.14em 0.7em 0.18em 0.48em;
+  font-family: var(--font-ui);
+  font-size: 0.92em;
+  font-weight: 550;
   text-decoration: none;
+  /* A long path that needs two lines is a whole pill on each. */
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.iris-md .iris-artifact-link:hover,
+.iris-md .iris-media-file-btn[data-file-icon]:hover {
+  background: var(--accent-selection);
+  box-shadow:
+    inset 0 0 0 1px var(--accent),
+    0 3px 8px -3px var(--glass-lift);
+  color: var(--ink);
+}
+
+.iris-md .iris-artifact-link:has(> button:focus-visible) {
+  box-shadow: 0 0 0 2px var(--glass-input-focus);
+}
+
+.iris-md [data-file-icon]::before {
+  content: '';
+  display: inline-block;
+  flex: none;
+  width: 1.16em;
+  height: 1.16em;
+  /* `file-icons.css` sets the picture. */
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+}
+
+.iris-md .iris-artifact-link::before {
+  margin-right: 0.36em;
+  vertical-align: -0.22em;
 }
 
 .iris-md .iris-artifact-link code {
-  color: var(--accent-ink);
-  text-decoration: underline dotted;
-  text-underline-offset: 2px;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
 }
 
-.iris-md .iris-artifact-link:hover code {
-  color: var(--ink);
-  text-decoration-style: solid;
+.iris-md .iris-file-folder {
+  font-weight: 450;
+  opacity: 0.78;
+}
+
+/* A command, a setting or another value. */
+.iris-md :not(pre) > code {
+  padding: 0.14em 0.6em 0.16em;
+  border-radius: var(--g-radius-pill);
+  background: linear-gradient(180deg, var(--glass-pill-hover), var(--glass-pill) 60%);
+  box-shadow:
+    inset 0 0 0 1px var(--glass-hairline-strong),
+    0 2px 5px -3px var(--glass-lift);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.87em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* On a phone at a large text size even a short name can be wider than its line. */
+@media (min-width: 768px) {
+  .iris-md [data-unbroken] {
+    white-space: nowrap;
+  }
+
+  .iris-md [data-unbroken] wbr {
+    display: none;
+  }
 }
 
 .iris-chat-header {
@@ -2186,25 +2266,144 @@ select optgroup {
   box-shadow: inset 0 0 0 1px var(--glass-selected-edge), inset 0 1px 0 var(--glass-edge);
 }
 
+/* A request that waits for an answer (an approval, a question): a sheet with its labels as
+   pills on the upper edge, like a code block in a reply. */
 .iris-approval-card {
-  background: var(--glass-card);
-  -webkit-backdrop-filter: var(--g-blur-pane);
-  backdrop-filter: var(--g-blur-pane);
-  border-radius: var(--g-radius-card);
-  border-left: 3px solid var(--warn);
-  box-shadow:
-    inset 0 0 0 1px var(--warn-edge),
-    inset 0 1px 0 var(--glass-sheen),
-    0 14px 32px -18px var(--glass-lift);
+  --iris-ask-pill: calc(28px * var(--iris-text-scale, 1));
+  position: relative;
+  /* Half of a pill stands above the edge, and a finger may miss it by a little. */
+  margin-top: calc(var(--iris-ask-pill) / 2 + 10px);
+  padding: calc(var(--iris-ask-pill) / 2 + 12px) 16px 13px;
+  border: 1px solid var(--ask-edge);
+  border-radius: 14px;
+  background: linear-gradient(180deg, var(--ask-soft), transparent 80%), var(--glass-option-bg);
+  box-shadow: 0 14px 32px -18px var(--glass-lift);
 }
 
-/* An approval that no longer takes an answer: neutral, without the warning edge. */
+/* What stands out on the sheet takes its colour: the lines left to read, the last minute. */
+.iris-approval-card :is(.iris-ask-ink, .iris-warn-ink) {
+  color: var(--ask-ink);
+}
+
+.iris-approval-card [data-approval-text='command'] {
+  /* A half line at the end says that there is more. */
+  max-height: 6.5lh;
+  font-size: calc(12.5px * var(--iris-text-scale, 1));
+}
+
+@media (max-width: 767.98px), (max-height: 499.98px) {
+  .iris-approval-card [data-approval-text='command'] {
+    font-size: calc(11px * var(--iris-text-scale, 1));
+  }
+}
+
+.iris-ask-edge {
+  position: absolute;
+  inset: calc(var(--iris-ask-pill) / -2) 12px auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.iris-ask-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: var(--iris-ask-pill);
+  padding: 0 calc(11px * var(--iris-text-scale, 1));
+  border: 1px solid var(--glass-hairline-strong);
+  border-radius: var(--g-radius-pill);
+  background: var(--glass-option-bg);
+  color: var(--text-muted);
+  font-size: calc(11.5px * var(--iris-text-scale, 1));
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* A label that gives way when the row is full. */
+.iris-ask-pill-shrink {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  line-height: calc(var(--iris-ask-pill) - 2px);
+  text-overflow: ellipsis;
+}
+
+.iris-ask-title {
+  /* The last label to give way: only once the others have no width left. */
+  flex: 0 0.0001 auto;
+  min-width: 0;
+  border-color: var(--ask-edge);
+  color: var(--ask-ink);
+  font-weight: 600;
+}
+
+.iris-ask-title > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+button.iris-ask-pill {
+  cursor: pointer;
+  transition: color var(--g-ease), border-color var(--g-ease);
+}
+
+button.iris-ask-pill:hover {
+  border-color: var(--ask-edge);
+  color: var(--ink);
+}
+
+button.iris-ask-pill:focus-visible {
+  outline: 2px solid var(--ask);
+  outline-offset: 1px;
+}
+
+/* An approval that no longer takes an answer: neutral, without the colour of a request. */
 .iris-approval-card-expired {
-  border-left-color: var(--text-dim);
-  box-shadow:
-    inset 0 0 0 1px var(--glass-hairline),
-    inset 0 1px 0 var(--glass-sheen),
-    0 14px 32px -18px var(--glass-lift);
+  border-color: var(--glass-hairline-strong);
+  background: var(--glass-option-bg);
+}
+
+.iris-approval-card-expired .iris-ask-title {
+  border-color: var(--glass-hairline-strong);
+  color: var(--text-muted);
+}
+
+.iris-btn-ask {
+  background: var(--ask-soft);
+  color: var(--ask-ink);
+  border-radius: var(--g-radius-row);
+  box-shadow: inset 0 0 0 1px var(--ask-edge);
+  transition: background var(--g-ease), opacity var(--g-ease);
+}
+
+.iris-btn-ask:hover:not(:disabled) {
+  background: var(--ask-edge);
+  color: var(--ink);
+}
+
+.iris-btn-ask-solid {
+  background: var(--ask);
+  color: var(--ask-on-fill);
+  font-weight: 600;
+  border-radius: var(--g-radius-row);
+  box-shadow: inset 0 1px 0 var(--glass-sheen);
+  transition: opacity var(--g-ease);
+}
+
+.iris-btn-ask-solid:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+/* The answers on the card are pills like its labels; only the one meant first is filled. */
+.iris-approval-card [data-ask-answers] > button {
+  border-radius: var(--g-radius-pill);
+}
+
+.iris-approval-card [data-ask-answers] > :is(.iris-btn-danger, .iris-btn-quiet):not(:hover) {
+  background: none;
 }
 
 .iris-warn-ink {

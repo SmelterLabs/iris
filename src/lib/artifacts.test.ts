@@ -143,8 +143,25 @@ describe('paths in a chat reply', () => {
     expect(artifactPathFromCode('C:\\workspace\\demo-app\\notes.md')).toBe(
       'C:\\workspace\\demo-app\\notes.md',
     );
+    // A name alone is enough when it can only be a file's.
+    for (const name of ['config.json', 'tiles.js', 'AGENTS.md', 'agent.log', 'Dockerfile', '.gitignore', 'budget.xlsx', 'lib.rs:42', 'install.sh', 'logo@2x.png', '[slug].tsx']) {
+      expect(artifactPathFromCode(name), name).toBe(name.replace(':42', ''));
+    }
+    expect(artifactPathFromCode('offers/letter.docx')).toBe('offers/letter.docx');
     for (const notAPath of [
-      'config.json',
+      'console.log',
+      'response.json',
+      'this.lock',
+      'Node.js',
+      'docs.rs',
+      'bun.sh',
+      'C:main.ts',
+      '&mu.lock',
+      '!ok.go',
+      'readme',
+      'license',
+      'bundle.zip',
+      '-x.ts',
       'npm run build',
       'a/b',
       'src/**/*.ts',

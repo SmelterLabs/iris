@@ -135,7 +135,7 @@
       {#if canApprove}
         <button
           type="button"
-          class="iris-btn-warn-solid {BUTTON}"
+          class="iris-btn-ask-solid {BUTTON}"
           disabled={off || unread}
           onclick={() => onAnswer('once')}
         >

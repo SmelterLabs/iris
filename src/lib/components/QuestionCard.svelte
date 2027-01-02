@@ -57,23 +57,19 @@
   }
 </script>
 
-<div class="iris-approval-card mb-2.5 overflow-hidden px-4 py-3" data-question-card role="region" aria-label="The agent asks a question">
-  <div class="flex items-center gap-2">
-    <span
-      class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md"
-      style="background: var(--warn-soft); color: var(--warn-ink);"
-      aria-hidden="true"
-    >
-      <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="1.5">
+<div class="iris-approval-card mb-2.5" data-question-card role="region" aria-label="The agent asks a question">
+  <div class="iris-ask-edge">
+    <span class="iris-ask-pill iris-ask-title">
+      <svg viewBox="0 0 16 16" class="h-[1.2em] w-[1.2em] shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
         <circle cx="8" cy="8" r="6.25" />
         <path d="M6.3 6.4a1.8 1.8 0 1 1 2.6 1.6c-.6.3-.9.7-.9 1.3" stroke-linecap="round" />
         <circle cx="8" cy="11.4" r="0.65" fill="currentColor" stroke="none" />
       </svg>
+      <span>The agent has a question</span>
     </span>
-    <span class="text-xs font-semibold tracking-tight iris-ink">The agent has a question</span>
   </div>
 
-  <p class="mt-2 whitespace-pre-wrap text-scaled-[13px] leading-relaxed iris-ink" data-question-text>{question.question}</p>
+  <p class="whitespace-pre-wrap text-scaled-[13px] leading-relaxed iris-ink" data-question-text>{question.question}</p>
 
   {#if question.choices.length > 0}
     <div class="mt-2.5 flex flex-wrap gap-2" data-question-choices>
@@ -83,7 +79,7 @@
             type="button"
             disabled={submitting}
             aria-pressed={picked.includes(choice)}
-            class="px-3 py-1.5 text-left text-xs disabled:opacity-50 {picked.includes(choice) ? 'iris-btn-warn-solid' : 'iris-btn-warn'}"
+            class="px-3 py-1.5 text-left text-xs disabled:opacity-50 {picked.includes(choice) ? 'iris-btn-ask-solid' : 'iris-btn-ask'}"
             onclick={() => toggle(choice)}
           >
             {choice}
@@ -92,7 +88,7 @@
           <button
             type="button"
             disabled={submitting}
-            class="iris-btn-warn px-3 py-1.5 text-left text-xs disabled:opacity-50"
+            class="iris-btn-ask px-3 py-1.5 text-left text-xs disabled:opacity-50"
             onclick={() => void send(choice, choice)}
           >
             {submitting && sentChoice === choice ? 'Sending…' : choice}
@@ -116,10 +112,10 @@
     <p class="mt-1.5 text-scaled-[10.5px] leading-snug iris-dim">{waitNote}</p>
   {/if}
 
-  <div class="mt-2 flex items-center justify-end gap-2">
+  <div class="mt-2 flex items-center justify-end gap-2" data-ask-answers>
     <button
       type="button"
-      class="iris-wash-hover shrink-0 rounded px-2 py-1 text-scaled-[11px] iris-muted disabled:opacity-50"
+      class="iris-wash-hover shrink-0 px-3 py-1 text-scaled-[11px] iris-muted disabled:opacity-50"
       title="Let the agent go on without an answer"
       disabled={submitting}
       onclick={() => void send('', '')}
@@ -128,7 +124,7 @@
     </button>
     <button
       type="button"
-      class="iris-btn-warn-solid shrink-0 px-3.5 py-1.5 text-xs disabled:opacity-50"
+      class="iris-btn-ask-solid shrink-0 px-4 py-1.5 text-xs disabled:opacity-50"
       disabled={submitting || !combined}
       onclick={() => void send(combined)}
     >

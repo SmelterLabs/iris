@@ -303,7 +303,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/conversation.md#approvals)
 
-- **Approval card** — Approve Once (prominent), Allow Session, Always Allow (quiet) and Deny on a card above the composer, with a plain-language scope note for the wider choices offered, one line that says what a file write changes, and the agent's own words before it asked. [Details](docs/conversation.md#approvals)
+- **Approval card** — Approve Once (prominent), Allow Session, Always Allow (quiet) and Deny on a card above the composer, with a plain-language scope note for the wider choices offered, one line that says what a file write changes, and the agent's own words before it asked. It shares its [look](docs/conversation.md#approvals) with the question card. [Details](docs/conversation.md#approvals)
 - **Reply during an approval** — **Deny & send** denies the open request and gives the agent the message at once; **Send after I answer** lets it wait, and its bubble says so. [Details](docs/conversation.md#a-message-while-an-approval-waits)
 - **Show the rest** — one button opens the unread part of a long request; the allow buttons take its place once the end was on screen. [Details](docs/conversation.md#approvals)
 - **Approval countdown and expiry** — time left while the agent waits; an approval that ran out turns into an **Approval expired** notice with only Dismiss and stops counting as waiting. [Details](docs/conversation.md#approval-expiry)
@@ -502,7 +502,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/workspace.md#artifacts-tab)
 
-- **Open files from the chat** — File links, path-like inline code and previewable `MEDIA:` chips open in Artifacts; relative paths resolve against the session's working folder.
+- **Open files from the chat** — File links, paths and file names written as code, and previewable `MEDIA:` chips are purple pills with a [file type icon](src/assets/file-icons/README.md) and open in Artifacts; other inline code is a gray pill. Relative paths resolve against the session's working folder, and a name alone is [looked up below it](docs/workspace.md#links-in-the-chat).
 - **Markdown viewer** — GFM with highlighted code, Mermaid diagrams, local pictures and links that open further artifacts.
 - **Isolated HTML viewer** — Script-only sandboxed frame with a Preview/Source switch and no access to Iris; self-contained pages up to 25 MB, with embedded data left out of a large page's source.
 - **Image and PDF viewer** — Images with Fit/100% on a checkered backdrop; PDFs in the WebView's viewer.

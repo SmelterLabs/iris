@@ -444,7 +444,7 @@ Only what was written to be read sits in a bubble: short messages sit on the rig
 
 ### Approvals
 
-When an agent needs your consent for a tool, an amber **Approval required** card appears above the message box with what it wants to do, why the agent wants it and the command or change (with a **Copy** button). Choose among the buttons the gateway offers: **Deny**, **Always Allow**, **Allow Session** or **Approve Once**. The card disappears as soon as the gateway accepts your answer.
+When an agent needs your consent for a tool, a peach **Approval required** card appears above the message box with the command or change (and a **Copy** button), what it would do and why the agent wants it. Choose among the buttons the gateway offers: **Deny**, **Always Allow**, **Allow Session** or **Approve Once**. The card disappears as soon as the gateway accepts your answer.
 
 - **What each choice covers:** before you click, the card states in plain words what **Allow Session** and **Always Allow** cover for the request on screen (only for the choices offered on that card, and in general terms when the gateway does not specify how wide a rule is):
   - **Deny:** refuses this request. The action does not run and the agent is told not to retry it.
@@ -453,7 +453,7 @@ When an agent needs your consent for a tool, an amber **Approval required** card
   - **Always Allow:** saves the same rule to `command_allowlist` in that agent profile's `config.yaml` (such as `~/.hermes/config.yaml`, or `~/.hermes/profiles/<profile>/config.yaml` for a named profile). From then on every matching request runs without asking in every chat with that agent, also after a restart.
 - **Taking an Always Allow back:** open that agent profile's `config.yaml` and delete the entry from `command_allowlist` (or remove the list to clear all saved permanent approvals). Hermes checks `command_allowlist` on disk on the next approval check, so the change takes effect immediately without restarting the gateway.
 - **One request at a time:** when the agent asks for a second approval while a card is open, the card stays as it is and says **1 more waiting**; the next request appears once the first is settled. An answer only ever counts for the request it was clicked on, and a click in the first moment after a card appears is ignored. Some gateways do not say which request an answer is for; Iris then checks what is waiting and, when it cannot be sure, sends nothing but **Deny**.
-- **What is being changed:** when an agent wants to write to a protected file, such as the instructions it works from, the first line says what would happen, for example *Edit AGENTS.md in …/demo-app: 2 lines added, 1 removed*. When the gateway sends only part of a long change, the line says so instead of giving numbers. The gateway's own explanation is in small type below the change. For a command, the card shows the gateway's description as before.
+- **What is being changed:** when an agent wants to write to a protected file, such as the instructions it works from, the first line says what would happen, for example *Edit AGENTS.md in …/demo-app: 2 lines added, 1 removed*. When the gateway sends only part of a long change, the line says so instead of giving numbers. The gateway's own explanation is in small type below the change. For a command, the card shows the command first and, right under it in color, what the gateway says it would do.
 - **What the agent said** quotes the last thing the agent wrote in this turn before it asked, a few lines at a time; click **more lines below** for the rest. If it wrote no reply but its reasoning is shown in the chat, the card quotes that as **What the agent was thinking**. **The agent gave no reason** means it wrote nothing. These are the agent's own words, not a check by Iris: decide by the command or the change itself. When Iris cannot tell which words belong to the request, for example while a sub-agent works, or when the agent wrote nothing after you steered it, it leaves them out.
 - **Read before you allow:** when the command or the description is longer than its box, the card says how many lines are below. In place of the allow buttons stands **Show the rest (12 lines)**: click it to open the whole text, or, when it does not fit in the window, to move on to the next part. The allow buttons appear once you have reached the end, as a line above says, and ignore a click in their first moment. **Deny** always works.
 - **Reply instead of answering:** while a request waits, the agent cannot read messages. Type your question or correction in the message box and choose:
@@ -461,9 +461,9 @@ When an agent needs your consent for a tool, an amber **Approval required** card
   - **Send after I answer** sends your text without answering the request. Its bubble reads **Steer · waiting for your approval** until the agent can read it.
   - `Enter` does the same as **Deny & send** when you began the message with the request on screen. If the request appeared while you were already writing, `Enter` sends nothing and Iris asks you to choose a button.
   - If the message cannot be sent, nothing is denied and your text stays in the box. If the request had already run out, Iris says that your message was sent and nothing was denied.
-- **Why you are asked** appears when the gateway says which of its rules stopped the command, and which saved approval nearly covered it. It is only shown in the chat the request belongs to.
+- **Why you are asked:** when the gateway says which of its rules stopped the command, and which saved approval nearly covered it, that sentence stands in small type under the request. It is only shown in the chat the request belongs to.
 - **Hidden characters** in a request, which would not show or would change the order of the text, are spelled out as a code such as `U+202E`, with a note. Look twice at a command that has them. **Copy** copies the command exactly as the agent sent it.
-- **Time left:** the agent waits only so long for an answer (five minutes unless your gateway is set otherwise). When the gateway says how long, the card shows the time left in its corner (on a phone, at the buttons), such as `4:12 left`; it turns amber in the last minute.
+- **Time left:** the agent waits only so long for an answer (five minutes unless your gateway is set otherwise). When the gateway says how long, the card shows the time left on its upper edge (on a phone, at the buttons), such as `4:12 left`; it takes the card's color in the last minute.
 - **Expired approvals:** when nobody answers in time, the gateway refuses the action and the agent carries on with the rest of its turn. The card then turns gray and reads **Approval expired** — *Timed out after 5m. The agent continued without running this action.* — with a single **Dismiss** button; the answer buttons are gone. If the agent moves on before the time is up (for example because the request was answered in another app), the card reads **No longer waiting** instead. If you click an answer just as the request runs out and the gateway turns it down, the card says the request already expired or was answered elsewhere and that your choice was not applied. Clicking twice in a row never shows this: the second click of your own answer is ignored quietly. An expired card stays until you dismiss it or the turn ends.
 - **Expired approvals stop counting as waiting:** the top-bar pill, the window title, the session's amber diamond and a Smart Folder's "need approval" note drop them.
 - **Approvals waiting anywhere** are counted in the top bar (**1 Approval Pending**) and in the window title. With one waiting, click the pill to open its session. With more, the pill opens [the waiting list](#the-waiting-list). `Ctrl+Shift+A` always jumps to the session with the least time left; press it again for the next one, until you have seen them all.
@@ -481,7 +481,7 @@ When more than one thing waits for you, the amber count in the top bar opens a l
 
 ### Questions from the agent
 
-On a native connection (local or remote HTTPS) an agent can stop in the middle of a turn to ask you something. An amber card, **The agent has a question**, appears above the message box with the question.
+On a native connection (local or remote HTTPS) an agent can stop in the middle of a turn to ask you something. A peach card, **The agent has a question**, appears above the message box with the question.
 
 - **Answer** by clicking one of the offered answers, or type your own in the box and press `Enter` (or click **Answer**). When several answers can be picked, click each one and then **Answer**.
 - **Skip** lets the agent go on without an answer. It also goes on by itself after the wait shown on the card.
@@ -838,8 +838,11 @@ The workspace rail's first tab is **Environment**, summarizing the active sessio
 **Opening a file.** Click a file in a reply, or use **Open in Artifacts** in the [Files](#files) tab. In a reply, Iris recognises:
 
 - a link to a file, such as `[the guide](docs/sessions.md)`, or a link to a full path;
-- a file path written as code, such as `src/main.ts`, `src/main.ts:12` (the line number is ignored) or a full path. A bare name with no folder, such as `config.json`, stays plain text;
+- a file path written as code, such as `src/main.ts`, `src/main.ts:12` (the line number is ignored) or a full path;
+- a file name alone, such as `config.json`. Iris looks for it in the session's working folder and the folders below it. If several files have that name, it asks which one to open;
 - a file chip (a reply's `MEDIA:` line) for a format listed below. Other chips still open in the file's own app.
+
+All of these are purple pills with an icon for the kind of file. Commands, settings and other values written as code are gray pills, and have nothing to open.
 
 The file opens in the Artifacts tab, opening the rail if it was closed. A path that is not a full path is looked up in the session's working folder. Links to web addresses are unaffected.
 
@@ -1132,7 +1135,7 @@ Right-click shows the actions of what is under the pointer, in an Iris menu. `Sh
 | A message | **Copy message**, **Copy as Markdown** (agent replies), **Quote in reply**, **Save request** ([messages you sent](#saved-requests-and-ideas)), **Fork from here** ([when available](#message-actions-copy-usage-pill-and-fork-from-here)) |
 | Selected text in the conversation | **Copy**, **Quote in reply**, **Ask about this in a new session** (a new session with the same agent, its message starting with the quote) |
 | A code block | **Copy code**, **Send to terminal** (puts the code on the command line of the Terminal tab), **Save as file…**, then the message's items |
-| A file or folder path in a reply | **Reveal in file manager**, followed by the message actions. A web page also has **Open in Artifacts** and **Open in browser** |
+| A file or folder path in a reply | **Reveal in file manager**, followed by the message actions. A web page also has **Open in Artifacts** and **Open in browser**. For a file name without its folder, open the file first: the Artifacts tab has the same actions |
 | A web link | **Open in external browser**, **Copy link** |
 | A picture in the conversation | **Open preview**, **Copy image**, **Copy image address** |
 | An attached file in the conversation | **Open preview**, or **Open** for a file in a reply. A web page has **Open in Artifacts** and **Open in browser** |
