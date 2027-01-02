@@ -839,10 +839,10 @@ The workspace rail's first tab is **Environment**, summarizing the active sessio
 
 - a link to a file, such as `[the guide](docs/sessions.md)`, or a link to a full path;
 - a file path written as code, such as `src/main.ts`, `src/main.ts:12` (the line number is ignored) or a full path;
-- a file name alone, such as `config.json`. Iris looks for it in the session's working folder and the folders below it. If several files have that name, it asks which one to open;
+- a file name alone, such as `config.json`. Iris looks for it in the session's working folder, visible subfolders, and normal dot-folders (such as `.claude/` or `.github/`, while still skipping `.git`, build folders, and secret folders like `.ssh`). When one match sits shallower than deeper copies, clicking opens it directly; if several tie at the same depth, Iris asks which one to open;
 - a file chip (a reply's `MEDIA:` line) for a format listed below. Other chips still open in the file's own app.
 
-All of these are purple pills with an icon for the kind of file. Commands, settings and other values written as code are gray pills, and have nothing to open.
+Iris checks file names and paths against the session's working folder before styling them, so only openable files appear as purple pills with an icon. Example names, deleted files, secret files, commands, settings and other values written as code stay gray pills and have nothing to open.
 
 The file opens in the Artifacts tab, opening the rail if it was closed. A path that is not a full path is looked up in the session's working folder. Links to web addresses are unaffected.
 

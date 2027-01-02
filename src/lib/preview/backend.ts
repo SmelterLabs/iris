@@ -3126,6 +3126,37 @@ const handlers: Record<string, Handler> = {
       }));
     return { status: 'ok', message: null, root: base, entries, truncated: false };
   },
+  check_workspace_files: ({ root, paths }) => {
+    const base = normalizePath(str(root) ?? '');
+    const list = Array.isArray(paths) ? paths : [];
+    const atBase = base ? locate(base) : null;
+    const prefix = atBase?.relative ? `${atBase.relative}/` : '';
+    const sampleKeys = Object.keys(SAMPLE_FILES);
+    return list.map((raw) => {
+      const text = typeof raw === 'string' ? raw.trim() : '';
+      if (!text) return { status: 'missing' };
+      const full = text.startsWith('/') || !base ? text : `${base}/${text}`;
+      const direct = locate(full);
+      if (direct && SAMPLE_FILES[direct.relative] !== undefined) {
+        return { status: 'found', path: text };
+      }
+      if (!text.includes('/') && !text.includes('\\') && atBase) {
+        const lower = text.toLowerCase();
+        const matches = sampleKeys
+          .filter((file) => file.startsWith(prefix) && baseName(file).toLowerCase() === lower)
+          .map((file) => file.slice(prefix.length))
+          .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
+        if (matches.length > 0) {
+          const minDepth = matches[0].split('/').length;
+          const tied = matches.filter((m) => m.split('/').length === minDepth);
+          return tied.length === 1
+            ? { status: 'found', path: tied[0] }
+            : { status: 'ambiguous', paths: matches.slice(0, 8) };
+        }
+      }
+      return { status: 'missing' };
+    });
+  },
   preview_workspace_file: ({ path, base }) => {
     const raw = str(path) ?? '';
     const full = raw.startsWith('/') || !str(base) ? raw : `${normalizePath(str(base)!)}/${raw}`;

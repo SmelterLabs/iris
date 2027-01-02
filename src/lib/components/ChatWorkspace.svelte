@@ -4553,6 +4553,7 @@
                     <ReplyMarkdown
                       text={block.text}
                       agentId={session.agentId}
+                      cwd={session.cwd}
                       streaming={turn.live && turn.outcome === 'running'}
                       onPreview={(subject) => {
                         previewSubject = subject;

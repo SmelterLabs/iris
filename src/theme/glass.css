@@ -959,7 +959,7 @@ select optgroup {
   font: inherit;
 }
 
-.iris-md .iris-file-folder {
+.iris-md .iris-artifact-link .iris-file-folder {
   font-weight: 450;
   opacity: 0.78;
 }

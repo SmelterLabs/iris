@@ -59,6 +59,7 @@
   interface Props {
     agentId: string;
     sessionId: string;
+    cwd?: string | null;
     workers: SubagentState[];
     /** The workers of the run being compared; one that joins while the view is open gets a column. */
     runIds: string[];
@@ -75,6 +76,7 @@
   let {
     agentId,
     sessionId,
+    cwd = null,
     workers,
     runIds,
     firstId = null,
@@ -732,7 +734,7 @@
                   {/if}
                 {/if}
                 {#if answer}
-                  <ReplyMarkdown text={answer} {agentId} {onPreview} />
+                  <ReplyMarkdown text={answer} {agentId} {cwd} {onPreview} />
                   {#if partial}
                     <p class="mt-2 iris-dim" role="status" data-compare-partial>Loading the full answer…</p>
                   {/if}
