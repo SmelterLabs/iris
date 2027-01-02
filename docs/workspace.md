@@ -203,12 +203,25 @@ A file that is on screen, or that is `too_large` or `unsupported`, can be taken 
 | The computer Iris runs on | **Open in browser** (web pages only) and **Reveal in folder** | **Download** |
 | Another host | **Download** | **Download** |
 
-- **Only a click on these buttons runs them.** `open_page_in_browser` is separate from `open_local_media`, which serves the file chips of a chat and keeps refusing web pages (`SAFE_OPENABLE_DOC_EXTS`). Do not call the new command from a link or a chip: a page opened in the browser runs outside the viewer's sandbox.
+- **Only the user's own choice runs them:** these buttons, and for **Open in browser** also [the right-click menu](#right-click-on-a-web-page). `open_page_in_browser` is separate from `open_local_media`, which serves the file chips of a chat and keeps refusing web pages (`SAFE_OPENABLE_DOC_EXTS`). Do not call it from a click on a link or a chip: a page opened in the browser runs outside the viewer's sandbox.
 - **Open in browser** (`open_page_in_browser`) takes `.html` and `.htm` files of a local host, judged on the canonical path, and hands the path to the platform's default handler. It is a desktop command; `iris-web` answers 501.
-- **Reveal in folder** is `open_workspace_folder` with a `selectHostId`, as in the [chat menu](conversation.md#context-menus).
+- **Reveal in folder** is `open_workspace_folder` with a `selectHostId`, as in the [chat menu](#links-in-the-chat).
 - **Download** (`download_workspace_file(agentId, path, base?)` → `{ url, name }`) offers a file of any format and size. The files a preview refuses are refused here too, and the file is streamed from the handle that was checked. The address is a one-hour grant of the [media registry](../TECHNICAL-GUIDE.md#audio-and-video-streaming) that streams the file from disk or through the plugin. It is always sent as an `application/octet-stream` attachment, so a page is never rendered on Iris's own origin. An empty file is refused.
 - `startDownload` in [`saveFile.ts`](../src/lib/saveFile.ts) starts it: a link with `download` in a browser, a hidden frame in the desktop app. There the address is on another origin than the interface, and a link to an answer that is not a download would replace the interface. The desktop app then reports it like [any other download](conversation.md#inline-media-in-replies).
 - A failure is shown in a line under the header until another file is shown.
+
+### Right-click on a web page
+
+`webPageMenuItems` in [`contextMenus/files.ts`](../src/lib/contextMenus/files.ts) gives an `.html` or `.htm` file **Open in Artifacts** and **Open in browser**, from `{ agentId, path, base, local }`. It is empty for any other file and in a browser client, which has only the first of the two.
+
+| Where | How it is added |
+|---|---|
+| A path in a reply; the chip of a `MEDIA:` file; a file the user sent by path | `contextMenus/chat.ts` (`linkedPathItems`, `chat.attachment`). On a chip they replace **Open**. Text that travelled inside the message has no path, so it has only its preview. |
+| A row of **Files** | `fileEntryMenuItems` adds the browser item to the row's own **Open in Artifacts** |
+| A row of **Changes**; a changed file, output or pin in **Environment** | `use:menuTarget={webPageMenu(…)}`. A deleted file has no menu. |
+
+- **Open in browser** is dimmed, with the reason, for a file on another computer and for a relative path without a folder. For a pin of another agent the rail does not know the host, so the item stays on and `open_page_in_browser` refuses a remote one.
+- A refusal or failure is shown where the menu was (`reportMenuProblem`).
 
 ### Reading a file (`preview_workspace_file`)
 
@@ -274,7 +287,7 @@ The file tree of the folder the session on screen works in. Source: [`fileExplor
 - **Rows.** `role="tree"` with `treeitem` rows, `aria-level`, `aria-expanded` and one tab stop. `↑`/`↓`/`Home`/`End` move; `→`/`←` expand and collapse; `Enter` or `Space` activates; `Shift+F10` or the menu key opens the row menu. Activating a folder toggles it. Activating a file with a known viewer (`isArtifactPreviewable`) opens it in Artifacts. Activating an unknown file kind only selects it.
 - **Virtual windowing** (`fileExplorerWindow.ts`): tree and filter lists at or below `FILE_EXPLORER_VIRTUAL_THRESHOLD` (80 rows) render directly with zero spacers; larger lists mount only the visible viewport slice plus 12-row overscan with `aria-hidden` top/bottom spacers and lazy-mounted desktop hover actions (phone kebab buttons remain mounted on visible rows), keeping keyboard navigation (`↑`/`↓`/`Home`/`End`) working across the full logical list.
 - **Row buttons** (on hover or focus): **Open in Artifacts** (only for files that are not `unsupported`; an unknown kind is tried as text), **Attach to chat** (disabled with no chat, tooltip "Open a chat to attach files"), and **Copy relative path**.
-- **Context menu:** the shared right-click menu, with the items of `fileEntryMenuItems` in `contextMenus/files.ts`: **Open in Artifacts** (files), **Attach to chat**, **Copy path**, **Copy relative path**, **Show only this folder** (folders) and **Reveal in file manager** (the folder itself, or the folder a file is in). The tab does not rename or delete files, so the menu has no such items.
+- **Context menu:** the shared right-click menu, with the items of `fileEntryMenuItems` in `contextMenus/files.ts`: **Open in Artifacts** (files), **Open in browser** ([web pages](#right-click-on-a-web-page)), **Attach to chat**, **Copy path**, **Copy relative path**, **Show only this folder** (folders) and **Reveal in file manager** (the folder itself, or the folder a file is in). The tab does not rename or delete files, so the menu has no such items.
 - **Open in Artifacts** calls `openInArtifacts({ path, agentId, base: null })` with the entry's full host path.
 - **Attach to chat** sends one `RailAttachment` `{ path: relative, name, kind, size, hostPath }`. The file or folder becomes a reference chip; nothing is copied or uploaded.
 - A short status line confirms copies and attachments, for example "Copied the relative path".
@@ -500,7 +513,7 @@ Run the project gates listed under [Verification](../TECHNICAL-GUIDE.md#verifica
 | Area | Frontend (Vitest) | Rust (`cargo test`) | Plugin (pytest) |
 |---|---|---|---|
 | Frame | `rightRail.test.ts`, `rightRailFrame.svelte.test.ts` | `config::tests` (ui round trip of `rightRail*`) | — |
-| Artifacts | `projectPins.test.ts`, `projectPins.svelte.test.ts` (another chat and a restart), `fileComments.test.ts`, `artifactComments.svelte.test.ts`, `artifacts.test.ts`, `artifactPreviewWindow.test.ts`, `artifactRender.test.ts`, `artifactViewerTab.svelte.test.ts`, `artifactProgressivePreview.svelte.test.ts`, `saveFile.test.ts`, `markdown.test.ts`, `replyMarkdown.svelte.test.ts` | `workspace_files::tests` (classification, relative paths, network and malformed paths, secrets directly, via `..` and via links, missing, the limit of each class, binary, remote classification, remote display paths, large pages and downloads through a current and an older plugin, what opens in the browser), `web_server::tests` (a 25 MB page and a larger download over HTTP) | `test_file_preview.py` |
+| Artifacts | `webPageMenus.svelte.test.ts`, `projectPins.test.ts`, `projectPins.svelte.test.ts` (another chat and a restart), `fileComments.test.ts`, `artifactComments.svelte.test.ts`, `artifacts.test.ts`, `artifactPreviewWindow.test.ts`, `artifactRender.test.ts`, `artifactViewerTab.svelte.test.ts`, `artifactProgressivePreview.svelte.test.ts`, `saveFile.test.ts`, `markdown.test.ts`, `replyMarkdown.svelte.test.ts` | `workspace_files::tests` (classification, relative paths, network and malformed paths, secrets directly, via `..` and via links, missing, the limit of each class, binary, remote classification, remote display paths, large pages and downloads through a current and an older plugin, what opens in the browser), `web_server::tests` (a 25 MB page and a larger download over HTTP) | `test_file_preview.py` |
 | Files | `fileExplorer.test.ts`, `fileExplorerTab.svelte.test.ts` | `workspace_files::tests` (listing order, hidden names, limit, unsafe paths, links to refused folders, porcelain parsing, real repository status, remote answers, file-manager argument) | `test_file_tree.py` |
 | Files that are never shown | — | `secret_files::tests` (the lists of both languages, names, git storage, Hermes homes, Iris's own files, links put in place meanwhile, pipes, attachments) | `test_secret_files.py` |
 | Links that lead to another computer | `projectFolder.test.ts` (the message) | `local_links::tests` (spellings, local links compared with what Windows says, every route above, git files; Windows only) | `test_local_links.py` (the same, turns and stopping git) |

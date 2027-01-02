@@ -6,6 +6,8 @@
     openInArtifacts,
     shelfFor,
   } from '../artifacts';
+  import { menuTarget } from '../contextMenu.svelte';
+  import { webPageMenu } from '../contextMenus/files';
   import { describeContextUsage } from '../contextUsage';
   import { changesApi, type ChangesApi } from '../changesIpc';
   import {
@@ -196,6 +198,12 @@
       agentId: session.agentId,
     });
   }
+
+  // A plain value: the context is replaced with every piece of a streaming reply.
+  const isLocal = $derived(context.sessionIsLocal !== false);
+  /** Right-click on a file. Whether another agent's file is on this computer, the backend decides. */
+  const pageMenu = (owner: string, path: string, base: string | null) =>
+    webPageMenu({ agentId: owner, path, base, local: owner !== agentId || isLocal });
 
   function openChangedFile(row: SessionChangeRow) {
     if (!session) return;
@@ -409,6 +417,7 @@
                       class="iris-wash-hover iris-focus-ring min-w-0 flex-1 rounded-md px-1.5 py-1 text-left text-scaled-[11px]"
                       title={pin.path}
                       onclick={() => openPin(pin)}
+                      use:menuTarget={pageMenu(pin.agentId, pin.path, null)}
                     >
                       <span class="flex items-center justify-between gap-2">
                         <span class="truncate {gone ? 'iris-muted' : 'iris-text'}">{name}</span>
@@ -542,6 +551,9 @@
                     class="iris-wash-hover iris-focus-ring flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-scaled-[11px]"
                     data-env-changed-file={row.path}
                     onclick={() => openChangedFile(row)}
+                    use:menuTarget={row.action === 'deleted' || row.gitFile?.kind === 'deleted'
+                      ? null
+                      : pageMenu(agentId ?? '', row.openPath, row.openBase)}
                   >
                     <span class="truncate font-mono iris-text" title={row.path}>{row.path}</span>
                     <span class="shrink-0 font-mono text-scaled-[10px] iris-dim">
@@ -591,6 +603,7 @@
                     type="button"
                     class="iris-wash-hover iris-focus-ring flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-scaled-[11px]"
                     onclick={() => openDocInArtifacts(item.path)}
+                    use:menuTarget={pageMenu(item.agentId, item.path, item.base)}
                   >
                     <span class="truncate font-mono iris-text">{item.name}</span>
                     <span class="shrink-0 text-scaled-[10px] iris-dim">{item.format.label}</span>

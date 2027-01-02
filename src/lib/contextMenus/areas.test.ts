@@ -33,6 +33,7 @@ describe('a file or folder of the Files tab', () => {
   });
   const input = (overrides: Partial<FileEntryMenuInput> = {}): FileEntryMenuInput => ({
     kind: 'file',
+    location: { agentId: 'agent-alpha', path: '/workspace/demo-app/README.md', base: null, local: true },
     canOpen: true,
     canAttach: true,
     canReveal: true,

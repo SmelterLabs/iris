@@ -116,6 +116,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Keyboard** — Shift+F10 or the context-menu key opens it; arrows, Home, End, Enter and Esc operate it.
 - **Messages and selections** — copy a message as text or Markdown, quote into the reply, save a sent message as a request, fork from a message, ask about a selection in a new session.
 - **Code, links, pictures and attachments** — Copy code; open a link in your browser, or copy it; preview or copy a picture.
+- **Web pages** — an HTML file in a reply, a sent message, Files, Changes or Environment [opens in Artifacts or in the default browser](docs/workspace.md#right-click-on-a-web-page).
 - **Text fields** — Cut, Copy, Paste and Select all; the message box adds plain-text paste and the attach shortcuts.
 - **Sessions and agent chips** — the session actions; a new session with an agent, the agent filter and its settings.
 - **Projects** — from a project heading: new session, rename in place, change folder, open the folder in Files, collapse the others, remove the project; a heading that is only a folder name can be removed from the sidebar.
@@ -523,7 +524,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Hidden items toggle** — `.git`, `node_modules`, `target`, `__pycache__` and system-hidden files appear on demand.
 - **Whole-folder filter** — Multi-word name search across the folder (up to 200 matches), skipping dependency and build folders.
 - **Git status dots** — Modified, added and untracked markers on files and their folders.
-- **Row actions** — Open in Artifacts, Attach to chat, Copy relative path and Copy full path.
+- **Row actions** — Open in Artifacts, Open in browser (web pages), Attach to chat, Copy relative path and Copy full path.
 - **Open in the file manager** — Explorer, Finder or xdg-open for local folders in the desktop app.
 - **Keyboard tree navigation** — Arrow keys, `Home`/`End`, `Enter`/`Space` and `Shift+F10` row menu.
 - **Remote host listing** — Folders on another computer listed through the bridge plugin.
