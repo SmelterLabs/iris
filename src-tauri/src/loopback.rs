@@ -657,12 +657,195 @@ pub(crate) fn pinned_probe_client(
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use std::io;
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+    use tokio::net::{TcpListener, TcpSocket};
+
+    const MAX_BIND_ATTEMPTS: usize = 64;
+
+    /// Keeps a loopback `(ip, port)` reserved against parallel ephemeral binds while ensuring
+    /// any `connect()` attempt to `(ip, port)` immediately fails with `ConnectionRefused`.
+    ///
+    /// On Windows and Linux, a bound-but-not-listening `TcpSocket` achieves both directly.
+    /// On macOS (XNU), `tcp_input` silently drops SYNs to a bound `TCPS_CLOSED` socket instead of
+    /// sending RST, causing `connect()` to hang until `ETIMEDOUT`. Connecting the bound socket to
+    /// a temporary local peer and holding the established pair open (without a listener) keeps
+    /// the port occupied in the kernel port table so ephemeral binds skip it, while any new
+    /// `connect()` to `(ip, port)` receives an immediate TCP RST (`ECONNREFUSED`).
+    pub(crate) struct PortGuard {
+        #[cfg(not(target_os = "macos"))]
+        _socket: TcpSocket,
+        #[cfg(target_os = "macos")]
+        _pair: (tokio::net::TcpStream, tokio::net::TcpStream),
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn bind_unlistening_v4(port: u16) -> io::Result<TcpSocket> {
+        let sock = TcpSocket::new_v4()?;
+        sock.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
+        Ok(sock)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    async fn bind_closed_guard(addr: SocketAddr) -> io::Result<(u16, PortGuard)> {
+        let sock = match addr {
+            SocketAddr::V4(_) => TcpSocket::new_v4()?,
+            SocketAddr::V6(_) => TcpSocket::new_v6()?,
+        };
+        sock.bind(addr)?;
+        let port = sock.local_addr()?.port();
+        Ok((port, PortGuard { _socket: sock }))
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn bind_closed_guard(addr: SocketAddr) -> io::Result<(u16, PortGuard)> {
+        let (sock, peer_bind) = match addr {
+            SocketAddr::V4(_) => (
+                TcpSocket::new_v4()?,
+                SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            ),
+            SocketAddr::V6(_) => (
+                TcpSocket::new_v6()?,
+                SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+            ),
+        };
+        sock.bind(addr)?;
+        let port = sock.local_addr()?.port();
+        let peer_listener = TcpListener::bind(peer_bind).await?;
+        let peer_addr = peer_listener.local_addr()?;
+        let (client, (server, _)) =
+            tokio::try_join!(sock.connect(peer_addr), peer_listener.accept())?;
+        drop(peer_listener);
+        Ok((port, PortGuard { _pair: (client, server) }))
+    }
+
+    fn is_port_unavailable(err: &io::Error) -> bool {
+        matches!(err.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied)
+    }
+
+    /// Holds an ephemeral port reserved on both `127.0.0.1` and `[::1]` without listening on it.
+    /// Any connect attempt receives `ConnectionRefused` (and on Windows the TCP tables report
+    /// neither family as `LISTEN`), while parallel tests cannot steal the port.
+    pub(crate) struct ClosedLoopbackPort {
+        port: u16,
+        _v4_guard: PortGuard,
+        _v6_guard: Option<PortGuard>,
+    }
+
+    impl ClosedLoopbackPort {
+        pub(crate) async fn reserve() -> Self {
+            for _ in 0..MAX_BIND_ATTEMPTS {
+                let (port, v4_guard) =
+                    bind_closed_guard(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                        .await
+                        .expect("reserve closed IPv4 loopback port");
+                match bind_closed_guard(SocketAddr::from((Ipv6Addr::LOCALHOST, port))).await {
+                    Ok((_, v6_guard)) => {
+                        return Self {
+                            port,
+                            _v4_guard: v4_guard,
+                            _v6_guard: Some(v6_guard),
+                        };
+                    }
+                    Err(err) if is_port_unavailable(&err) => continue,
+                    Err(_) => {
+                        return Self {
+                            port,
+                            _v4_guard: v4_guard,
+                            _v6_guard: None,
+                        };
+                    }
+                }
+            }
+            panic!("failed to reserve a loopback port closed on both IPv4 and IPv6");
+        }
+
+        pub(crate) fn port(&self) -> u16 {
+            self.port
+        }
+
+        pub(crate) fn v4_addr(&self) -> SocketAddr {
+            SocketAddr::from((Ipv4Addr::LOCALHOST, self.port))
+        }
+    }
+
+    /// A loopback `TcpListener` on one address family whose peer loopback family (`[::1]` or
+    /// `127.0.0.1`) is held non-listening on the same port so parallel tests cannot collide on
+    /// `localhost:<port>`.
+    pub(crate) struct ExclusiveLoopbackListener {
+        listener: TcpListener,
+        peer_guard: Option<PortGuard>,
+    }
+
+    impl ExclusiveLoopbackListener {
+        pub(crate) async fn bind_v4() -> Self {
+            Self::bind_v4_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await
+        }
+
+        pub(crate) async fn bind_v4_unspecified() -> Self {
+            Self::bind_v4_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))).await
+        }
+
+        async fn bind_v4_addr(addr: SocketAddr) -> Self {
+            for _ in 0..MAX_BIND_ATTEMPTS {
+                let listener = TcpListener::bind(addr).await.expect("bind IPv4 listener");
+                let port = listener.local_addr().expect("IPv4 local_addr").port();
+                match bind_closed_guard(SocketAddr::from((Ipv6Addr::LOCALHOST, port))).await {
+                    Ok((_, v6_guard)) => {
+                        return Self {
+                            listener,
+                            peer_guard: Some(v6_guard),
+                        };
+                    }
+                    Err(err) if is_port_unavailable(&err) => continue,
+                    Err(_) => {
+                        return Self {
+                            listener,
+                            peer_guard: None,
+                        };
+                    }
+                }
+            }
+            panic!("failed to bind an IPv4 listener with an uncontested IPv6 loopback port");
+        }
+
+        pub(crate) async fn bind_v6() -> Option<Self> {
+            for _ in 0..MAX_BIND_ATTEMPTS {
+                let listener = TcpListener::bind("[::1]:0").await.ok()?;
+                let port = listener.local_addr().ok()?.port();
+                match bind_closed_guard(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).await {
+                    Ok((_, v4_guard)) => {
+                        return Some(Self {
+                            listener,
+                            peer_guard: Some(v4_guard),
+                        });
+                    }
+                    Err(err) if is_port_unavailable(&err) => continue,
+                    Err(err) => panic!("unexpected IPv4 loopback guard bind failure: {err}"),
+                }
+            }
+            panic!("failed to bind an IPv6 listener with an uncontested IPv4 loopback port");
+        }
+
+        pub(crate) fn port(&self) -> u16 {
+            self.listener.local_addr().expect("listener local_addr").port()
+        }
+
+        pub(crate) fn into_parts(self) -> (TcpListener, Option<PortGuard>) {
+            (self.listener, self.peer_guard)
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use super::test_support::{ClosedLoopbackPort, ExclusiveLoopbackListener, PortGuard};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpSocket};
 
     fn encode_v4_table(rows: &[(u32, Ipv4Addr, u16)]) -> Vec<u32> {
         let mut words = Vec::with_capacity(1 + rows.len() * V4_ROW_WORDS);
@@ -768,17 +951,80 @@ mod tests {
         assert!(fetch_table_with_retry(16, |_, _| 5).is_none());
     }
 
-    async fn reserve_unused_port() -> u16 {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        port
+    async fn read_http_head(sock: &mut TcpStream) -> io::Result<Vec<u8>> {
+        let mut buf = Vec::with_capacity(512);
+        let mut chunk = [0u8; 1024];
+        while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < 16 * 1024 {
+            let n = sock.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        Ok(buf)
+    }
+
+    struct TestHttpServer {
+        task: tokio::task::JoinHandle<()>,
+        requests: Arc<AtomicUsize>,
+        _peer_guard: Option<PortGuard>,
+    }
+
+    impl TestHttpServer {
+        fn requests(&self) -> usize {
+            self.requests.load(Ordering::Relaxed)
+        }
+    }
+
+    impl Drop for TestHttpServer {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    fn spawn_http_server(
+        listener: TcpListener,
+        peer_guard: Option<PortGuard>,
+        response: String,
+    ) -> TestHttpServer {
+        let response: Arc<[u8]> = response.into_bytes().into();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&requests);
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let response = Arc::clone(&response);
+                let counter = Arc::clone(&counter);
+                tokio::spawn(async move {
+                    if read_http_head(&mut sock).await.is_ok() {
+                        counter.fetch_add(1, Ordering::Relaxed);
+                        let _ = sock.write_all(&response).await;
+                        let _ = sock.shutdown().await;
+                    }
+                });
+            }
+        });
+        TestHttpServer {
+            task,
+            requests,
+            _peer_guard: peer_guard,
+        }
+    }
+
+    fn ok_json_response(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
     }
 
     #[tokio::test]
     async fn probe_port_and_conflict_avoid_refused_connects_and_detect_v4_and_v6() {
         // Closed port
-        let closed_port = reserve_unused_port().await;
+        let closed = ClosedLoopbackPort::reserve().await;
+        let closed_port = closed.port();
         let closed_count = Arc::new(AtomicUsize::new(0));
         let (p4, p6, any) = TEST_CONNECT_COUNT
             .scope(closed_count.clone(), async {
@@ -797,10 +1043,11 @@ mod tests {
             0,
             "Windows TCP table pre-check must skip refused connects on closed loopback ports"
         );
+        drop(closed);
 
         // IPv4-only listener
-        let v4_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let v4_port = v4_listener.local_addr().unwrap().port();
+        let v4_listener = ExclusiveLoopbackListener::bind_v4().await;
+        let v4_port = v4_listener.port();
         let v4_count = Arc::new(AtomicUsize::new(0));
         let (v4_open, v4_conflict) = TEST_CONNECT_COUNT
             .scope(v4_count.clone(), async {
@@ -820,8 +1067,8 @@ mod tests {
         drop(v4_listener);
 
         // IPv6-only listener (skip only if host OS has no IPv6 loopback)
-        if let Ok(v6_listener) = TcpListener::bind("[::1]:0").await {
-            let v6_port = v6_listener.local_addr().unwrap().port();
+        if let Some(v6_listener) = ExclusiveLoopbackListener::bind_v6().await {
+            let v6_port = v6_listener.port();
             let v6_count = Arc::new(AtomicUsize::new(0));
             let (v6_open, v6_conflict) = TEST_CONNECT_COUNT
                 .scope(v6_count.clone(), async {
@@ -845,8 +1092,8 @@ mod tests {
     #[tokio::test]
     async fn connect_loopback_reaches_v4_only_v6_only_and_fails_closed_fast() {
         // IPv4-only localhost
-        let v4_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let v4_port = v4_listener.local_addr().unwrap().port();
+        let v4_listener = ExclusiveLoopbackListener::bind_v4().await;
+        let v4_port = v4_listener.port();
         let v4_count = Arc::new(AtomicUsize::new(0));
         let stream = TEST_CONNECT_COUNT
             .scope(v4_count.clone(), connect_loopback(&format!("localhost:{v4_port}")))
@@ -859,8 +1106,8 @@ mod tests {
         drop(v4_listener);
 
         // IPv6-only localhost
-        if let Ok(v6_listener) = TcpListener::bind("[::1]:0").await {
-            let v6_port = v6_listener.local_addr().unwrap().port();
+        if let Some(v6_listener) = ExclusiveLoopbackListener::bind_v6().await {
+            let v6_port = v6_listener.port();
             let v6_count = Arc::new(AtomicUsize::new(0));
             let stream = TEST_CONNECT_COUNT
                 .scope(v6_count.clone(), connect_loopback(&format!("localhost:{v6_port}")))
@@ -874,7 +1121,8 @@ mod tests {
         }
 
         // Closed localhost
-        let closed_port = reserve_unused_port().await;
+        let closed = ClosedLoopbackPort::reserve().await;
+        let closed_port = closed.port();
         let closed_count = Arc::new(AtomicUsize::new(0));
         let err = TEST_CONNECT_COUNT
             .scope(closed_count.clone(), connect_loopback(&format!("localhost:{closed_port}")))
@@ -883,21 +1131,7 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::ConnectionRefused);
         #[cfg(windows)]
         assert_eq!(closed_count.load(Ordering::Relaxed), 0);
-    }
-
-    async fn serve_one_ok(listener: TcpListener) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(async move {
-            if let Ok((mut sock, _)) = listener.accept().await {
-                let mut buf = [0u8; 2048];
-                let _ = sock.read(&mut buf).await;
-                let body = "{\"status\":\"ok\"}";
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-            }
-        })
+        drop(closed);
     }
 
     #[tokio::test]
@@ -911,8 +1145,8 @@ mod tests {
         .unwrap();
 
         // IPv4-only server
-        let v4_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let v4_port = v4_listener.local_addr().unwrap().port();
+        let v4_listener = ExclusiveLoopbackListener::bind_v4().await;
+        let v4_port = v4_listener.port();
         #[cfg(windows)]
         assert_eq!(
             resolve_localhost_target(Some(v4_port), true),
@@ -921,16 +1155,18 @@ mod tests {
                 SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
             ])
         );
-        let server = serve_one_ok(v4_listener).await;
+        let (listener, guard) = v4_listener.into_parts();
+        let server = spawn_http_server(listener, guard, ok_json_response("{\"status\":\"ok\"}"));
         let resp = send(client.get(format!("http://localhost:{v4_port}/health")))
             .await
             .expect("reqwest should reach IPv4-only localhost");
         assert_eq!(resp.status(), 200);
-        server.await.unwrap();
+        assert_eq!(server.requests(), 1);
+        drop(server);
 
         // IPv6-only server
-        if let Ok(v6_listener) = TcpListener::bind("[::1]:0").await {
-            let v6_port = v6_listener.local_addr().unwrap().port();
+        if let Some(v6_listener) = ExclusiveLoopbackListener::bind_v6().await {
+            let v6_port = v6_listener.port();
             #[cfg(windows)]
             assert_eq!(
                 resolve_localhost_target(Some(v6_port), true),
@@ -939,26 +1175,31 @@ mod tests {
                     SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
                 ])
             );
-            let server = serve_one_ok(v6_listener).await;
+            let (listener, guard) = v6_listener.into_parts();
+            let server = spawn_http_server(listener, guard, ok_json_response("{\"status\":\"ok\"}"));
             let resp = send(client.get(format!("http://localhost:{v6_port}/health")))
                 .await
                 .expect("reqwest should reach IPv6-only localhost");
             assert_eq!(resp.status(), 200);
-            server.await.unwrap();
+            assert_eq!(server.requests(), 1);
+            drop(server);
         }
 
         // Wildcard IPv4 server (0.0.0.0)
-        let any4_listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
-        let any4_port = any4_listener.local_addr().unwrap().port();
-        let server = serve_one_ok(any4_listener).await;
+        let any4_listener = ExclusiveLoopbackListener::bind_v4_unspecified().await;
+        let any4_port = any4_listener.port();
+        let (listener, guard) = any4_listener.into_parts();
+        let server = spawn_http_server(listener, guard, ok_json_response("{\"status\":\"ok\"}"));
         let resp = send(client.get(format!("http://localhost:{any4_port}/health")))
             .await
             .expect("reqwest should reach 0.0.0.0 listener via localhost");
         assert_eq!(resp.status(), 200);
-        server.await.unwrap();
+        assert_eq!(server.requests(), 1);
+        drop(server);
 
         // Closed port preserves connect error fidelity and skips refused SYN waits when direct.
-        let closed_port = reserve_unused_port().await;
+        let closed = ClosedLoopbackPort::reserve().await;
+        let closed_port = closed.port();
         #[cfg(windows)]
         {
             assert_eq!(
@@ -1002,12 +1243,17 @@ mod tests {
             cur = src.source();
         }
         assert_eq!(leaf_kind, Some(io::ErrorKind::ConnectionRefused));
+        drop(closed);
     }
 
     #[cfg(windows)]
     #[tokio::test]
     async fn windows_tcp_table_sees_freshly_bound_listeners_immediately() {
-        for _ in 0..25 {
+        let mut verified = 0usize;
+        for _ in 0..100 {
+            if verified == 25 {
+                break;
+            }
             let v4 = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let p4 = v4.local_addr().unwrap().port();
             assert_eq!(
@@ -1015,28 +1261,19 @@ mod tests {
                 Some(true)
             );
             drop(v4);
+            // Re-claim the port with a bound, non-listening socket before asserting `Some(false)`
+            // so a parallel test grabbing `p4` in the drop window cannot race the table read.
+            let Ok(guard) = test_support::bind_unlistening_v4(p4) else {
+                continue;
+            };
             assert_eq!(
                 tcp_table_may_listen(SocketAddr::from((Ipv4Addr::LOCALHOST, p4))),
                 Some(false)
             );
+            drop(guard);
+            verified += 1;
         }
-    }
-
-    async fn serve_n_ok(listener: TcpListener, count: usize) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(async move {
-            for _ in 0..count {
-                if let Ok((mut sock, _)) = listener.accept().await {
-                    let mut buf = [0u8; 4096];
-                    let _ = sock.read(&mut buf).await;
-                    let body = "{\"status\":\"ok\",\"version\":\"1.0.0\"}";
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = sock.write_all(resp.as_bytes()).await;
-                }
-            }
-        })
+        assert_eq!(verified, 25, "expected 25 completed listener-drop checks");
     }
 
     #[tokio::test]
@@ -1057,16 +1294,21 @@ mod tests {
         .unwrap();
         let gateway = GatewayClient::new(Arc::new(MemorySecretStore::new()));
 
-        let mut listeners = vec![TcpListener::bind("127.0.0.1:0").await.unwrap()];
-        if let Ok(v6) = TcpListener::bind("[::1]:0").await {
+        let mut listeners = vec![ExclusiveLoopbackListener::bind_v4().await];
+        if let Some(v6) = ExclusiveLoopbackListener::bind_v6().await {
             listeners.push(v6);
         }
-        for listener in listeners {
-            let port = listener.local_addr().unwrap().port();
+        for bound in listeners {
+            let port = bound.port();
             let base = format!("http://localhost:{port}");
             // probe_connection makes 2 requests (/health + /health/detailed),
             // probe_sandbox makes 1, GatewayClient::host_health makes 1 => 4 total.
-            let server = serve_n_ok(listener, 4).await;
+            let (listener, guard) = bound.into_parts();
+            let server = spawn_http_server(
+                listener,
+                guard,
+                ok_json_response("{\"status\":\"ok\",\"version\":\"1.0.0\"}"),
+            );
             let conn = probe_connection(&client, &base, None).await;
             assert_eq!(conn.outcome, ConnectionOutcome::Healthy, "failed for {base}: {conn:?}");
             let sb = probe_sandbox(&base, None).await;
@@ -1084,11 +1326,13 @@ mod tests {
             }];
             let health = gateway.host_health(&cfg, "host-local").await;
             assert!(health.online, "gateway health offline for {base}: {health:?}");
-            server.await.unwrap();
+            assert_eq!(server.requests(), 4, "unexpected request count for {base}");
+            drop(server);
         }
 
         // Closed localhost port must fail cleanly with Unreachable / offline.
-        let closed_port = reserve_unused_port().await;
+        let closed = ClosedLoopbackPort::reserve().await;
+        let closed_port = closed.port();
         let closed_base = format!("http://localhost:{closed_port}");
         let conn = probe_connection(&client, &closed_base, None).await;
         assert_eq!(conn.outcome, ConnectionOutcome::Unreachable);
@@ -1109,6 +1353,7 @@ mod tests {
         let health = gateway.host_health(&cfg, "host-local").await;
         assert!(!health.online);
         assert_eq!(health.status, "offline");
+        drop(closed);
     }
 
     #[test]
@@ -1244,7 +1489,7 @@ mod tests {
                     live_addrs,
                     vec![SocketAddr::from((Ipv4Addr::LOCALHOST, local_port))]
                 );
-                let server = serve_one_ok(local_listener).await;
+                let server = spawn_http_server(local_listener, None, ok_json_response("{\"status\":\"ok\"}"));
                 let client = pinned_probe_client(
                     &live_url,
                     live_addrs,
@@ -1256,7 +1501,8 @@ mod tests {
                 .unwrap();
                 let resp = client.get(live_url).send().await.unwrap();
                 assert_eq!(resp.status(), 200);
-                server.await.unwrap();
+                assert_eq!(server.requests(), 1);
+                drop(server);
             })
             .await;
     }
@@ -1272,30 +1518,23 @@ mod tests {
         let redirect_to_blocked = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let blocked_port = redirect_to_blocked.local_addr().unwrap().port();
 
-        async fn serve_redirect(listener: TcpListener, location: String) -> tokio::task::JoinHandle<()> {
-            tokio::spawn(async move {
-                if let Ok((mut sock, _)) = listener.accept().await {
-                    let mut buf = [0u8; 2048];
-                    let _ = sock.read(&mut buf).await;
-                    let resp = format!(
-                        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    );
-                    let _ = sock.write_all(resp.as_bytes()).await;
-                }
-            })
-        }
+        let redirect_response = |location: String| {
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+        };
 
-        let target_srv = serve_one_ok(target_listener).await;
-        let mixed_srv = serve_redirect(
+        let target_srv = spawn_http_server(target_listener, None, ok_json_response("{\"status\":\"ok\"}"));
+        let mixed_srv = spawn_http_server(
             redirect_to_mixed,
-            format!("http://mixed-hop.local:{target_port}/app"),
-        )
-        .await;
-        let blocked_srv = serve_redirect(
+            None,
+            redirect_response(format!("http://mixed-hop.local:{target_port}/app")),
+        );
+        let blocked_srv = spawn_http_server(
             redirect_to_blocked,
-            "http://blocked-hop.local:80/secret".to_string(),
-        )
-        .await;
+            None,
+            redirect_response("http://blocked-hop.local:80/secret".to_string()),
+        );
 
         let link_local: IpAddr = "fe80::1".parse().unwrap();
         let metadata: IpAddr = "169.254.169.254".parse().unwrap();
@@ -1323,8 +1562,69 @@ mod tests {
             })
             .await;
 
-        target_srv.await.unwrap();
-        mixed_srv.await.unwrap();
-        blocked_srv.await.unwrap();
+        assert_eq!(target_srv.requests(), 1);
+        assert_eq!(mixed_srv.requests(), 1);
+        assert_eq!(blocked_srv.requests(), 1);
+    }
+
+    #[tokio::test]
+    async fn exclusive_loopback_guards_block_peer_family_port_collisions() {
+        let closed = ClosedLoopbackPort::reserve().await;
+        let closed_v4 = TcpSocket::new_v4().unwrap().bind(closed.v4_addr());
+        assert_eq!(closed_v4.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let listener_v4 = TcpListener::bind(closed.v4_addr()).await;
+            assert_eq!(listener_v4.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        }
+        #[cfg(not(windows))]
+        {
+            let conn = timeout(Duration::from_secs(1), TcpStream::connect(closed.v4_addr()))
+                .await
+                .expect("closed IPv4 guard must refuse immediately rather than time out");
+            assert_eq!(conn.unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+        }
+        #[cfg(windows)]
+        assert_eq!(listening_families(closed.port()), Some((false, false)));
+        drop(closed);
+
+        if let Some(v6) = ExclusiveLoopbackListener::bind_v6().await {
+            let v6_port = v6.port();
+            let v4_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, v6_port));
+            let v4_collision = TcpSocket::new_v4().unwrap().bind(v4_addr);
+            assert_eq!(v4_collision.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+            #[cfg(not(target_os = "macos"))]
+            assert_eq!(TcpListener::bind(v4_addr).await.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+            #[cfg(not(windows))]
+            {
+                let conn = timeout(Duration::from_secs(1), TcpStream::connect(v4_addr))
+                    .await
+                    .expect("guarded IPv4 peer port must refuse immediately rather than time out");
+                assert_eq!(conn.unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+            }
+            #[cfg(windows)]
+            assert_eq!(listening_families(v6_port), Some((false, true)));
+            drop(v6);
+        }
+
+        let v4 = ExclusiveLoopbackListener::bind_v4().await;
+        let v4_port = v4.port();
+        if TcpListener::bind("[::1]:0").await.is_ok() {
+            let v6_addr = SocketAddr::from((Ipv6Addr::LOCALHOST, v4_port));
+            let v6_collision = TcpSocket::new_v6().unwrap().bind(v6_addr);
+            assert_eq!(v6_collision.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+            #[cfg(not(target_os = "macos"))]
+            assert_eq!(TcpListener::bind(v6_addr).await.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+            #[cfg(not(windows))]
+            {
+                let conn = timeout(Duration::from_secs(1), TcpStream::connect(v6_addr))
+                    .await
+                    .expect("guarded IPv6 peer port must refuse immediately rather than time out");
+                assert_eq!(conn.unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+            }
+        }
+        #[cfg(windows)]
+        assert_eq!(listening_families(v4_port), Some((true, false)));
+        drop(v4);
     }
 }

@@ -802,13 +802,13 @@ mod tests {
         assert_eq!(missing.status, FolderStatus::Unreachable);
         assert!(missing.message.unwrap().contains("No access token"));
 
-        // Bind and drop a listener to get a port with nothing listening on it.
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        drop(listener);
+        // Hold a bound, non-listening loopback port so parallel tests cannot steal it.
+        let closed = crate::loopback::test_support::ClosedLoopbackPort::reserve().await;
+        let addr = closed.v4_addr();
         let (client, cfg) = remote_setup(&format!("http://{addr}"), TOKEN);
         let offline = fetch_remote_folder(&client, &cfg, "host-remote", "/workspace", false, true).await;
         assert_eq!(offline.status, FolderStatus::Unreachable);
+        drop(closed);
     }
 
     #[tokio::test]

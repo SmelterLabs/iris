@@ -1400,14 +1400,14 @@ mod tests {
         assert_eq!(result.display_mode, None);
         assert_eq!(result.http_status, Some(502));
 
-        // Bind and drop a listener to get a port with nothing listening on it.
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        drop(listener);
+        // Hold a bound, non-listening loopback port so parallel tests cannot steal it.
+        let closed = crate::loopback::test_support::ClosedLoopbackPort::reserve().await;
+        let addr = closed.v4_addr();
         let result = probe_sandbox(&format!("http://{addr}/"), IRIS).await;
         assert_eq!(result.outcome, SandboxProbeOutcome::Unreachable);
         assert_eq!(result.display_mode, None);
         assert!(result.latency_ms.is_none());
+        drop(closed);
 
         let result = probe_sandbox("file:///workspace/demo-app/index.html", IRIS).await;
         assert_eq!(result.outcome, SandboxProbeOutcome::InvalidUrl);
@@ -1466,13 +1466,13 @@ mod tests {
         assert_eq!(result.reason, Some(FrameReason::XFrameOptionsDeny));
 
         // Unreachable errors stay generic and never expose raw OS/socket error text.
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let closed_addr = listener.local_addr().unwrap();
-        drop(listener);
+        let closed = crate::loopback::test_support::ClosedLoopbackPort::reserve().await;
+        let closed_addr = closed.v4_addr();
         let unreachable = probe_sandbox(&format!("http://{closed_addr}/"), IRIS).await;
         assert_eq!(unreachable.outcome, SandboxProbeOutcome::Unreachable);
         assert!(!unreachable.message.contains("os error"), "{}", unreachable.message);
         assert!(!unreachable.message.contains("10061"), "{}", unreachable.message);
         assert!(!unreachable.message.contains("tcp connect"), "{}", unreachable.message);
+        drop(closed);
     }
 }

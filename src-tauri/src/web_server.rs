@@ -3606,11 +3606,21 @@ mod tests {
         let redir_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let redir_addr = redir_listener.local_addr().unwrap();
         let redir_server = tokio::spawn(async move {
-            if let Ok((mut sock, _)) = redir_listener.accept().await {
-                let mut buf = [0u8; 2048];
-                let _ = sock.read(&mut buf).await;
-                let resp = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                let _ = sock.write_all(resp.as_bytes()).await;
+            loop {
+                let Ok((mut sock, _)) = redir_listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let mut buf = Vec::with_capacity(512);
+                    let mut chunk = [0u8; 1024];
+                    while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < 16 * 1024 {
+                        match sock.read(&mut chunk).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let resp = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
             }
         });
 
@@ -3684,9 +3694,8 @@ mod tests {
         assert_eq!(redir_meta.status(), reqwest::StatusCode::OK);
         assert_eq!(redir_meta.json::<Value>().await.unwrap()["outcome"], "invalid_url");
 
-        let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let closed_addr = closed_listener.local_addr().unwrap();
-        drop(closed_listener);
+        let _closed_port = crate::loopback::test_support::ClosedLoopbackPort::reserve().await;
+        let closed_addr = _closed_port.v4_addr();
         let closed_probe: Value = cmd(
             "sandboxes_test_connection",
             json!({ "url": format!("http://{closed_addr}/") }),
