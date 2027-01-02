@@ -556,8 +556,9 @@ const OLD_BRIDGE_PAGE_LIMIT: &str = "The iris-gateway-bridge plugin on this host
 
 // --- Artifacts tab: taking a file out of the viewer ----------------------------------------
 //
-// Both run only from a button of the viewer. Nothing in a chat reaches them: a chip or a link
-// there goes through `inline_media::open_local_file`, which keeps refusing web pages.
+// Both run only when the user chooses them by name: a button of the viewer, or for a web page
+// **Open in browser** in the right-click menu of the file. A click on a chip or a link in a chat
+// never does: it goes through `inline_media::open_local_file`, which keeps refusing web pages.
 
 /// Open a web page of this computer in the default browser, outside the viewer's sandbox.
 pub fn open_page_in_browser(

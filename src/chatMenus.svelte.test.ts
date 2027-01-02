@@ -7,6 +7,8 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 import * as ipc from './lib/ipc';
+import { FILES_BLOCK_FOOTER, FILES_BLOCK_HEADER } from './lib/attachments';
+import { artifactFileActions } from './lib/artifactsIpc';
 import * as attachmentsIpc from './lib/attachmentsIpc';
 import { _resetContextMenuForTest } from './lib/contextMenu.svelte';
 import { registerChatMenus } from './lib/contextMenus/chat';
@@ -74,8 +76,8 @@ function select(node: Node) {
   window.getSelection()!.addRange(range);
 }
 
-async function start(revision?: string) {
-  messages.mockImplementation(async () => history(revision) as never);
+async function start(revision?: string, data: unknown[] = history().data) {
+  messages.mockImplementation(async () => ({ ...history(revision), data }) as never);
   app = mount(App, { target: document.body });
   await settle();
   document.querySelector<HTMLButtonElement>('[data-session-row] button')!.click();
@@ -366,6 +368,29 @@ it('a picture opens its preview and can be copied where the webview allows it', 
   vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText, write: vi.fn() } });
   rightClick(picture);
   expect(labels()).toEqual(['Open preview', 'Copy image']);
+});
+
+it('a web page you sent opens in Artifacts or the browser, beside its preview', async () => {
+  const openInBrowser = vi.fn(async () => {});
+  artifactFileActions.openInBrowser = openInBrowser;
+  try {
+    // The host of the app's own sample configuration, which is this computer.
+    const local = { ...sessions[0], hostId: 'local' };
+    vi.mocked(ipc.listAllSessions).mockResolvedValue({ sessions: [local], errors: [] });
+    vi.mocked(ipc.getSession).mockImplementation(async () => local);
+    const files = '- file "report.html" (text/html): /work/my notes/report.html\n- file "a.zip": /work/a.zip';
+    const content = `Look\n\n${FILES_BLOCK_HEADER}\n${files}\n${FILES_BLOCK_FOOTER}`;
+    await start(undefined, [{ id: 1, role: 'user', content }]);
+    const [page, archive] = user().querySelectorAll('[data-sent-file]');
+    rightClick(page);
+    expect(labels()).toEqual(['Open preview', 'Open in Artifacts', 'Open in browser']);
+    await choose('Open in browser');
+    expect(openInBrowser).toHaveBeenCalledExactlyOnceWith('local-root', '/work/my notes/report.html', null);
+    rightClick(archive);
+    expect(labels()).toEqual(['Open preview']);
+  } finally {
+    artifactFileActions.openInBrowser = null;
+  }
 });
 
 it('the composer has the editing commands and the two attach shortcuts', async () => {

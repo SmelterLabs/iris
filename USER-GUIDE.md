@@ -428,7 +428,7 @@ Only what was written to be read sits in a bubble: short messages sit on the rig
 ### Replies: formatting, files and media
 
 - **Formatting:** replies are Markdown: headings, lists, tables, quotes, links and code with syntax colouring. A single line break in a reply is kept as a line break. On desktop, click a web link to open it in your external browser. Right-click a web link for **Open in external browser** and **Copy link**. Web links never replace your chat.
-- **Files in replies** open in Artifacts when you click a supported file link, including a local HTML report. On desktop, right-click a file or folder path and choose **Reveal in file manager** to see its containing folder. Explorer and Finder select the item. On Linux the containing folder opens. A source reference such as `src/components/ExamplePanel.svelte:3677` reveals the file and keeps the line number in your message.
+- **Files in replies** open in Artifacts when you click a supported file link, including a local HTML report. On desktop, right-click a file or folder path and choose **Reveal in file manager** to see its containing folder. Explorer and Finder select the item. On Linux the containing folder opens. For a web page (an `.html` file) the same menu offers **Open in Artifacts** and **Open in browser**. A source reference such as `src/components/ExamplePanel.svelte:3677` reveals the file and keeps the line number in your message.
 - **Reveal in file manager** works for paths on this computer. Relative paths use the session’s working folder or, if that is missing, its uniquely named project folder. For a remote session or a relative path without a known folder, the menu explains why Reveal is unavailable. If the item has moved or access is denied, Iris shows the error by the message box.
 - **Long links and inline code** wrap as you resize the workspace rail. You can click or right-click any line of a link. Selecting and copying a path keeps its original text. Wide code blocks scroll sideways inside the block.
 - **Media from the agent:** when an agent includes media (a Hermes `MEDIA:<path>` tag, a Markdown image pointing at a file or an `https://` address, or an image part), Iris shows it in the reply:
@@ -901,6 +901,7 @@ The file tree of the folder your session works in. It starts at the session's wo
 **Row actions.** Point at a row for its buttons, or right-click for the [full menu](#right-click-menus):
 
 - **Open in Artifacts:** shows the file in the Artifacts tab. Clicking a file does this for formats Iris has a viewer for. A file of an unknown kind is only selected by a click; this button tries it as plain text.
+- **Open in browser** (menu, web pages only) opens the page in your default browser instead.
 - **Attach to chat:** adds the file or folder to the message you are writing, as if you had picked it with the paperclip. Nothing is sent until you send it.
 - **Copy relative path** (row button) copies the path below the tree's top folder. **Copy path**, the full path, is in the menu.
 - **Reveal in file manager** (menu) opens the folder, or the folder a file is in. For a folder, the menu also offers **Show only this folder**.
@@ -932,7 +933,7 @@ Each git-tracked row shows a letter for the kind of change, the path with its fo
 | **?** | New and not yet added to git |
 | **!** | In conflict |
 
-**Seeing a diff or file.** Click a git-changed row to open its diff in the Artifacts tab as "*name* (diff)", with the line numbers of the old and the new version and removed and added lines in different colours. Click a line to [comment on it](#artifacts). Click the file again later to see the current diff. In **This session**, clicking a file without a git change opens its workspace preview in the Artifacts tab (deleted files show a brief notice instead).
+**Seeing a diff or file.** Click a git-changed row to open its diff in the Artifacts tab as "*name* (diff)", with the line numbers of the old and the new version and removed and added lines in different colours. Click a line to [comment on it](#artifacts). Click the file again later to see the current diff. In **This session**, clicking a file without a git change opens its workspace preview in the Artifacts tab (deleted files show a brief notice instead). To see a changed web page itself instead of its diff, right-click it and choose **Open in Artifacts** or **Open in browser**.
 
 **When the list is updated:** when you open the tab, as file-mutating tools finish during a run, when a turn of the session finishes, and when you click **Refresh**. Iris does not poll in the background, so click **Refresh** after you change files or commit yourself.
 
@@ -1131,17 +1132,18 @@ Right-click shows the actions of what is under the pointer, in an Iris menu. `Sh
 | A message | **Copy message**, **Copy as Markdown** (agent replies), **Quote in reply**, **Save request** ([messages you sent](#saved-requests-and-ideas)), **Fork from here** ([when available](#message-actions-copy-usage-pill-and-fork-from-here)) |
 | Selected text in the conversation | **Copy**, **Quote in reply**, **Ask about this in a new session** (a new session with the same agent, its message starting with the quote) |
 | A code block | **Copy code**, **Send to terminal** (puts the code on the command line of the Terminal tab), **Save as file…**, then the message's items |
-| A file or folder path in a reply | **Reveal in file manager**, followed by the message actions |
+| A file or folder path in a reply | **Reveal in file manager**, followed by the message actions. A web page also has **Open in Artifacts** and **Open in browser** |
 | A web link | **Open in external browser**, **Copy link** |
 | A picture in the conversation | **Open preview**, **Copy image**, **Copy image address** |
-| An attached file in the conversation | **Open preview**, or **Open** for a file in a reply |
+| An attached file in the conversation | **Open preview**, or **Open** for a file in a reply. A web page has **Open in Artifacts** and **Open in browser** |
 | The message box | **Cut**, **Copy**, **Paste** (copied files and pictures become attachments), **Paste as plain text**, **Select all**, **Upload files**, **Take a screenshot** |
 | Any other text field (search, Settings) | **Cut**, **Copy**, **Paste**, **Select all** |
 | The model button under the message box | **Switch model…**, **Set as default for** the agent, **Add to favorites** or **Remove from favorites** |
 | A session in the sidebar | [Session actions](#session-actions) |
 | A project heading in the sidebar | **New session here**, **Rename**, **Change folder…** (opens the project in Settings), **Open folder in Files**, **Move up** / **Move down** (on touch/phone), **Collapse others**, **Remove project**. A heading that is only a folder name has **New session here**, **Collapse others** and **Remove from sidebar** |
 | An agent chip above the session list | **New session with** the agent, **Show only** the agent (or **Show all agents**), **Move left**, **Move right**, **Reset agent order**, **Set default model…**, **Agent settings…** |
-| A file or folder in the Files tab | **Open in Artifacts** (files), **Attach to chat**, **Copy path**, **Copy relative path**, **Show only this folder** (folders), **Reveal in file manager** |
+| A file or folder in the Files tab | **Open in Artifacts** (files), **Open in browser** (web pages), **Attach to chat**, **Copy path**, **Copy relative path**, **Show only this folder** (folders), **Reveal in file manager** |
+| A web page listed in Changes or Environment | **Open in Artifacts**, **Open in browser** |
 | The terminal | **Copy**, **Paste**, **Send selection to chat**, **Clear**, **New shell**, **End shell** |
 | A shell's tab in the Terminal tab | **New shell**, **End shell** |
 | A tab at the top of the workspace rail | **Reload** (Files, Sandbox, Changes, Agents), **Open in dedicated window** (Sandbox), **Close pane** (when split), and **Close tab** for a tab left open behind the one in view or **Close workspace rail** for the one in view |
@@ -1156,6 +1158,7 @@ An item that cannot be used right now is dimmed; hover it for the reason. The ar
 - **Hide** takes one item off the status bar on this computer until you show it again; every item, the message count included, is shown until you hide it. Iris's **Update available** and **Plugin behind** notices cannot be hidden (the **Hermes update note** can). **Copy usage figures** copies every figure of the open session, hidden or not, and the context window figure shown by the ring beside **Send**.
 - **Open stream** opens the worker's stream in **Agents**. **Steer…** opens it with the cursor in its steer field, **Reply…** opens a finished worker to continue its conversation, and **Stop** opens it and stops the worker. **Steer…** and **Stop** appear while the worker runs and need a host with the session connection. **Steer…** is dimmed until the worker takes steering, as its steer field is. **Compare…** is offered only when the session has two or more sub-agents; it opens the comparison on the run of the worker you clicked, with that worker first. If **Copy output** cannot reach the clipboard, a short note says so where the menu was. A dimmed item takes the highlight when the pointer moves onto it, so `Enter` there does nothing rather than running the item the pointer was on before.
 - **Send to terminal** leaves one line on the command line for you to run with Enter. Most shells run each line of a longer block as it arrives, so Iris asks before it sends several lines to such a shell. Control characters, which a terminal acts on instead of showing, are left out of what is sent or pasted.
+- **Open in browser** opens an `.html` or `.htm` file in your default browser. It is part of the desktop app and works for files on this computer; for a file on another one the item is dimmed. In the browser it is an ordinary page, no longer isolated the way it is in Artifacts, so use it for pages you trust.
 - **Save as file…** asks where to save in the desktop app and downloads the file in the browser client. The Sandbox tab shows a web page and keeps the page's own menu.
 
 ### Shortcut reference

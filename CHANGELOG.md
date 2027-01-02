@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Open a web page where you want it:** right-click an HTML file in a reply, in a message you sent, or in Files, Changes or Environment, and choose **Open in Artifacts** or **Open in browser** (your default browser, in the desktop app, for files on this computer).
+
 ### Fixed
 
 - **Consistent account-menu and slash-palette wording & Cargo cleanup:** updated the top-bar **Accounts** menu button from **Reset cooldowns** to **Try limited accounts again** (matching **Settings → Providers & accounts**), updated the slash-command palette hint to **Tab/Enter to run or insert** (reflecting that parameterless built-in commands execute immediately while `/title` and skills insert), and removed the unused `cors` feature from `tower-http` in `src-tauri/Cargo.toml`.
@@ -16,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Update dialog wait-for-idle wording:** when an update restarts the local Hermes gateway while runs are active, the update dialog now accurately explains that Hermes waits for active runs to finish (up to 30 minutes) before restarting unless you choose **Restart now**, while keeping the **Continue interrupted sessions** guidance accurate for both settings.
 - **Deep-link host widening no longer overwrites the saved host filter:** temporarily widening the sidebar to All hosts to reveal a session on another host (or a startup agent on another host) now stays in memory only, so toggling the sidebar, rail, or any other UI preference afterwards no longer wipes `ui.hostFilter` in `config.json`. Explicitly selecting a host pill or **All** clears the override and persists as expected.
 - **Combined app and local gateway updates:** when an update also restarts the local Hermes gateway and that restart fails to start, Iris now surfaces the error in the update result and top deploy banner while rebuilding instead of silently discarding it.
+- **Starting a new chat:** sending the first message no longer briefly shows two “Untitled session” rows in the sidebar while the gateway creates the session, applies a chosen model, or rolls back a failed first turn.
 
 ## [0.9.0] - 2027-01-01
 
