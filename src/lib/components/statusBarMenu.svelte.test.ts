@@ -98,7 +98,6 @@ describe('status bar right-click', () => {
       'Hide GPU status',
       'Hide account usage',
       'Hide commits behind',
-      'Hide Hermes update note',
       'Hide Hermes version',
       'Hide Iris version',
     ]);
@@ -163,12 +162,13 @@ describe('status bar right-click', () => {
     expect(writeText.mock.calls[0][0].split('\n')[0]).toBe('Context window: 42% (84k of 200k tokens)');
   });
 
-  it('ignores a stored choice to hide the context item', () => {
+  it('ignores stored choices to hide retired items such as context and hermes-update', () => {
     // What a config saved by an older version still holds, read the way the app reads it.
-    const { changes } = render({ hiddenItems: parseHiddenStatusItems(['context', 'rate']) });
+    const { changes } = render({ hiddenItems: parseHiddenStatusItems(['context', 'hermes-update', 'rate']) });
     expect(segmentIds()).toEqual(['turn-tokens', 'hermes-version', 'version']);
     rightClick(bar());
     expect(menuItemById('toggle-context')).toBeNull();
+    expect(menuItemById('toggle-hermes-update')).toBeNull();
     chooseMenuItem('toggle-rate');
     expect(changes).toEqual([[]]);
   });

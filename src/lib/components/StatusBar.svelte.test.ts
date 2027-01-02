@@ -302,32 +302,220 @@ describe('the status bar as a page of Settings', () => {
     expect(document.querySelector('[data-segment="bridge-update"]')).toBeNull();
   });
 
-  it('opens Gateways from the Hermes update note, on the bar and on the phone page', () => {
+  it('renders Hermes version as plain text with behind counts and opens the multi-gateway popover', () => {
     const onOpenSection = vi.fn();
-    const hostStates = [{ hostId: 'host-remote', name: 'Studio Server', online: true, version: '1.0.0', issues: [] }];
+    const hostStates = [
+      {
+        hostId: 'host-remote',
+        name: 'Studio Server',
+        baseUrl: 'https://studio.example.test:8642',
+        online: true,
+        status: 'ok',
+        version: '1.1.0',
+        gatewayState: 'running',
+        activeRuns: 0,
+        latencyMs: 12,
+        hasSecret: true,
+        error: null,
+        issues: [],
+      },
+      {
+        hostId: 'host-local',
+        name: 'Local Gateway',
+        baseUrl: 'http://127.0.0.1:8642',
+        online: true,
+        status: 'ok',
+        version: '1.1.2',
+        gatewayState: 'running',
+        activeRuns: 0,
+        latencyMs: 4,
+        hasSecret: true,
+        error: null,
+        issues: [],
+      },
+      {
+        hostId: 'host-offline',
+        name: 'Archive Box',
+        baseUrl: 'https://archive.example.test:8642',
+        online: false,
+        status: 'offline',
+        version: null,
+        gatewayState: 'stopped',
+        activeRuns: 0,
+        latencyMs: null,
+        hasSecret: true,
+        error: 'Connection refused',
+        issues: [],
+      },
+    ];
     hermesUpdates.byHost = {
+      'host-local': {
+        stable: { state: 'current', behind: 0, version: '1.1.2' },
+        main: { state: 'behind', behind: 6, version: null },
+        activeChannel: 'stable',
+        command: 'hermes update',
+        behind: null,
+        version: null,
+      },
       'host-remote': {
-        stable: null,
-        main: { state: 'behind', behind: 12, version: null },
+        stable: { state: 'behind', behind: 2, version: '1.2.0' },
+        main: { state: 'behind', behind: 14, version: null },
         activeChannel: 'main',
         command: 'hermes update',
-        behind: 12,
+        behind: 14,
         version: null,
       },
     };
-    for (const asPage of [false, true]) {
-      component = mount(StatusBar, { target: document.body, props: { ...props, asPage, hostStates, onOpenSection } as never });
-      flushSync();
-      const notes = document.querySelectorAll<HTMLButtonElement>('button[data-segment="hermes-update"]');
-      expect(notes).toHaveLength(1);
-      expect(notes[0].textContent).toContain('Hermes update available');
-      notes[0].click();
-      expect(onOpenSection).toHaveBeenLastCalledWith('hosts');
-      void unmount(component);
-      component = undefined;
-      document.body.innerHTML = '';
-    }
-    expect(onOpenSection).toHaveBeenCalledTimes(2);
+
+    component = mount(StatusBar, {
+      target: document.body,
+      props: {
+        ...props,
+        asPage: false,
+        hostStates,
+        hermesHostId: 'host-local',
+        hermesVersion: '1.1.2',
+        hermesHostName: 'Local Gateway',
+        onOpenSection,
+      } as never,
+    });
+    flushSync();
+
+    // Separate `hermes-update` pill is completely gone.
+    expect(document.querySelector('[data-segment="hermes-update"]')).toBeNull();
+
+    // Plain-text Hermes readout uses quiet plain-action styling with no icon.
+    const trigger = document.querySelector<HTMLButtonElement>('button[data-segment="hermes-version"]')!;
+    expect(trigger).not.toBeNull();
+    expect(trigger.classList.contains('iris-status-plain-action')).toBe(true);
+    expect(trigger.classList.contains('iris-status-action')).toBe(false);
+    expect(trigger.querySelector('svg')).toBeNull();
+    expect(trigger.textContent).toContain('Hermes v1.1.2 · 6 behind main');
+    expect(trigger.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+    // Click opens the multi-gateway popover with primary/local host listed first.
+    trigger.click();
+    flushSync();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain('Hermes status');
+
+    const rows = [...dialog.querySelectorAll<HTMLElement>('[data-hermes-host]')];
+    expect(rows.map((r) => r.dataset.hermesHost)).toEqual(['host-local', 'host-remote', 'host-offline']);
+    expect(rows[0].textContent).toContain('Local Gateway');
+    expect(rows[0].textContent).toContain('v1.1.2');
+    expect(rows[0].querySelector('[data-hermes-channel="stable"]')?.textContent).toContain('Up to date');
+    expect(rows[0].querySelector('[data-hermes-channel="main"]')?.textContent).toContain('6 behind');
+
+    expect(rows[1].textContent).toContain('Studio Server');
+    expect(rows[1].textContent).toContain('v1.1.0');
+    expect(rows[1].querySelector('[data-hermes-channel="stable"]')?.textContent).toContain('2 behind (v1.2.0)');
+    expect(rows[1].querySelector('[data-hermes-channel="main"]')?.textContent).toContain('14 behind');
+
+    expect(rows[2].textContent).toContain('Archive Box');
+    expect(rows[2].textContent).toContain('Offline');
+
+    // Escape closes the popover and restores focus to the trigger.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+
+    // Reopen and click Gateways settings.
+    trigger.click();
+    flushSync();
+    const gatewaysBtn = document.querySelector<HTMLButtonElement>('[data-hermes-open-gateways]')!;
+    gatewaysBtn.click();
+    flushSync();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(onOpenSection).toHaveBeenCalledExactlyOnceWith('hosts');
+
+    // Outside click also closes the popover.
+    trigger.click();
+    flushSync();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    flushSync();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    void unmount(component);
+    component = undefined;
+    document.body.innerHTML = '';
+
+    // Phone Status page removes the old hermes-update card and embeds stable/main under Gateways.
+    component = mount(StatusBar, {
+      target: document.body,
+      props: {
+        ...props,
+        asPage: true,
+        hostStates,
+        hermesHostId: 'host-local',
+        hermesVersion: '1.1.2',
+        hermesHostName: 'Local Gateway',
+        onOpenSection,
+      } as never,
+    });
+    flushSync();
+    expect(document.querySelector('[data-segment="hermes-update"]')).toBeNull();
+    expect(text('[data-status-host-hermes="host-local"]')).toBe('Stable: Up to date · Main: 6 behind');
+    expect(text('[data-status-host-hermes="host-remote"]')).toBe('Stable: 2 behind (v1.2.0) · Main: 14 behind');
+    expect(document.querySelector('[data-status-host-hermes="host-offline"]')).toBeNull();
+
+    hermesUpdates.byHost = {};
+  });
+
+  it('shows single-channel fallback hint and ahead status inside the Hermes popover', () => {
+    const hostStates = [
+      {
+        hostId: 'host-old',
+        name: 'Older Bridge',
+        baseUrl: 'https://old.example.test:8642',
+        online: true,
+        status: 'ok',
+        version: '1.2.0',
+        gatewayState: 'running',
+        activeRuns: 0,
+        latencyMs: 15,
+        hasSecret: true,
+        error: null,
+        issues: [],
+      },
+    ];
+    hermesUpdates.byHost = {
+      'host-old': {
+        stable: { state: 'ahead', behind: 0, version: '1.1.2' },
+        main: null,
+        activeChannel: 'stable',
+        command: 'hermes update',
+        behind: null,
+        version: null,
+      },
+    };
+    component = mount(StatusBar, {
+      target: document.body,
+      props: {
+        ...props,
+        asPage: false,
+        hostStates,
+        hermesHostId: 'host-old',
+        hermesVersion: '1.2.0',
+        hermesHostName: 'Older Bridge',
+      } as never,
+    });
+    flushSync();
+    const trigger = document.querySelector<HTMLButtonElement>('button[data-segment="hermes-version"]')!;
+    // Ahead is never reported as behind.
+    expect(trigger.textContent).toContain('Hermes v1.2.0');
+    expect(trigger.textContent).not.toContain('behind');
+    trigger.click();
+    flushSync();
+    const row = document.querySelector<HTMLElement>('[data-hermes-host="host-old"]')!;
+    expect(row.querySelector('[data-hermes-channel="stable"]')?.textContent).toContain('Ahead of v1.1.2');
+    expect(row.querySelector('[data-hermes-channel="main"]')?.textContent).toContain('—');
+    expect(row.querySelector('[data-hermes-single-channel]')?.textContent).toContain('update bridge plugin');
     hermesUpdates.byHost = {};
   });
 });

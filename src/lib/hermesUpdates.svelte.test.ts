@@ -1,46 +1,84 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  describeHermesUpdates,
+  formatChannelStatus,
+  formatHermesVersionTag,
   hasHermesUpdate,
   HERMES_UPDATE_INTERVAL_MS,
+  hermesBehindSummary,
+  hermesUpdateDetail,
   HermesUpdates,
+  orderHermesHosts,
   type HermesUpdate,
 } from './hermesUpdates.svelte';
 import { invokeCommand } from './transport';
+import type { HostHealthStatus } from './types';
 
 vi.mock('./transport', () => ({ invokeCommand: vi.fn() }));
 const ask = vi.mocked(invokeCommand);
 
-const UPDATE: HermesUpdate = {
+const BEHIND_MAIN: HermesUpdate = {
   stable: { state: 'ahead', behind: 0, version: '2.3.0' },
-  main: { state: 'behind', behind: 12, version: null },
+  main: { state: 'behind', behind: 14, version: null },
   activeChannel: 'main',
   command: 'hermes update',
-  behind: 12,
+  behind: 14,
   version: null,
 };
-const CURRENT_ON_STABLE: HermesUpdate = {
-  stable: { state: 'current', behind: 0, version: '2.4.0' },
-  main: { state: 'behind', behind: 6, version: null },
+const BEHIND_BOTH: HermesUpdate = {
+  stable: { state: 'behind', behind: 2, version: '1.2.0' },
+  main: { state: 'behind', behind: 14, version: null },
   activeChannel: 'stable',
   command: 'hermes update',
-  behind: null,
-  version: null,
+  behind: 2,
+  version: '1.2.0',
 };
-const RELEASE_UPDATE: HermesUpdate = {
-  stable: { state: 'behind', behind: null, version: '2.4.0' },
+const BEHIND_STABLE_COUNT: HermesUpdate = {
+  stable: { state: 'behind', behind: 2, version: '1.2.0' },
+  main: { state: 'current', behind: 0, version: null },
+  activeChannel: 'stable',
+  command: 'hermes update',
+  behind: 2,
+  version: '1.2.0',
+};
+const BEHIND_STABLE_TAG_ONLY: HermesUpdate = {
+  stable: { state: 'behind', behind: null, version: '1.2.0' },
   main: null,
   activeChannel: 'stable',
   command: null,
   behind: null,
-  version: '2.4.0',
+  version: '1.2.0',
 };
-const host = (hostId: string, over: { online?: boolean; version?: string } = {}) => ({
-  hostId, name: `Host ${hostId}`, online: true, version: '1.0.0', ...over,
-});
+const CURRENT_ALL: HermesUpdate = {
+  stable: { state: 'current', behind: 0, version: '1.2.0' },
+  main: { state: 'current', behind: 0, version: null },
+  activeChannel: 'stable',
+  command: 'hermes update',
+  behind: null,
+  version: null,
+};
+
+const host = (hostId: string, over: { online?: boolean; version?: string; baseUrl?: string } = {}) => ({
+  hostId,
+  name: `Host ${hostId}`,
+  baseUrl: over.baseUrl ?? `https://${hostId}.example.test:8642`,
+  online: true,
+  status: 'ok' as const,
+  version: '1.0.0',
+  gatewayState: 'running',
+  activeRuns: 0,
+  latencyMs: 10,
+  hasSecret: true,
+  error: null,
+  issues: [],
+  ...over,
+}) satisfies HostHealthStatus;
+
 const settle = () => vi.advanceTimersByTimeAsync(0);
 
-beforeEach(() => { vi.useFakeTimers(); ask.mockReset().mockResolvedValue(UPDATE); });
+beforeEach(() => {
+  vi.useFakeTimers();
+  ask.mockReset().mockResolvedValue(BEHIND_MAIN);
+});
 afterEach(() => vi.useRealTimers());
 
 describe('asking the gateways', () => {
@@ -50,13 +88,13 @@ describe('asking the gateways', () => {
     for (let i = 0; i < 5; i += 1) updates.check(hosts);
     await settle();
     expect(ask).toHaveBeenCalledExactlyOnceWith('get_hermes_update', { hostId: 'a' });
-    expect(updates.byHost).toEqual({ a: UPDATE });
+    expect(updates.byHost).toEqual({ a: BEHIND_MAIN });
     vi.advanceTimersByTime(HERMES_UPDATE_INTERVAL_MS);
     updates.check(hosts);
     expect(ask).toHaveBeenCalledTimes(2);
   });
 
-  it('asks again at once after a new version or a restart, and then clears the note', async () => {
+  it('asks again at once after a new version, a restart, or an explicit refresh', async () => {
     const updates = new HermesUpdates();
     updates.check([host('a')]);
     await settle();
@@ -67,6 +105,8 @@ describe('asking the gateways', () => {
     updates.check([host('a', { online: false })]);
     updates.check([host('a', { version: '1.1.0' })]);
     expect(ask).toHaveBeenCalledTimes(3);
+    updates.refresh([host('a', { version: '1.1.0' })]);
+    expect(ask).toHaveBeenCalledTimes(4);
   });
 
   it('keeps what was known when a gateway fails to answer', async () => {
@@ -77,30 +117,84 @@ describe('asking the gateways', () => {
     vi.advanceTimersByTime(HERMES_UPDATE_INTERVAL_MS);
     updates.check([host('a')]);
     await settle();
-    expect(updates.byHost.a).toEqual(UPDATE);
+    expect(updates.byHost.a).toEqual(BEHIND_MAIN);
   });
 });
 
-describe('the status bar note', () => {
-  it('is absent when nothing is due, current on active channel, known or online', () => {
-    expect(hasHermesUpdate(CURRENT_ON_STABLE)).toBe(false);
-    expect(hasHermesUpdate(UPDATE)).toBe(true);
-    expect(hasHermesUpdate(RELEASE_UPDATE)).toBe(true);
-    expect(describeHermesUpdates([host('a')], {})).toBeNull();
-    expect(describeHermesUpdates([host('a')], { a: null })).toBeNull();
-    expect(describeHermesUpdates([host('a')], { a: CURRENT_ON_STABLE })).toBeNull();
-    expect(describeHermesUpdates([host('a', { online: false })], { a: UPDATE })).toBeNull();
+describe('plain-text behind summaries and channel formatting', () => {
+  it('formats version tags cleanly', () => {
+    expect(formatHermesVersionTag('1.2.0')).toBe('v1.2.0');
+    expect(formatHermesVersionTag('v1.2.0')).toBe('v1.2.0');
+    expect(formatHermesVersionTag('unknown')).toBeNull();
+    expect(formatHermesVersionTag('  ')).toBeNull();
+    expect(formatHermesVersionTag(null)).toBeNull();
   });
 
-  it('is quiet, and names the gateway only when there are several', () => {
-    expect(describeHermesUpdates([host('a')], { a: UPDATE })).toMatchObject({
-      text: 'Hermes update available', tone: 'dim', action: 'open-hosts',
+  it('summarizes non-zero behind counts concisely without treating ahead or current as behind', () => {
+    expect(hermesBehindSummary(null)).toBeNull();
+    expect(hermesBehindSummary(CURRENT_ALL)).toBeNull();
+    expect(hasHermesUpdate(CURRENT_ALL)).toBe(false);
+
+    expect(hermesBehindSummary(BEHIND_MAIN)).toBe('14 behind main');
+    expect(hermesBehindSummary(BEHIND_BOTH)).toBe('2 stable, 14 main');
+    expect(hermesBehindSummary(BEHIND_STABLE_COUNT)).toBe('2 behind stable');
+    expect(hermesBehindSummary(BEHIND_STABLE_TAG_ONLY)).toBe('v1.2.0 stable');
+    expect(hasHermesUpdate(BEHIND_MAIN)).toBe(true);
+    expect(hasHermesUpdate(BEHIND_BOTH)).toBe(true);
+  });
+
+  it('formats individual stable and main channel rows cleanly', () => {
+    expect(formatChannelStatus(null, 'stable')).toEqual({ text: '—', tone: 'dim' });
+    expect(formatChannelStatus({ state: 'unknown', behind: null, version: null }, 'main')).toEqual({
+      text: '—',
+      tone: 'dim',
     });
-    const hosts = [host('a'), host('b'), host('c')];
-    expect(describeHermesUpdates(hosts, { b: UPDATE })?.text).toBe('Hermes update available · Host b');
-    const both = describeHermesUpdates(hosts, { a: UPDATE, c: RELEASE_UPDATE });
-    expect(both?.text).toBe('Hermes update available · Host a +1');
-    expect(both?.tooltip).toContain('Host a: 12 commits behind');
-    expect(both?.tooltip).toContain('Host c: Hermes 2.4.0');
+    expect(formatChannelStatus({ state: 'current', behind: 0, version: '1.2.0' }, 'stable')).toEqual({
+      text: 'Up to date',
+      tone: 'ok',
+    });
+    expect(formatChannelStatus({ state: 'ahead', behind: 0, version: '1.1.2' }, 'stable')).toEqual({
+      text: 'Ahead of v1.1.2',
+      tone: 'dim',
+    });
+    expect(formatChannelStatus({ state: 'behind', behind: 2, version: '1.2.0' }, 'stable')).toEqual({
+      text: '2 behind (v1.2.0)',
+      tone: 'normal',
+    });
+    expect(formatChannelStatus({ state: 'behind', behind: null, version: '1.2.0' }, 'stable')).toEqual({
+      text: 'Update available (v1.2.0)',
+      tone: 'normal',
+    });
+    expect(formatChannelStatus({ state: 'behind', behind: 14, version: null }, 'main')).toEqual({
+      text: '14 behind',
+      tone: 'normal',
+    });
+    expect(formatChannelStatus({ state: 'behind', behind: null, version: null }, 'main')).toEqual({
+      text: 'Update available',
+      tone: 'normal',
+    });
+  });
+
+  it('formats readable Gateways details for dual-channel updates', () => {
+    expect(hermesUpdateDetail(CURRENT_ALL)).toBe('');
+    expect(hermesUpdateDetail(BEHIND_MAIN)).toBe('14 behind main');
+    expect(hermesUpdateDetail(BEHIND_BOTH)).toBe('2 behind stable (v1.2.0), 14 behind main');
+    expect(hermesUpdateDetail(BEHIND_STABLE_TAG_ONLY)).toBe('stable v1.2.0');
+  });
+
+  it('orders the primary or local host first without disturbing other hosts', () => {
+    const remoteA = host('remote-a');
+    const local = host('local', { baseUrl: 'http://127.0.0.1:8642' });
+    const remoteB = host('remote-b');
+    expect(orderHermesHosts([remoteA, local, remoteB], null).map((h) => h.hostId)).toEqual([
+      'local',
+      'remote-a',
+      'remote-b',
+    ]);
+    expect(orderHermesHosts([remoteA, local, remoteB], 'remote-b').map((h) => h.hostId)).toEqual([
+      'remote-b',
+      'remote-a',
+      'local',
+    ]);
   });
 });
