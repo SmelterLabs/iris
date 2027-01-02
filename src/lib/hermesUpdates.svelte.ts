@@ -158,35 +158,91 @@ export function formatChannelStatus(
   };
 }
 
-/** True when either `stable` or `main` (or legacy fallback) reports the gateway is behind. */
+/** True when this gateway's tracked channel (`activeChannel`) has an update to install. */
 export function hasHermesUpdate(update: HermesUpdate | null | undefined): boolean {
-  return hermesBehindSummary(update) !== null;
+  if (!update) return false;
+  if (update.activeChannel === 'stable' && update.stable) {
+    return update.stable.state === 'behind';
+  }
+  if (update.activeChannel === 'main' && update.main) {
+    return update.main.state === 'behind';
+  }
+  if (update.stable || update.main) {
+    return update.stable?.state === 'behind' || update.main?.state === 'behind';
+  }
+  return Boolean(update.behind || update.version);
+}
+
+function behindPhrase(channel: HermesChannelStatus | null | undefined, kind: 'stable' | 'main'): string | null {
+  if (!channel || channel.state !== 'behind') return null;
+  if (kind === 'stable') {
+    const ver = formatHermesVersionTag(channel.version);
+    if (channel.behind) {
+      return ver ? `${channel.behind} behind stable (${ver})` : `${channel.behind} behind stable`;
+    }
+    return ver ? `stable ${ver}` : 'behind stable';
+  }
+  return channel.behind ? `${channel.behind} behind main` : 'behind main';
 }
 
 /**
- * Readable detail for **Settings → Gateways** when a host is behind `stable` and/or `main`.
- * Returns `''` when up to date or unknown.
+ * Readable detail for **Settings → Gateways** when a host is behind on its tracked channel.
+ * Leads with the tracked channel and lists any other behind channel second. Returns `''` when
+ * up to date or unknown.
  */
 export function hermesUpdateDetail(update: HermesUpdate): string {
-  const parts: string[] = [];
-  if (update.stable?.state === 'behind') {
-    const ver = formatHermesVersionTag(update.stable.version);
-    if (update.stable.behind) {
-      parts.push(ver ? `${update.stable.behind} behind stable (${ver})` : `${update.stable.behind} behind stable`);
-    } else {
-      parts.push(ver ? `stable ${ver}` : 'behind stable');
-    }
-  }
-  if (update.main?.state === 'behind') {
-    parts.push(update.main.behind ? `${update.main.behind} behind main` : 'behind main');
-  }
-  if (parts.length > 0) return parts.join(', ');
+  const stableText = behindPhrase(update.stable, 'stable');
+  const mainText = behindPhrase(update.main, 'main');
+  const ordered =
+    update.activeChannel === 'main'
+      ? [mainText, stableText]
+      : [stableText, mainText];
+  const parts = ordered.filter((p): p is string => Boolean(p));
+  if (parts.length > 0) return parts.join('; ');
 
   if (!update.stable && !update.main) {
     if (update.version) return `Hermes ${update.version}`;
     if (update.behind) return `${update.behind} commit${update.behind === 1 ? '' : 's'} behind`;
   }
   return '';
+}
+
+export type GatewayHermesCard =
+  | { kind: 'update'; detail: string; command: string | null }
+  | { kind: 'info'; text: string };
+
+/**
+ * What a gateway card in **Settings → Gateways** should show:
+ * - `'update'` (with the update command) only when the gateway's tracked channel is behind
+ *   (falling back to either channel when `activeChannel` is unknown).
+ * - `'info'` (neutral status text, no command) when the tracked channel is current/ahead while
+ *   the other channel is behind.
+ * - `null` when nothing is behind or status is unavailable.
+ */
+export function describeGatewayHermesCard(
+  update: HermesUpdate | null | undefined,
+): GatewayHermesCard | null {
+  if (!update) return null;
+  if (hasHermesUpdate(update)) {
+    return {
+      kind: 'update',
+      detail: hermesUpdateDetail(update),
+      command: update.command ?? null,
+    };
+  }
+  const other =
+    update.activeChannel === 'stable'
+      ? behindPhrase(update.main, 'main')
+      : update.activeChannel === 'main'
+        ? behindPhrase(update.stable, 'stable')
+        : null;
+  if (!other) return null;
+  const tracked = update.activeChannel === 'main' ? update.main : update.stable;
+  const trackedState = tracked?.state === 'ahead' ? 'ahead of' : 'up to date on';
+  return {
+    kind: 'info',
+    text: `Hermes is ${trackedState} ${update.activeChannel} (${other}).`,
+  };
 }
 
 function isLoopbackUrl(baseUrl: string | null | undefined): boolean {

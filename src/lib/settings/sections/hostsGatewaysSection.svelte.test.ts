@@ -50,6 +50,7 @@ const commands = vi.hoisted(() => ({
 }));
 vi.mock('../workspaceIpc', () => commands);
 
+import { hermesUpdates } from '../../hermesUpdates.svelte';
 import { settingsFocus } from '../settingsFocus.svelte';
 import HostsGatewaysSection from './HostsGatewaysSection.svelte';
 
@@ -1394,5 +1395,70 @@ describe('remote native gateway mode (HTTPS)', () => {
     const legacyCard = cardFor('Legacy Remote');
     expect(legacyCard.querySelector('[data-host-remote-native-pill="host-legacy"]')).toBeNull();
     expect(legacyCard.querySelector('[data-session-link]')).toBeNull();
+  });
+
+  it('shows neutral status without update command when a gateway is current on its tracked stable channel', async () => {
+    const localHost: HostView = {
+      ...HOST,
+      id: 'host-local',
+      name: 'Local Gateway',
+      baseUrl: 'http://127.0.0.1:8642',
+      isLocal: true,
+    };
+    const remoteHost: HostView = {
+      ...HOST,
+      id: 'host-studio',
+      name: 'Studio Server',
+      baseUrl: 'https://studio.example.test:8642',
+      isLocal: false,
+    };
+    commands.getWorkspace.mockResolvedValue({
+      hosts: [localHost, remoteHost],
+      agents: [],
+      projects: [],
+    });
+    ipc.getHostHealth.mockImplementation(async (id: string) =>
+      healthStatus(id === 'host-local' ? localHost : remoteHost),
+    );
+    ipc.getSessionLinks.mockResolvedValue([]);
+    hermesUpdates.byHost = {
+      'host-local': {
+        stable: { state: 'current', behind: 0, version: '2026.12.1' },
+        main: { state: 'behind', behind: 6, version: null },
+        activeChannel: 'stable',
+        command: 'hermes update',
+        behind: null,
+        version: null,
+      },
+      'host-studio': {
+        stable: { state: 'behind', behind: 2, version: '2026.12.1' },
+        main: { state: 'behind', behind: 14, version: null },
+        activeChannel: 'main',
+        command: 'hermes update',
+        behind: 14,
+        version: null,
+      },
+    };
+
+    try {
+      mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+      await settle();
+
+      const localRow = document.querySelector('[data-host-row="host-local"]')!;
+      expect(localRow.querySelector('[data-hermes-update="host-local"]')).toBeNull();
+      const localInfo = localRow.querySelector('[data-hermes-status="host-local"]');
+      expect(localInfo?.textContent?.trim()).toBe('Hermes is up to date on stable (6 behind main).');
+      expect(localInfo?.textContent).not.toContain('hermes update');
+
+      const remoteRow = document.querySelector('[data-host-row="host-studio"]')!;
+      const remoteUpdate = remoteRow.querySelector('[data-hermes-update="host-studio"]');
+      expect(remoteUpdate).not.toBeNull();
+      expect(remoteUpdate?.textContent).toContain(
+        'Hermes update available (14 behind main; 2 behind stable (v2026.12.1)).',
+      );
+      expect(remoteUpdate?.textContent).toContain('hermes update');
+    } finally {
+      hermesUpdates.byHost = {};
+    }
   });
 });

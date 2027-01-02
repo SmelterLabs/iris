@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  describeGatewayHermesCard,
   formatChannelStatus,
   formatHermesVersionTag,
   hasHermesUpdate,
@@ -175,11 +176,56 @@ describe('plain-text behind summaries and channel formatting', () => {
     });
   });
 
-  it('formats readable Gateways details for dual-channel updates', () => {
+  it('formats readable Gateways details and respects activeChannel before offering an update command', () => {
     expect(hermesUpdateDetail(CURRENT_ALL)).toBe('');
+    expect(describeGatewayHermesCard(CURRENT_ALL)).toBeNull();
+
     expect(hermesUpdateDetail(BEHIND_MAIN)).toBe('14 behind main');
-    expect(hermesUpdateDetail(BEHIND_BOTH)).toBe('2 behind stable (v1.2.0), 14 behind main');
+    expect(describeGatewayHermesCard(BEHIND_MAIN)).toEqual({
+      kind: 'update',
+      detail: '14 behind main',
+      command: 'hermes update',
+    });
+
+    expect(hermesUpdateDetail(BEHIND_BOTH)).toBe('2 behind stable (v1.2.0); 14 behind main');
+    expect(describeGatewayHermesCard(BEHIND_BOTH)).toEqual({
+      kind: 'update',
+      detail: '2 behind stable (v1.2.0); 14 behind main',
+      command: 'hermes update',
+    });
     expect(hermesUpdateDetail(BEHIND_STABLE_TAG_ONLY)).toBe('stable v1.2.0');
+
+    // Tracking stable, current on stable, behind main: no update offered and no command shown.
+    const stableCurrentMainBehind: HermesUpdate = {
+      stable: { state: 'current', behind: 0, version: '2026.12.1' },
+      main: { state: 'behind', behind: 6, version: null },
+      activeChannel: 'stable',
+      command: 'hermes update',
+      behind: null,
+      version: null,
+    };
+    expect(hasHermesUpdate(stableCurrentMainBehind)).toBe(false);
+    expect(hermesBehindSummary(stableCurrentMainBehind)).toBe('6 behind main');
+    expect(describeGatewayHermesCard(stableCurrentMainBehind)).toEqual({
+      kind: 'info',
+      text: 'Hermes is up to date on stable (6 behind main).',
+    });
+
+    // When activeChannel is null (older single-channel bridge), either behind channel triggers update.
+    const legacyBehind: HermesUpdate = {
+      stable: null,
+      main: { state: 'behind', behind: 9, version: null },
+      activeChannel: null,
+      command: 'hermes update',
+      behind: 9,
+      version: null,
+    };
+    expect(hasHermesUpdate(legacyBehind)).toBe(true);
+    expect(describeGatewayHermesCard(legacyBehind)).toEqual({
+      kind: 'update',
+      detail: '9 behind main',
+      command: 'hermes update',
+    });
   });
 
   it('orders the primary or local host first without disturbing other hosts', () => {

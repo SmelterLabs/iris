@@ -13,7 +13,7 @@
     interruptHostBridgeUpdate,
     startHostBridgeUpdate,
   } from '../../ipc';
-  import { hasHermesUpdate, hermesUpdateDetail, hermesUpdates } from '../../hermesUpdates.svelte';
+  import { describeGatewayHermesCard, hermesUpdates } from '../../hermesUpdates.svelte';
   import { confirmGatewayRestart } from '../../gatewayRestartGuard.svelte';
   import { evaluateBridgeUpdateBatch } from '../../statusBar';
   import { isWebBackendRuntime, onEventsMissed } from '../../transport';
@@ -1299,10 +1299,9 @@
     {@const dependents = agentsOnHost(agents, host.id)}
     {@const link = describeHostSessionLink(host, agents, sessionLinks)}
     {@const bridge = describeHostBridgePlugin(health[host.id])}
-    {@const hermesUpdate =
-      health[host.id]?.online && hasHermesUpdate(hermesUpdates.byHost[host.id])
-        ? hermesUpdates.byHost[host.id]
-        : null}
+    {@const hermesCard = health[host.id]?.online
+      ? describeGatewayHermesCard(hermesUpdates.byHost[host.id])
+      : null}
     {@const editing = mode.kind === 'edit' && mode.id === host.id}
     {@const moved = editing && !isSameAddress(form.baseUrl, host.baseUrl)}
     {@const removingThis = mode.kind === 'remove' && mode.id === host.id}
@@ -1337,13 +1336,16 @@
           {#if status.tone === 'err' && status.detail}
             <div class="mt-1 break-words text-scaled-[11px] leading-relaxed iris-dim">{status.detail}</div>
           {/if}
-          {#if hermesUpdate}
-            {@const detail = hermesUpdateDetail(hermesUpdate)}
+          {#if hermesCard?.kind === 'update'}
             <div class="mt-1 select-text break-words text-scaled-[11px] leading-relaxed iris-muted" data-hermes-update={host.id}>
-              Hermes update available{detail ? ` (${detail})` : ''}.
-              {#if hermesUpdate.command}
-                Update it there with <span class="font-mono iris-text">{hermesUpdate.command}</span>
+              Hermes update available{hermesCard.detail ? ` (${hermesCard.detail})` : ''}.
+              {#if hermesCard.command}
+                Update it there with <span class="font-mono iris-text">{hermesCard.command}</span>
               {/if}
+            </div>
+          {:else if hermesCard?.kind === 'info'}
+            <div class="mt-1 select-text break-words text-scaled-[11px] leading-relaxed iris-dim" data-hermes-status={host.id}>
+              {hermesCard.text}
             </div>
           {/if}
           {#if link}
