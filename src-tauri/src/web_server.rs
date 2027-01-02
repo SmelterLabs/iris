@@ -3694,7 +3694,7 @@ mod tests {
         assert_eq!(redir_meta.status(), reqwest::StatusCode::OK);
         assert_eq!(redir_meta.json::<Value>().await.unwrap()["outcome"], "invalid_url");
 
-        let _closed_port = crate::loopback::test_support::ClosedLoopbackPort::reserve();
+        let _closed_port = crate::loopback::test_support::ClosedLoopbackPort::reserve().await;
         let closed_addr = _closed_port.v4_addr();
         let closed_probe: Value = cmd(
             "sandboxes_test_connection",

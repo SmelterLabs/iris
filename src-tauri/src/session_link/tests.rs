@@ -1777,7 +1777,7 @@ async fn gateway_restart_on_new_port_invalidates_stale_ticket_channel_and_recove
     });
 
     // Hold a guaranteed-closed loopback port for Gateway #1's dead HTTP origin once restarted.
-    let _closed_port = crate::loopback::test_support::ClosedLoopbackPort::reserve();
+    let _closed_port = crate::loopback::test_support::ClosedLoopbackPort::reserve().await;
     let closed_port = _closed_port.port();
     let dead_http_origin = format!("http://127.0.0.1:{closed_port}");
     let dead_ws_url = format!("ws://127.0.0.1:{closed_port}/api/ws");

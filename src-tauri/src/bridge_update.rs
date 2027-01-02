@@ -1259,7 +1259,7 @@ mod tests {
         let old_url = spawn_mock_gateway(mock_old).await;
 
         // Hold a bound, non-listening loopback port so `host-offline` fails fast without a race.
-        let _closed_port = crate::loopback::test_support::ClosedLoopbackPort::reserve();
+        let _closed_port = crate::loopback::test_support::ClosedLoopbackPort::reserve().await;
         let dead_port = _closed_port.port();
 
         let dir = tempfile::tempdir().unwrap();

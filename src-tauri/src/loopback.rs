@@ -664,38 +664,84 @@ pub(crate) mod test_support {
 
     const MAX_BIND_ATTEMPTS: usize = 64;
 
+    /// Keeps a loopback `(ip, port)` reserved against parallel ephemeral binds while ensuring
+    /// any `connect()` attempt to `(ip, port)` immediately fails with `ConnectionRefused`.
+    ///
+    /// On Windows and Linux, a bound-but-not-listening `TcpSocket` achieves both directly.
+    /// On macOS (XNU), `tcp_input` silently drops SYNs to a bound `TCPS_CLOSED` socket instead of
+    /// sending RST, causing `connect()` to hang until `ETIMEDOUT`. Connecting the bound socket to
+    /// a temporary local peer and holding the established pair open (without a listener) keeps
+    /// the port occupied in the kernel port table so ephemeral binds skip it, while any new
+    /// `connect()` to `(ip, port)` receives an immediate TCP RST (`ECONNREFUSED`).
+    pub(crate) struct PortGuard {
+        #[cfg(not(target_os = "macos"))]
+        _socket: TcpSocket,
+        #[cfg(target_os = "macos")]
+        _pair: (tokio::net::TcpStream, tokio::net::TcpStream),
+    }
+
+    #[cfg(windows)]
     pub(crate) fn bind_unlistening_v4(port: u16) -> io::Result<TcpSocket> {
         let sock = TcpSocket::new_v4()?;
         sock.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
         Ok(sock)
     }
 
-    fn bind_unlistening_v6(port: u16) -> io::Result<TcpSocket> {
-        let sock = TcpSocket::new_v6()?;
-        sock.bind(SocketAddr::from((Ipv6Addr::LOCALHOST, port)))?;
-        Ok(sock)
+    #[cfg(not(target_os = "macos"))]
+    async fn bind_closed_guard(addr: SocketAddr) -> io::Result<(u16, PortGuard)> {
+        let sock = match addr {
+            SocketAddr::V4(_) => TcpSocket::new_v4()?,
+            SocketAddr::V6(_) => TcpSocket::new_v6()?,
+        };
+        sock.bind(addr)?;
+        let port = sock.local_addr()?.port();
+        Ok((port, PortGuard { _socket: sock }))
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn bind_closed_guard(addr: SocketAddr) -> io::Result<(u16, PortGuard)> {
+        let (sock, peer_bind) = match addr {
+            SocketAddr::V4(_) => (
+                TcpSocket::new_v4()?,
+                SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            ),
+            SocketAddr::V6(_) => (
+                TcpSocket::new_v6()?,
+                SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+            ),
+        };
+        sock.bind(addr)?;
+        let port = sock.local_addr()?.port();
+        let peer_listener = TcpListener::bind(peer_bind).await?;
+        let peer_addr = peer_listener.local_addr()?;
+        let (client, (server, _)) =
+            tokio::try_join!(sock.connect(peer_addr), peer_listener.accept())?;
+        drop(peer_listener);
+        Ok((port, PortGuard { _pair: (client, server) }))
     }
 
     fn is_port_unavailable(err: &io::Error) -> bool {
         matches!(err.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied)
     }
 
-    /// Holds an ephemeral port reserved on both `127.0.0.1` and `[::1]` via bound, non-listening
-    /// TCP sockets. Any connect attempt receives `ConnectionRefused` (and on Windows the TCP
-    /// tables report neither family as `LISTEN`), while parallel tests cannot steal the port.
+    /// Holds an ephemeral port reserved on both `127.0.0.1` and `[::1]` without listening on it.
+    /// Any connect attempt receives `ConnectionRefused` (and on Windows the TCP tables report
+    /// neither family as `LISTEN`), while parallel tests cannot steal the port.
     pub(crate) struct ClosedLoopbackPort {
         port: u16,
-        _v4_guard: TcpSocket,
-        _v6_guard: Option<TcpSocket>,
+        _v4_guard: PortGuard,
+        _v6_guard: Option<PortGuard>,
     }
 
     impl ClosedLoopbackPort {
-        pub(crate) fn reserve() -> Self {
+        pub(crate) async fn reserve() -> Self {
             for _ in 0..MAX_BIND_ATTEMPTS {
-                let v4_guard = bind_unlistening_v4(0).expect("bind closed IPv4 loopback port");
-                let port = v4_guard.local_addr().expect("closed IPv4 local_addr").port();
-                match bind_unlistening_v6(port) {
-                    Ok(v6_guard) => {
+                let (port, v4_guard) =
+                    bind_closed_guard(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                        .await
+                        .expect("reserve closed IPv4 loopback port");
+                match bind_closed_guard(SocketAddr::from((Ipv6Addr::LOCALHOST, port))).await {
+                    Ok((_, v6_guard)) => {
                         return Self {
                             port,
                             _v4_guard: v4_guard,
@@ -725,11 +771,11 @@ pub(crate) mod test_support {
     }
 
     /// A loopback `TcpListener` on one address family whose peer loopback family (`[::1]` or
-    /// `127.0.0.1`) is held bound-but-not-listening on the same port so parallel tests cannot
-    /// collide on `localhost:<port>`.
+    /// `127.0.0.1`) is held non-listening on the same port so parallel tests cannot collide on
+    /// `localhost:<port>`.
     pub(crate) struct ExclusiveLoopbackListener {
         listener: TcpListener,
-        peer_guard: Option<TcpSocket>,
+        peer_guard: Option<PortGuard>,
     }
 
     impl ExclusiveLoopbackListener {
@@ -745,8 +791,8 @@ pub(crate) mod test_support {
             for _ in 0..MAX_BIND_ATTEMPTS {
                 let listener = TcpListener::bind(addr).await.expect("bind IPv4 listener");
                 let port = listener.local_addr().expect("IPv4 local_addr").port();
-                match bind_unlistening_v6(port) {
-                    Ok(v6_guard) => {
+                match bind_closed_guard(SocketAddr::from((Ipv6Addr::LOCALHOST, port))).await {
+                    Ok((_, v6_guard)) => {
                         return Self {
                             listener,
                             peer_guard: Some(v6_guard),
@@ -768,8 +814,8 @@ pub(crate) mod test_support {
             for _ in 0..MAX_BIND_ATTEMPTS {
                 let listener = TcpListener::bind("[::1]:0").await.ok()?;
                 let port = listener.local_addr().ok()?.port();
-                match bind_unlistening_v4(port) {
-                    Ok(v4_guard) => {
+                match bind_closed_guard(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).await {
+                    Ok((_, v4_guard)) => {
                         return Some(Self {
                             listener,
                             peer_guard: Some(v4_guard),
@@ -786,7 +832,7 @@ pub(crate) mod test_support {
             self.listener.local_addr().expect("listener local_addr").port()
         }
 
-        pub(crate) fn into_parts(self) -> (TcpListener, Option<TcpSocket>) {
+        pub(crate) fn into_parts(self) -> (TcpListener, Option<PortGuard>) {
             (self.listener, self.peer_guard)
         }
     }
@@ -795,7 +841,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::test_support::{ClosedLoopbackPort, ExclusiveLoopbackListener};
+    use super::test_support::{ClosedLoopbackPort, ExclusiveLoopbackListener, PortGuard};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -921,7 +967,7 @@ mod tests {
     struct TestHttpServer {
         task: tokio::task::JoinHandle<()>,
         requests: Arc<AtomicUsize>,
-        _peer_guard: Option<TcpSocket>,
+        _peer_guard: Option<PortGuard>,
     }
 
     impl TestHttpServer {
@@ -938,7 +984,7 @@ mod tests {
 
     fn spawn_http_server(
         listener: TcpListener,
-        peer_guard: Option<TcpSocket>,
+        peer_guard: Option<PortGuard>,
         response: String,
     ) -> TestHttpServer {
         let response: Arc<[u8]> = response.into_bytes().into();
@@ -977,7 +1023,7 @@ mod tests {
     #[tokio::test]
     async fn probe_port_and_conflict_avoid_refused_connects_and_detect_v4_and_v6() {
         // Closed port
-        let closed = ClosedLoopbackPort::reserve();
+        let closed = ClosedLoopbackPort::reserve().await;
         let closed_port = closed.port();
         let closed_count = Arc::new(AtomicUsize::new(0));
         let (p4, p6, any) = TEST_CONNECT_COUNT
@@ -1075,7 +1121,7 @@ mod tests {
         }
 
         // Closed localhost
-        let closed = ClosedLoopbackPort::reserve();
+        let closed = ClosedLoopbackPort::reserve().await;
         let closed_port = closed.port();
         let closed_count = Arc::new(AtomicUsize::new(0));
         let err = TEST_CONNECT_COUNT
@@ -1152,7 +1198,7 @@ mod tests {
         drop(server);
 
         // Closed port preserves connect error fidelity and skips refused SYN waits when direct.
-        let closed = ClosedLoopbackPort::reserve();
+        let closed = ClosedLoopbackPort::reserve().await;
         let closed_port = closed.port();
         #[cfg(windows)]
         {
@@ -1285,7 +1331,7 @@ mod tests {
         }
 
         // Closed localhost port must fail cleanly with Unreachable / offline.
-        let closed = ClosedLoopbackPort::reserve();
+        let closed = ClosedLoopbackPort::reserve().await;
         let closed_port = closed.port();
         let closed_base = format!("http://localhost:{closed_port}");
         let conn = probe_connection(&client, &closed_base, None).await;
@@ -1523,17 +1569,39 @@ mod tests {
 
     #[tokio::test]
     async fn exclusive_loopback_guards_block_peer_family_port_collisions() {
-        let closed = ClosedLoopbackPort::reserve();
-        let closed_v4 = TcpListener::bind(closed.v4_addr()).await;
+        let closed = ClosedLoopbackPort::reserve().await;
+        let closed_v4 = TcpSocket::new_v4().unwrap().bind(closed.v4_addr());
         assert_eq!(closed_v4.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let listener_v4 = TcpListener::bind(closed.v4_addr()).await;
+            assert_eq!(listener_v4.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        }
+        #[cfg(not(windows))]
+        {
+            let conn = timeout(Duration::from_secs(1), TcpStream::connect(closed.v4_addr()))
+                .await
+                .expect("closed IPv4 guard must refuse immediately rather than time out");
+            assert_eq!(conn.unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+        }
         #[cfg(windows)]
         assert_eq!(listening_families(closed.port()), Some((false, false)));
         drop(closed);
 
         if let Some(v6) = ExclusiveLoopbackListener::bind_v6().await {
             let v6_port = v6.port();
-            let v4_collision = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, v6_port))).await;
+            let v4_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, v6_port));
+            let v4_collision = TcpSocket::new_v4().unwrap().bind(v4_addr);
             assert_eq!(v4_collision.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+            #[cfg(not(target_os = "macos"))]
+            assert_eq!(TcpListener::bind(v4_addr).await.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+            #[cfg(not(windows))]
+            {
+                let conn = timeout(Duration::from_secs(1), TcpStream::connect(v4_addr))
+                    .await
+                    .expect("guarded IPv4 peer port must refuse immediately rather than time out");
+                assert_eq!(conn.unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+            }
             #[cfg(windows)]
             assert_eq!(listening_families(v6_port), Some((false, true)));
             drop(v6);
@@ -1542,8 +1610,18 @@ mod tests {
         let v4 = ExclusiveLoopbackListener::bind_v4().await;
         let v4_port = v4.port();
         if TcpListener::bind("[::1]:0").await.is_ok() {
-            let v6_collision = TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, v4_port))).await;
+            let v6_addr = SocketAddr::from((Ipv6Addr::LOCALHOST, v4_port));
+            let v6_collision = TcpSocket::new_v6().unwrap().bind(v6_addr);
             assert_eq!(v6_collision.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+            #[cfg(not(target_os = "macos"))]
+            assert_eq!(TcpListener::bind(v6_addr).await.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+            #[cfg(not(windows))]
+            {
+                let conn = timeout(Duration::from_secs(1), TcpStream::connect(v6_addr))
+                    .await
+                    .expect("guarded IPv6 peer port must refuse immediately rather than time out");
+                assert_eq!(conn.unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+            }
         }
         #[cfg(windows)]
         assert_eq!(listening_families(v4_port), Some((true, false)));

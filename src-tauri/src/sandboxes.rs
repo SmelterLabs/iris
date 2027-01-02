@@ -1401,7 +1401,7 @@ mod tests {
         assert_eq!(result.http_status, Some(502));
 
         // Hold a bound, non-listening loopback port so parallel tests cannot steal it.
-        let closed = crate::loopback::test_support::ClosedLoopbackPort::reserve();
+        let closed = crate::loopback::test_support::ClosedLoopbackPort::reserve().await;
         let addr = closed.v4_addr();
         let result = probe_sandbox(&format!("http://{addr}/"), IRIS).await;
         assert_eq!(result.outcome, SandboxProbeOutcome::Unreachable);
@@ -1466,7 +1466,7 @@ mod tests {
         assert_eq!(result.reason, Some(FrameReason::XFrameOptionsDeny));
 
         // Unreachable errors stay generic and never expose raw OS/socket error text.
-        let closed = crate::loopback::test_support::ClosedLoopbackPort::reserve();
+        let closed = crate::loopback::test_support::ClosedLoopbackPort::reserve().await;
         let closed_addr = closed.v4_addr();
         let unreachable = probe_sandbox(&format!("http://{closed_addr}/"), IRIS).await;
         assert_eq!(unreachable.outcome, SandboxProbeOutcome::Unreachable);

@@ -803,7 +803,7 @@ mod tests {
         assert!(missing.message.unwrap().contains("No access token"));
 
         // Hold a bound, non-listening loopback port so parallel tests cannot steal it.
-        let closed = crate::loopback::test_support::ClosedLoopbackPort::reserve();
+        let closed = crate::loopback::test_support::ClosedLoopbackPort::reserve().await;
         let addr = closed.v4_addr();
         let (client, cfg) = remote_setup(&format!("http://{addr}"), TOKEN);
         let offline = fetch_remote_folder(&client, &cfg, "host-remote", "/workspace", false, true).await;

@@ -4157,7 +4157,7 @@ mod tests {
     async fn connection_test_reports_unreachable_and_invalid_addresses() {
         let client = probe_client();
         // Hold a bound, non-listening loopback port so parallel tests cannot steal it.
-        let closed = crate::loopback::test_support::ClosedLoopbackPort::reserve();
+        let closed = crate::loopback::test_support::ClosedLoopbackPort::reserve().await;
         let addr = closed.v4_addr();
 
         let unreachable = probe_connection(&client, &format!("http://{addr}"), Some("t")).await;
