@@ -2349,7 +2349,15 @@ function mergeJoinedTurn(stored: Turn, live: Turn): Turn {
   }
 
   const running = live.outcome === 'running';
+  let liveFinalDurationSec: number | null = null;
   if (!running && live.outcome !== 'completed') {
+    for (let i = live.blocks.length - 1; i >= 0; i -= 1) {
+      const b = live.blocks[i];
+      if (b.kind === 'activity') {
+        liveFinalDurationSec = b.durationSec;
+        break;
+      }
+    }
     const tail = merged[merged.length - 1];
     if (!tail || tail.kind !== 'activity') {
       merged.push({
@@ -2357,19 +2365,25 @@ function mergeJoinedTurn(stored: Turn, live: Turn): Turn {
         id: `${live.id}/tail`,
         items: [],
         state: live.outcome,
-        durationSec: null,
+        durationSec: liveFinalDurationSec,
       });
     }
   }
 
   // Match `finishTurn`: while a turn is running, every activity block stays `running` so
   // nothing folds and the tail block renders `LiveStatusLine` without a stale duration; once
-  // ended, earlier blocks are `completed` and the final activity block carries `live.outcome`.
+  // ended, earlier blocks are `completed` and the final activity block carries `live.outcome`
+  // (and for stopped/failed turns, the whole-turn duration computed on `live`).
   const normalized: TurnBlock[] = merged.map((block, index) => {
     if (block.kind !== 'activity') return block;
     const isLast = index === merged.length - 1;
     const state: TurnOutcome = running ? 'running' : isLast ? live.outcome : 'completed';
-    const durationSec = running && isLast ? null : block.durationSec;
+    const durationSec =
+      running && isLast
+        ? null
+        : !running && isLast && live.outcome !== 'completed'
+          ? (liveFinalDurationSec ?? block.durationSec)
+          : block.durationSec;
     const needsToolSettle = state !== 'running' && block.items.some((i) => i.kind === 'tool' && i.state === 'running');
     if (block.state === state && block.durationSec === durationSec && !needsToolSettle) {
       return block;

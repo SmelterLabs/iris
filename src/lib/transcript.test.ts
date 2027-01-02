@@ -1223,7 +1223,8 @@ describe('turns the gateway or another client started', () => {
     expect(thinkingActs[0].state).toBe('running');
     expect(thinkingActs[0].durationSec).toBeNull();
 
-    // When the joined turn stops or fails, the last activity block carries that outcome.
+    // When the joined turn stops or fails, the last activity block carries that outcome and
+    // the whole-turn duration from the live run rather than a short stored block's duration.
     const stopped = play(runningCall, [{ event: 'run.cancelled' }]);
     const mergedStopped = mergeTurns(
       buildHistoryTurns(storedWithRunningTool),
@@ -1232,7 +1233,39 @@ describe('turns the gateway or another client started', () => {
     );
     const stoppedActs = activityBlocks(mergedStopped[1]);
     expect(stoppedActs[0].state).toBe('stopped');
+    expect(stoppedActs[0].durationSec).toBe(1);
     expect(stoppedActs[0].items[0]).toMatchObject({ kind: 'tool', id: 'call-1', state: 'unknown' });
+
+    const stoppedAfterLongThink = applyRunStreamPayload(
+      thinking,
+      frame(thinking.runId, 99, { event: 'run.cancelled' }),
+      thinking.startedAt + 180_000,
+    );
+    const mergedLongStopped = mergeTurns(
+      buildHistoryTurns(storedDoneTool),
+      buildLiveTurn(stoppedAfterLongThink),
+      liveMatchContext(stoppedAfterLongThink, null, storedDoneTool),
+    );
+    const longStoppedActs = activityBlocks(mergedLongStopped[1]);
+    expect(longStoppedActs[0].state).toBe('stopped');
+    expect(longStoppedActs[0].durationSec).toBe(180);
+
+    // When a stopped joined turn ends on a stored reply, the appended tail block also carries
+    // the whole-turn duration.
+    const storedWithReply: PersistedMessage[] = [
+      ...storedDoneTool,
+      { id: 6, role: 'assistant', content: 'Halfway done.', timestamp: 612 },
+    ];
+    const mergedStoppedTail = mergeTurns(
+      buildHistoryTurns(storedWithReply),
+      buildLiveTurn(stoppedAfterLongThink),
+      liveMatchContext(stoppedAfterLongThink, null, storedWithReply),
+    );
+    const tailActs = activityBlocks(mergedStoppedTail[1]);
+    expect(tailActs).toHaveLength(2);
+    expect(tailActs[0].state).toBe('completed');
+    expect(tailActs[1].state).toBe('stopped');
+    expect(tailActs[1].durationSec).toBe(180);
   });
 
   it('deduplicates a joined automation notice once stored history loads it', () => {
