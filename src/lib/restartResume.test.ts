@@ -3,11 +3,15 @@ import {
   DEFAULT_AUTO_RESUME_AFTER_RESTART,
   countStoppedBackgroundTasks,
   describeRestartResumeNotice,
+  formatStoppedTasksSummary,
   parseAutoResumeAfterRestart,
   resolveRestartReopenSession,
+  resolveRestartSessionLabel,
   sessionsToReattachFromResume,
+  shortRestartSessionId,
 } from './restartResume';
 import type {
+  AgentConfig,
   RestartResumeState,
   RestartResumeUpdatedEvent,
   RestartSessionEntry,
@@ -232,6 +236,7 @@ describe('describeRestartResumeNotice', () => {
       headline: 'Resumed 2 sessions after restart',
       detail: null,
       waitingSessions: [],
+      stoppedTaskSessions: [],
     });
   });
 
@@ -251,6 +256,7 @@ describe('describeRestartResumeNotice', () => {
       headline: 'Re-attached 1 active session after restart',
       detail: null,
       waitingSessions: [],
+      stoppedTaskSessions: [],
     });
   });
 
@@ -281,6 +287,7 @@ describe('describeRestartResumeNotice', () => {
       headline: 'Resumed 2 sessions after restart',
       detail: '1 session was paused because it is waiting for approval or your answer.',
       waitingSessions: [{ agentId: 'agent-beta', sessionId: 's3' }],
+      stoppedTaskSessions: [],
     });
   });
 
@@ -461,5 +468,310 @@ describe('background tasks stopped by a gateway restart', () => {
       }),
     );
     expect(targets).toEqual([{ agentId: 'agent-alpha', sessionId: 'idle-resumed' }]);
+  });
+
+  it('populates stoppedTaskSessions for skipped and reattached entries while omitting resumed and pending entries', () => {
+    const notice = describeRestartResumeNotice(
+      makeEvent({
+        resumed: 1,
+        reattached: 1,
+        skipped: 2,
+        sessions: [
+          makeEntry({
+            agentId: 'agent-alpha',
+            sessionId: 's-handed',
+            state: 'resumed',
+            backgroundTasks: [stoppedTask('npm run dev')],
+          }),
+          makeEntry({
+            agentId: 'agent-alpha',
+            sessionId: 's-pending',
+            state: 'pending',
+            backgroundTasks: [stoppedTask('sleep 5')],
+          }),
+          makeEntry({
+            agentId: 'agent-alpha',
+            sessionId: 's-skipped',
+            status: 'idle',
+            state: 'skipped',
+            skipReason: 'auto-resume disabled',
+            backgroundTasks: [
+              {
+                taskId: 'proc-1',
+                command: 'pnpm run dev --port 5173',
+                label: 'Frontend dev server',
+                cwd: '/workspace/demo-app',
+              },
+              stoppedTask('npm run watch'),
+            ],
+          }),
+          makeEntry({
+            agentId: 'agent-beta',
+            sessionId: 's-reattached',
+            state: 'reattached',
+            backgroundTasks: [stoppedTask('pytest --watch')],
+            backgroundTasksOmitted: 2,
+          }),
+          // Duplicate entry for the same agentId:sessionId must be deduplicated.
+          makeEntry({
+            agentId: 'agent-alpha',
+            sessionId: 's-skipped',
+            status: 'idle',
+            state: 'skipped',
+            skipReason: 'auto-resume disabled',
+            backgroundTasks: [stoppedTask('duplicate-ignored')],
+          }),
+        ],
+      }),
+    );
+
+    expect(notice?.stoppedTaskSessions).toEqual([
+      {
+        agentId: 'agent-alpha',
+        sessionId: 's-skipped',
+        taskCount: 2,
+        taskLabels: ['Frontend dev server', 'npm run watch'],
+      },
+      {
+        agentId: 'agent-beta',
+        sessionId: 's-reattached',
+        taskCount: 3,
+        taskLabels: ['pytest --watch'],
+      },
+    ]);
+    expect(notice?.detail).toContain('ask in those chats if they are still needed.');
+  });
+
+  it('never leaks withheld command text into stoppedTaskSessions taskLabels', () => {
+    const notice = describeRestartResumeNotice(
+      makeEvent({
+        skipped: 1,
+        sessions: [
+          makeEntry({
+            agentId: 'agent-alpha',
+            sessionId: 's-secret',
+            status: 'idle',
+            state: 'skipped',
+            skipReason: 'auto-resume disabled',
+            backgroundTasks: [
+              {
+                taskId: 'proc-secret-1',
+                command: 'API_TOKEN=[REDACTED] curl https://api.example.test',
+                commandWithheld: true,
+              },
+              {
+                taskId: 'proc-secret-2',
+                command: 'SECRET=[REDACTED] ./deploy.sh',
+                label: 'Staging deploy watcher',
+                commandWithheld: true,
+              },
+              {
+                taskId: 'proc-secret-3',
+                command: 'BEARER=[REDACTED] sync',
+                label: 'BEARER=[REDACTED] sync',
+                commandWithheld: true,
+              },
+              {
+                taskId: 'proc-secret-4',
+                command: 'SECRET_TOKEN=***  uvicorn app:app\n--reload --port 8000',
+                label: 'SECRET_TOKEN=*** uvicorn app:app',
+                commandWithheld: true,
+              },
+              {
+                taskId: 'proc-secret-5',
+                command: 'cd /workspace/demo-app\n./agent-sync --workspace demo --key ***',
+                label: './agent-sync --workspace demo…',
+                commandWithheld: true,
+              },
+              {
+                taskId: 'proc-secret-6',
+                command: '# API worker\nSECRET_TOKEN=***  uvicorn app:app',
+                label: 'API worker',
+                commandWithheld: true,
+              },
+              {
+                taskId: 'proc-secret-7',
+                command: '# ./agent-sync --workspace demo --key ***\nnpm run watch',
+                label: './agent-sync --workspace demo…',
+                commandWithheld: true,
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+
+    expect(notice?.stoppedTaskSessions).toEqual([
+      {
+        agentId: 'agent-alpha',
+        sessionId: 's-secret',
+        taskCount: 7,
+        taskLabels: ['Staging deploy watcher', 'API worker'],
+      },
+    ]);
+    expect(JSON.stringify(notice?.stoppedTaskSessions)).not.toContain('API_TOKEN');
+    expect(JSON.stringify(notice?.stoppedTaskSessions)).not.toContain('SECRET=');
+    expect(JSON.stringify(notice?.stoppedTaskSessions)).not.toContain('SECRET_TOKEN');
+    expect(JSON.stringify(notice?.stoppedTaskSessions)).not.toContain('BEARER=');
+    expect(JSON.stringify(notice?.stoppedTaskSessions)).not.toContain('agent-sync');
+    expect(JSON.stringify(notice?.stoppedTaskSessions)).not.toContain('uvicorn');
+  });
+
+  it('keeps an explicit label matching a later line of a non-withheld multi-line command', () => {
+    const notice = describeRestartResumeNotice(
+      makeEvent({
+        skipped: 1,
+        sessions: [
+          makeEntry({
+            agentId: 'agent-alpha',
+            sessionId: 's-multiline',
+            status: 'idle',
+            state: 'skipped',
+            skipReason: 'auto-resume disabled',
+            backgroundTasks: [
+              {
+                taskId: 'proc-dev',
+                command: 'cd /workspace/demo-app\nnpm run dev',
+                label: 'npm run dev',
+                commandWithheld: false,
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+
+    expect(notice?.stoppedTaskSessions).toEqual([
+      {
+        agentId: 'agent-alpha',
+        sessionId: 's-multiline',
+        taskCount: 1,
+        taskLabels: ['npm run dev'],
+      },
+    ]);
+  });
+
+  it('tracks sessions that only report backgroundTasksOmitted', () => {
+    const notice = describeRestartResumeNotice(
+      makeEvent({
+        skipped: 1,
+        sessions: [
+          makeEntry({
+            agentId: 'agent-alpha',
+            sessionId: 's-omitted',
+            status: 'idle',
+            state: 'skipped',
+            skipReason: 'auto-resume disabled',
+            backgroundTasks: [],
+            backgroundTasksOmitted: 4,
+          }),
+        ],
+      }),
+    );
+
+    expect(notice?.stoppedTaskSessions).toEqual([
+      {
+        agentId: 'agent-alpha',
+        sessionId: 's-omitted',
+        taskCount: 4,
+        taskLabels: [],
+      },
+    ]);
+  });
+});
+
+function makeAgent(overrides: Partial<AgentConfig> = {}): AgentConfig {
+  return {
+    id: 'agent-alpha',
+    hostId: 'host-local',
+    profile: null,
+    name: 'Alpha',
+    color: '#6366f1',
+    defaultProject: null,
+    ...overrides,
+  };
+}
+
+describe('resolveRestartSessionLabel & formatStoppedTasksSummary', () => {
+  const alpha = makeAgent({ id: 'agent-alpha', name: 'Alpha' });
+  const beta = makeAgent({ id: 'agent-beta', name: 'Beta' });
+
+  it('prefers the session title and appends agent name when multiple agents exist', () => {
+    const s1 = makeSession({
+      agentId: 'agent-alpha',
+      agentName: 'Alpha',
+      id: 'sess-1',
+      title: 'Fix checkout worker',
+    });
+
+    const single = resolveRestartSessionLabel(
+      { agentId: 'agent-alpha', sessionId: 'sess-1' },
+      [s1],
+      [alpha],
+    );
+    expect(single).toEqual({
+      title: 'Fix checkout worker',
+      agentName: 'Alpha',
+      displayLabel: 'Fix checkout worker',
+      hasSessionTitle: true,
+    });
+
+    const multi = resolveRestartSessionLabel(
+      { agentId: 'agent-alpha', sessionId: 'sess-1' },
+      [s1],
+      [alpha, beta],
+    );
+    expect(multi).toEqual({
+      title: 'Fix checkout worker',
+      agentName: 'Alpha',
+      displayLabel: 'Fix checkout worker (Alpha)',
+      hasSessionTitle: true,
+    });
+  });
+
+  it('falls back cleanly to agent name or short session id before sessions load or when missing', () => {
+    const knownAgent = resolveRestartSessionLabel(
+      { agentId: 'agent-beta', sessionId: 'sess-1234567890abcdef' },
+      [],
+      [alpha, beta],
+    );
+    expect(knownAgent).toEqual({
+      title: 'Beta · sess-123…',
+      agentName: 'Beta',
+      displayLabel: 'Beta · sess-123…',
+      hasSessionTitle: false,
+    });
+
+    const unknownAgent = resolveRestartSessionLabel(
+      { agentId: 'agent-missing', sessionId: 'sess-short' },
+      [],
+      [alpha],
+    );
+    expect(unknownAgent).toEqual({
+      title: 'Chat sess-short',
+      agentName: null,
+      displayLabel: 'Chat sess-short',
+      hasSessionTitle: false,
+    });
+
+    expect(shortRestartSessionId('  ')).toBe('chat');
+  });
+
+  it('formats stopped task summaries including omitted or withheld counts', () => {
+    expect(
+      formatStoppedTasksSummary({ taskCount: 1, taskLabels: ['Frontend dev server'] }),
+    ).toBe('Frontend dev server');
+    expect(
+      formatStoppedTasksSummary({ taskCount: 3, taskLabels: ['Frontend dev server'] }),
+    ).toBe('Frontend dev server (+2 more)');
+    expect(
+      formatStoppedTasksSummary({ taskCount: 3, taskLabels: ['a', 'b', 'c'] }, 2),
+    ).toBe('a, b (+1 more)');
+    expect(formatStoppedTasksSummary({ taskCount: 2, taskLabels: [] })).toBe(
+      '2 stopped background tasks',
+    );
+    expect(formatStoppedTasksSummary({ taskCount: 1, taskLabels: [] })).toBe(
+      '1 stopped background task',
+    );
   });
 });
