@@ -884,6 +884,8 @@ export interface AgentFetchError {
 export interface AllSessionsResponse {
   sessions: SessionSummary[];
   errors: AgentFetchError[];
+  /** Per-agent pagination flag (`true` when more sessions exist beyond this response). */
+  hasMoreByAgent?: Record<string, boolean>;
   /** Of the one host that was asked for; absent when every host was. */
   health?: HostHealthStatus;
   approvals?: GatewayPendingApproval[];

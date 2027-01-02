@@ -328,6 +328,7 @@
   import {
     MAX_TARGETED_SESSION_UPDATES,
     TITLE_FIELDS,
+    completeAgentsForPruning,
     isSessionNotFoundError,
     mergeSessionList,
     planSessionPush,
@@ -2027,14 +2028,13 @@
   }
 
   /** Prune missing sessions and retry only genuinely unnamed backfill candidates. */
-  function reconcileTitleRecords(list: SessionSummary[], answered: ReadonlySet<string>) {
+  function reconcileTitleRecords(
+    list: SessionSummary[],
+    answered: ReadonlySet<string>,
+    completeAgentIds: ReadonlySet<string>,
+  ) {
     if (!bootstrap || !localStateLoaded) return;
-    const counts = new Map<string, number>();
-    for (const s of list) counts.set(s.agentId, (counts.get(s.agentId) ?? 0) + 1);
     const agentIds = new Set(bootstrap.config.agents.map((a) => a.id));
-    const completeAgentIds = new Set(
-      [...answered].filter((id) => (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT),
-    );
     const liveKeys = new Set(list.map(sessionKey));
     titleRecords = pruneTitleRecords(titleRecords, {
       agentIds,
@@ -3401,10 +3401,16 @@
     }
     if (!sameSessions(before, listed)) sessions = withPart(sessions, answered, listed);
     fetchErrors = withPart(fetchErrors, ofHost, answer.errors);
-    pruneSeenFor(listed, answered);
+    const completeAgentIds = completeAgentsForPruning(
+      answeredSessions,
+      answered,
+      answer.hasMoreByAgent,
+      SESSION_PAGE_LIMIT,
+    );
+    pruneSeenFor(listed, completeAgentIds);
     // Also the path taken after a gateway restart or reconnect.
     if (prevSelected && answered.has(prevSelected.agentId)) refreshSelectedSessionMetrics();
-    reconcileTitleRecords(listed, answered);
+    reconcileTitleRecords(listed, answered, completeAgentIds);
     if (prevSelected && prevKey && !activeRuns[prevKey]) {
       const nextSelected = answeredSessions.find((s) => sessionKey(s) === prevKey);
       if (
@@ -3418,14 +3424,9 @@
   }
 
   /** Forget the seen markers of sessions that no longer exist (see `pruneSeenMarkers`). */
-  function pruneSeenFor(list: SessionSummary[], answered: ReadonlySet<string>) {
+  function pruneSeenFor(list: SessionSummary[], completeAgentIds: ReadonlySet<string>) {
     if (!seenReady || !bootstrap) return;
-    const counts = new Map<string, number>();
-    for (const s of list) counts.set(s.agentId, (counts.get(s.agentId) ?? 0) + 1);
     const agentIds = new Set(bootstrap.config.agents.map((a) => a.id));
-    const completeAgentIds = new Set(
-      [...answered].filter((id) => (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT),
-    );
     setSeenMarkers(
       pruneSeenMarkers(seenMarkers, {
         agentIds,

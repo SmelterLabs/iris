@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Stale session metadata pruning for native agents with 100+ sessions:** `list_all_sessions` now reports per-agent `hasMoreByAgent` pagination completeness so Iris prunes stale seen markers, title records, and saved drafts whenever a native agent returns its full paginated list (100–599 sessions with `hasMore: false`), while still preserving metadata when a list is truncated (`hasMore: true`) or served from the startup cache.
 - **Update dialog wait-for-idle wording:** when an update restarts the local Hermes gateway while runs are active, the update dialog now accurately explains that Hermes waits for active runs to finish (up to 30 minutes) before restarting unless you choose **Restart now**, while keeping the **Continue interrupted sessions** guidance accurate for both settings.
 - **Deep-link host widening no longer overwrites the saved host filter:** temporarily widening the sidebar to All hosts to reveal a session on another host (or a startup agent on another host) now stays in memory only, so toggling the sidebar, rail, or any other UI preference afterwards no longer wipes `ui.hostFilter` in `config.json`. Explicitly selecting a host pill or **All** clears the override and persists as expected.
 - **Combined app and local gateway updates:** when an update also restarts the local Hermes gateway and that restart fails to start, Iris now surfaces the error in the update result and top deploy banner while rebuilding instead of silently discarding it.

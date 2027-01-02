@@ -263,6 +263,10 @@ pub struct AgentFetchError {
 pub struct AllSessionsResponse {
     pub sessions: Vec<NormalizedSession>,
     pub errors: Vec<AgentFetchError>,
+    /// Per-agent pagination flag (`true` when more sessions exist beyond this response, or when
+    /// served from a startup cache that may be incomplete).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub has_more_by_agent: HashMap<String, bool>,
     /// The state and the open approvals of the one host that was asked for; absent when every
     /// host was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1401,7 +1405,7 @@ impl GatewayClient {
             let agent_name = agent.name.clone();
             async move {
                 match self.list_sessions(cfg, &agent_id, query).await {
-                    Ok(page) => Ok(page.sessions),
+                    Ok(page) => Ok((page.agent_id, page.has_more, page.sessions)),
                     Err(err) => Err(AgentFetchError {
                         host_id,
                         agent_id,
@@ -1415,15 +1419,20 @@ impl GatewayClient {
         let results = join_all(futs).await;
         let mut sessions = Vec::new();
         let mut errors = Vec::new();
+        let mut has_more_by_agent = HashMap::new();
         for res in results {
             match res {
-                Ok(mut list) => sessions.append(&mut list),
+                Ok((agent_id, has_more, mut list)) => {
+                    has_more_by_agent.insert(agent_id, has_more);
+                    sessions.append(&mut list);
+                }
                 Err(err) => errors.push(err),
             }
         }
         AllSessionsResponse {
             sessions,
             errors,
+            has_more_by_agent,
             health: None,
             approvals: None,
             approval_coverage: None,

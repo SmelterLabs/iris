@@ -809,6 +809,7 @@ pub async fn list_all_sessions_hybrid(
     let mut cached_hosts: HashSet<String> = HashSet::new();
     let mut sessions: Vec<NormalizedSession> = Vec::new();
     let mut errors: Vec<AgentFetchError> = Vec::new();
+    let mut has_more_by_agent: HashMap<String, bool> = HashMap::new();
 
     for host in &cfg.hosts {
         if let Some(host_link) = state.links.host_link(cfg, &host.id) {
@@ -816,6 +817,11 @@ pub async fn list_all_sessions_hybrid(
             if !host_link.is_connected() && matches!(link_state.as_str(), "idle" | "connecting") {
                 if let Some(cached) = state.session_cache.get_host(&host.id) {
                     cached_hosts.insert(host.id.clone());
+                    // A startup cache snapshot may be stale or partial; never treat it as
+                    // complete for pruning seen markers, title records, or drafts.
+                    for agent in cfg.agents.iter().filter(|a| a.host_id == host.id) {
+                        has_more_by_agent.insert(agent.id.clone(), true);
+                    }
                     for s in &cached {
                         state
                             .links
@@ -837,7 +843,7 @@ pub async fn list_all_sessions_hybrid(
             let agent_name = agent.name.clone();
             async move {
                 match list_sessions_native(state, cfg, &agent_id, query).await {
-                    Ok(Some(page)) => Ok((host_id, page.sessions)),
+                    Ok(Some(page)) => Ok((host_id, page.agent_id, page.has_more, page.sessions)),
                     Ok(None) => match state.gateway.list_sessions(cfg, &agent_id, query).await {
                         Ok(page) => {
                             for s in &page.sessions {
@@ -845,7 +851,7 @@ pub async fn list_all_sessions_hybrid(
                                     .links
                                     .note_source(&s.agent_id, &s.id, s.source.as_deref());
                             }
-                            Ok((host_id, page.sessions))
+                            Ok((host_id, page.agent_id, page.has_more, page.sessions))
                         }
                         Err(err) => Err(AgentFetchError {
                             host_id,
@@ -869,7 +875,8 @@ pub async fn list_all_sessions_hybrid(
     let mut errored_hosts: HashSet<String> = HashSet::new();
     for res in results {
         match res {
-            Ok((host_id, mut list)) => {
+            Ok((host_id, agent_id, has_more, mut list)) => {
+                has_more_by_agent.insert(agent_id, has_more);
                 by_host.entry(host_id).or_default().extend(list.clone());
                 sessions.append(&mut list);
             }
@@ -895,6 +902,7 @@ pub async fn list_all_sessions_hybrid(
     AllSessionsResponse {
         sessions,
         errors,
+        has_more_by_agent,
         health: None,
         approvals: None,
         approval_coverage: None,
@@ -4094,8 +4102,69 @@ mod tests {
 
         let all = list_all_sessions_hybrid(&state, &cfg, &SessionListQuery::default()).await;
         assert_eq!((all.sessions.len(), all.errors.len()), (1, 1));
+        assert_eq!(all.has_more_by_agent.get("alpha"), Some(&true));
         let sent = serde_json::to_value(&all).unwrap();
         assert_eq!((sent.get("health"), sent.get("approvals")), (None, None));
+    }
+
+    #[tokio::test]
+    async fn list_host_sessions_reports_per_agent_has_more_for_paginated_native_agents() {
+        let app = axum::Router::new().fallback(|uri: axum::http::Uri| async move {
+            let query = uri.query().unwrap_or("");
+            if uri.path() == "/api/status" {
+                return axum::Json(json!({ "status": "ok", "version": "1.0.0" }));
+            }
+            let parse_u64 = |key: &str| -> u64 {
+                query
+                    .split('&')
+                    .find_map(|p| p.strip_prefix(&format!("{key}=")))
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(0)
+            };
+            let is_worker = query.contains("profile=worker");
+            let is_archived = query.contains("archived=only");
+            let limit = parse_u64("limit").max(1);
+            let offset = parse_u64("offset");
+            // `alpha` has 150 active + 0 archived (complete across 2 pages -> has_more = false).
+            // `worker` has 650 active + 0 archived (capped at 500 -> has_more = true).
+            let total = if is_archived {
+                0
+            } else if is_worker {
+                650
+            } else {
+                150
+            };
+            let end = (offset + limit).min(total);
+            let prefix = if is_worker { "w" } else { "a" };
+            let rows: Vec<_> = (offset..end)
+                .map(|i| json!({ "id": format!("{prefix}-{i}"), "title": format!("Chat {i}"), "started_at": 100 + i }))
+                .collect();
+            axum::Json(json!({ "sessions": rows, "total": total }))
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(&dir, origin);
+        let mut cfg = state.snapshot_config().unwrap();
+        let mut worker = cfg.agents[0].clone();
+        worker.id = "worker".into();
+        worker.profile = Some("worker".into());
+        cfg.agents.push(worker);
+
+        let query = SessionListQuery {
+            limit: Some(100),
+            ..SessionListQuery::default()
+        };
+        let res = list_host_sessions(&state, cfg, "host-a", &query).await.unwrap();
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        assert_eq!(res.sessions.iter().filter(|s| s.agent_id == "alpha").count(), 150);
+        assert_eq!(res.sessions.iter().filter(|s| s.agent_id == "worker").count(), 500);
+        assert_eq!(res.has_more_by_agent.get("alpha"), Some(&false));
+        assert_eq!(res.has_more_by_agent.get("worker"), Some(&true));
+        server.abort();
     }
 
     #[tokio::test]

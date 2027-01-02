@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_TARGETED_SESSION_UPDATES,
   TITLE_FIELDS,
+  completeAgentsForPruning,
   isSessionNotFoundError,
   mergeSessionList,
   planSessionPush,
@@ -656,5 +657,58 @@ describe('reconcileSessions and sameSessionSummary', () => {
       ctx({ createdAtMs: new Map([['agent-alpha:new', 1500]]) }),
     );
     expect(mergedKept).toBe(withKept);
+  });
+});
+
+describe('completeAgentsForPruning', () => {
+  const many = (agentId: string, count: number) =>
+    Array.from({ length: count }, (_, i) => session(`s-${i}`, { agentId }));
+
+  it('treats a native agent with >= 100 sessions as complete when hasMoreByAgent is false', () => {
+    const complete = completeAgentsForPruning(
+      many('agent-alpha', 150),
+      new Set(['agent-alpha']),
+      { 'agent-alpha': false },
+      100,
+    );
+    expect([...complete]).toEqual(['agent-alpha']);
+  });
+
+  it('treats an agent as incomplete when hasMoreByAgent is true, regardless of row count', () => {
+    const complete = completeAgentsForPruning(
+      [...many('agent-alpha', 150), ...many('agent-beta', 12)],
+      new Set(['agent-alpha', 'agent-beta']),
+      { 'agent-alpha': true, 'agent-beta': true },
+      100,
+    );
+    expect([...complete]).toEqual([]);
+  });
+
+  it('falls back to the page-limit heuristic only when hasMoreByAgent omits the agent', () => {
+    const complete = completeAgentsForPruning(
+      [...many('agent-small', 99), ...many('agent-full', 100), ...many('agent-native', 250)],
+      new Set(['agent-small', 'agent-full', 'agent-native']),
+      { 'agent-native': false },
+      100,
+    );
+    expect([...complete].sort()).toEqual(['agent-native', 'agent-small']);
+
+    const fallbackOnly = completeAgentsForPruning(
+      [...many('agent-small', 99), ...many('agent-full', 100)],
+      new Set(['agent-small', 'agent-full']),
+      undefined,
+      100,
+    );
+    expect([...fallbackOnly]).toEqual(['agent-small']);
+  });
+
+  it('never marks an unanswered agent complete even if hasMoreByAgent mentions it', () => {
+    const complete = completeAgentsForPruning(
+      [],
+      new Set(),
+      { 'agent-alpha': false },
+      100,
+    );
+    expect([...complete]).toEqual([]);
   });
 });
