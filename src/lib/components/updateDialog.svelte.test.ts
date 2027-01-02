@@ -120,7 +120,10 @@ describe('UpdateDialog restart notices', () => {
     const shown = notices();
     expect(shown).toHaveLength(1);
     expect(shown[0].className).toContain('iris-tint-info');
-    expect(shown[0].textContent).toContain('1 active run will pause and continue automatically');
+    expect(shown[0].textContent).toContain(
+      'wait for 1 active run to finish before restarting (up to 30 minutes) unless you choose Restart now',
+    );
+    expect(shown[0].textContent).toContain('If interrupted, it will continue automatically afterwards.');
     expect(shown[0].textContent).toContain('1 run waiting on your approval or answer');
     expect(shown[0].querySelector('button')).toBeNull();
   });
@@ -135,7 +138,10 @@ describe('UpdateDialog restart notices', () => {
     const shown = notices();
     expect(shown).toHaveLength(1);
     expect(shown[0].className).toContain('iris-tint-warn');
-    expect(shown[0].textContent).toContain('will not continue on their own');
+    expect(shown[0].textContent).toContain(
+      'wait for 2 active runs to finish before restarting (up to 30 minutes) unless you choose Restart now',
+    );
+    expect(shown[0].textContent).toContain('If interrupted, they will not continue on their own.');
     const link = shown[0].querySelector('button');
     expect(link?.textContent?.trim()).toBe('Open Settings');
     link!.click();
