@@ -444,7 +444,7 @@ Only what was written to be read sits in a bubble: short messages sit on the rig
 
 ### Approvals
 
-When an agent needs your consent for a tool, an amber **Approval required** card appears above the message box with what it wants to do, why the agent wants it and the command or change (with a **Copy** button). Choose among the buttons the gateway offers: **Deny**, **Always Allow**, **Allow Session** or **Approve Once**. The card disappears as soon as the gateway accepts your answer.
+When an agent needs your consent for a tool, a peach **Approval required** card appears above the message box with the command or change (and a **Copy** button), what it would do and why the agent wants it. Choose among the buttons the gateway offers: **Deny**, **Always Allow**, **Allow Session** or **Approve Once**. The card disappears as soon as the gateway accepts your answer.
 
 - **What each choice covers:** before you click, the card states in plain words what **Allow Session** and **Always Allow** cover for the request on screen (only for the choices offered on that card, and in general terms when the gateway does not specify how wide a rule is):
   - **Deny:** refuses this request. The action does not run and the agent is told not to retry it.
@@ -481,7 +481,7 @@ When more than one thing waits for you, the amber count in the top bar opens a l
 
 ### Questions from the agent
 
-On a native connection (local or remote HTTPS) an agent can stop in the middle of a turn to ask you something. An amber card, **The agent has a question**, appears above the message box with the question.
+On a native connection (local or remote HTTPS) an agent can stop in the middle of a turn to ask you something. A peach card, **The agent has a question**, appears above the message box with the question.
 
 - **Answer** by clicking one of the offered answers, or type your own in the box and press `Enter` (or click **Answer**). When several answers can be picked, click each one and then **Answer**.
 - **Skip** lets the agent go on without an answer. It also goes on by itself after the wait shown on the card.

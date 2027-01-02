@@ -180,6 +180,8 @@
     documentUrls = [];
   }
 
+  const notFoundIn = (folder: string) => `No file with this name was found in ${folder}.`;
+
   /** Most files of one name that are offered. */
   const MAX_FOUND = 8;
 
@@ -201,7 +203,8 @@
     const paths = found.entries
       .filter((entry) => entry.kind === 'file' && entry.name.toLowerCase() === name)
       .map((entry) => entry.path);
-    if (paths.length === 0) return { emptyIn: root };
+    // A search that stopped early does not prove that there is none.
+    if (paths.length === 0) return found.truncated ? null : { emptyIn: root };
     // The name alone already leads to this one.
     if (root === target.base && paths.some(isBareFileName)) return null;
     if (paths.length === 1) {
@@ -241,11 +244,14 @@
     }
     if (target.format.kind === 'unsupported') {
       view = { phase: 'loading', id: target.id };
-      if ((await findByName(target, token)) === 'done') return;
+      const found = await findByName(target, token);
+      if (found === 'done') return;
       // The backend is not asked about this file, so where it is comes from its session.
       const local =
         target.agentId === context.session?.agentId && context.sessionIsLocal !== false;
-      const preview = { ...failedPreview('unsupported', target, ''), local };
+      const preview = found
+        ? failedPreview('missing', target, notFoundIn(found.emptyIn))
+        : { ...failedPreview('unsupported', target, ''), local };
       view = {
         phase: 'failed',
         id: target.id,
@@ -306,7 +312,7 @@
     if (preview.status === 'missing') {
       const found = await findByName(target, token);
       if (found === 'done') return;
-      if (found) preview = { ...preview, reason: `No file with this name was found in ${found.emptyIn}.` };
+      if (found) preview = { ...preview, reason: notFoundIn(found.emptyIn) };
     }
     view = { phase: 'failed', id: target.id, preview, problem: describePreviewProblem(preview) };
   }
@@ -1103,7 +1109,7 @@
 
       {#if failed}
         <div
-          class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
+          class="flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-2 overflow-y-auto p-6 text-center"
           role="alert"
           data-artifact-error={failed.preview.status}
         >

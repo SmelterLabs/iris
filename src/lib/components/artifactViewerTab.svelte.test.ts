@@ -129,7 +129,7 @@ function render(load: ArtifactLoader, initial: Partial<Initial> = {}) {
     files: initial.files ?? fileActions(true).files,
     drawDiagrams,
     createHtmlUrl: initial.createHtmlUrl ?? null,
-    search: initial.search ?? finder().search,
+    search: initial.search ?? finder([], 'no_bridge').search,
   });
   mounted = mount(ArtifactViewerTab, { target: document.body, props });
   flushSync();
@@ -733,6 +733,47 @@ describe('a file named without its folder', () => {
     await settle();
     expect(actions.calls).toEqual([['reveal', 'agent-alpha', 'offers/budget.xlsx', '/workspace/demo-app', 'host-local']]);
     expect(calls).toEqual([]);
+  });
+
+  it('says so when an Office file is nowhere, and does not offer to show it', async () => {
+    const { load } = loader({});
+    render(load, { search: finder([]).search });
+    open('gone.xlsx');
+    await settle();
+    expect(errorState()?.dataset.artifactError).toBe('missing');
+    expect(errorState()?.textContent).toContain('No file with this name was found in /workspace/demo-app.');
+    expect(offered()).toEqual([]);
+  });
+
+  it('does not say that there is none after a search that stopped early', async () => {
+    const { load } = loader({});
+    const { search } = finder([]);
+    render(load, { search: async (...args) => ({ ...(await search(...args)), truncated: true }) });
+    open('gone.md');
+    await settle();
+    expect(errorState()?.textContent).toContain('It may have been moved, renamed or deleted.');
+  });
+
+  it('keeps a file open that the search finds where the name already pointed', async () => {
+    const { load } = loader({});
+    const { props } = render(load, { search: finder(['docs/budget.xlsx']).search });
+    // Named in docs/guide.md, so it is looked for beside that document first.
+    openInArtifacts({ path: 'budget.xlsx', base: '/workspace/demo-app/docs' });
+    await settle();
+    expect(pillNames()).toEqual(['budget.xlsx']);
+    expect(errorState()?.dataset.artifactError).toBe('unsupported');
+
+    props.search = finder(['budget.xlsx', 'docs/budget.xlsx']).search;
+    openInArtifacts({ path: 'budget.xlsx', base: '/workspace/demo-app/docs' });
+    await settle();
+    const choice = [...document.querySelectorAll<HTMLButtonElement>('[data-artifact-found] button')].find(
+      (candidate) => candidate.textContent?.trim() === 'docs/budget.xlsx',
+    );
+    expect(choice).toBeDefined();
+    choice?.click();
+    await settle();
+    expect(pillNames()).toEqual(['budget.xlsx']);
+    expect(errorState()?.dataset.artifactError).toBe('unsupported');
   });
 });
 

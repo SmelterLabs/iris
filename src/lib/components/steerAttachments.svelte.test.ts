@@ -197,6 +197,7 @@ function renderComposer(over: { attachments?: ChatAttachment[]; draft?: string; 
 }
 
 beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
   target = document.createElement('div');
   document.body.appendChild(target);
   localStorage.clear();
@@ -216,6 +217,7 @@ afterEach(() => {
   for (const instance of mounted) unmount(instance);
   mounted = [];
   document.body.innerHTML = '';
+  vi.unstubAllGlobals();
 });
 
 describe('Enter with attachments only, when an approval appeared after they were attached', () => {

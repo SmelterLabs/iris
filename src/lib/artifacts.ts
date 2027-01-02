@@ -203,9 +203,9 @@ export function artifactLinkTarget(href: string | null | undefined): string | nu
 
 /** Office files have no viewer. The tab then offers to save the file or to show it in its folder. */
 const OFFICE = /\.(?:docx?|xlsx?|pptx?)$/i;
-/** Code and products that end like a file name: `console.log`, `response.json`, `Node.js`. */
+/** Code, products and sites that end like a file name: `console.log`, `response.json`, `Node.js`, `docs.rs`. */
 const NO_FILE_NAME =
-  /^(?:this|self|args|window|document|process|console|math|np|numpy|torch|mock|axios|requests?|req|res|resp|response)\.|^(?:node|next|nuxt|vue|three)\.js$/i;
+  /^(?:this|self|args|window|document|process|console|math|np|numpy|torch|mock|axios|requests?|req|res|resp|response)\.|^(?:node|next|nuxt|vue|three)\.js$|^(?:docs|rustup)\.rs$|^(?:bun|brew|astral|vercel)\.sh$/i;
 
 /** Whether a path is only a file's name, so that the file can be in any folder of the project. */
 export function isBareFileName(path: string): boolean {
@@ -225,6 +225,8 @@ export function artifactPathFromCode(text: string | null | undefined): string | 
   if (isAbsoluteArtifactPath(target)) return target;
   if (target.startsWith('-')) return null;
   if (!isBareFileName(target)) return target;
+  // `C:main.ts` and `&mu.lock`: a drive without a folder, or an expression.
+  if (/[:&!]/.test(target)) return null;
   return /\.|^(?:Dockerfile|Makefile|LICENSE)$/.test(target) && !NO_FILE_NAME.test(target) ? target : null;
 }
 

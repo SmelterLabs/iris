@@ -116,8 +116,6 @@
     return reasoningShown ? { label: 'What the agent was thinking', text: words.reasoning } : null;
   });
 
-  /** Without room on the edge (a phone held upright) what does not name the request stands below it. */
-  const belowText = $derived(viewport.compact && !viewport.short);
   const INLINE_FACT = 'inline-flex items-center gap-1 text-scaled-[11px] iris-muted';
 
   const cardId = $props.id();
@@ -151,6 +149,18 @@
   const countdown = $derived(
     !stale && !expiry && deadline !== null && showsCountdown(approval) ? formatTimeLeft(deadline - now) : null,
   );
+
+  let edgeWidth = $state(0);
+  /** One label high, so it grows with the text size as the labels do. */
+  let edgeHeight = $state(0);
+  /** The labels that can stand below the text instead. */
+  const movable = $derived(
+    [approval.tool, waiting > 0 && !expiry, approval.reason && !expiry, countdown && !viewport.compact].filter(Boolean).length,
+  );
+  /** Widths in label heights: what the edge always holds (name, origin, Copy), and one more label. */
+  const roomyEdge = $derived(edgeWidth >= (13 + 3.5 * movable) * edgeHeight);
+  /** Without room on the edge (a narrow column, a phone held upright) what does not name the request stands below it. */
+  const belowText = $derived(!roomyEdge || (viewport.compact && !viewport.short));
   const lastMinute = $derived(deadline !== null && deadline - now <= 60_000);
   /** The clock runs only while a live card has a deadline; nothing ticks otherwise. */
   const ticking = $derived(!stale && deadline !== null && !approval.expired && !pastDeadline);
@@ -251,12 +261,12 @@
   </span>
 {/snippet}
 
-{#snippet facts(look = 'iris-ask-pill')}
+{#snippet facts(look = 'iris-ask-pill', shrink = '')}
   {#if waiting > 0 && !expiry}
     <span class={look} data-approval-waiting>{waiting} more waiting</span>
   {/if}
   {#if approval.reason && !expiry}
-    <span class="{look} iris-warn-ink">{approvalLabel(approval.reason)}</span>
+    <span class="{look} {shrink} iris-warn-ink" title={approvalLabel(approval.reason)}>{approvalLabel(approval.reason)}</span>
   {/if}
 {/snippet}
 
@@ -299,7 +309,7 @@
   data-approval-state={expiry ? 'expired' : 'active'}
 >
   <!-- On the upper edge: what this is, who asks, and the time left. -->
-  <div class="iris-ask-edge">
+  <div class="iris-ask-edge" bind:clientWidth={edgeWidth} bind:clientHeight={edgeHeight}>
     <span class="iris-ask-pill iris-ask-title">
       <svg viewBox="0 0 16 16" class="h-[1.2em] w-[1.2em] shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
         {#if expiry}
@@ -317,11 +327,11 @@
       <span class="iris-ask-pill iris-ask-pill-shrink" title={origin} data-approval-origin>{origin}</span>
     {/if}
     {#if approval.tool && !belowText}
-      <span class="iris-ask-pill iris-ask-pill-shrink font-mono">{approvalLabel(approval.tool)}</span>
+      <span class="iris-ask-pill iris-ask-pill-shrink font-mono" title={approvalLabel(approval.tool)}>{approvalLabel(approval.tool)}</span>
     {/if}
     <span class="flex-1"></span>
-    {#if !belowText}{@render facts()}{/if}
-    {#if countdown && !viewport.compact}{@render timeLeft()}{/if}
+    {#if !belowText}{@render facts(undefined, 'iris-ask-pill-shrink')}{/if}
+    {#if countdown && !belowText && !viewport.compact}{@render timeLeft()}{/if}
     {#if approval.command}
       <button type="button" class="iris-ask-pill iris-tap" onclick={copyCommand} title="Copy command">
         <svg viewBox="0 0 16 16" class="h-[1.2em] w-[1.2em] shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -413,9 +423,9 @@
   {/if}
 
   <!-- On a phone a tall card scrolls with its end in view, so the time left stands there. -->
-  {#if (unread && !expiry) || (belowText && (approval.tool || (!expiry && (countdown || waiting > 0 || approval.reason))))}
+  {#if (unread && !expiry) || (belowText && (approval.tool || (!expiry && ((countdown && !viewport.short) || waiting > 0 || approval.reason))))}
     <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1">
-      {#if countdown && viewport.compact}{@render timeLeft(INLINE_FACT)}{/if}
+      {#if countdown && (viewport.short ? unread : belowText)}{@render timeLeft(INLINE_FACT)}{/if}
       {#if belowText}
         {#if approval.tool}<span class="{INLINE_FACT} font-mono">{approvalLabel(approval.tool)}</span>{/if}
         {@render facts(INLINE_FACT)}

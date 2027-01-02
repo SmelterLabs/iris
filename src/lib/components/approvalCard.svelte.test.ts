@@ -22,12 +22,14 @@ const NOW = 5_000_000;
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
 });
 
 afterEach(() => {
   while (mounted.length > 0) unmount(mounted.pop()!);
   document.body.innerHTML = '';
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 function approval(extra: Partial<RunApprovalRequest> = {}): RunApprovalRequest {
@@ -133,6 +135,33 @@ describe('ApprovalCard', () => {
     vi.advanceTimersByTime(2000);
     flushSync();
     expect(target.querySelector('[data-approval-countdown]')?.textContent?.trim()).toBe('4:10 left');
+  });
+
+  it.each([
+    [1000, true],
+    [400, false],
+  ])('in an edge of %d px, has the time and the tool on the edge: %s', (width, onEdge) => {
+    const size = (edge: number) =>
+      function (this: Element) {
+        return this.classList.contains('iris-ask-edge') ? edge : 0;
+      };
+    const spies = [
+      vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(size(width)),
+      vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(size(28)),
+    ];
+    const { target } = render({ approval: approval({ reason: 'high_risk' }) });
+    const edge = target.querySelector('.iris-ask-edge')!;
+    // Each of them once, wherever it stands.
+    for (const text of ['4:12 left', 'terminal', 'high_risk']) {
+      const places = [...target.querySelectorAll('span')].filter(
+        (span) => span.children.length === 0 && span.textContent?.trim().toLowerCase() === text,
+      );
+      expect(places, text).toHaveLength(1);
+      expect(edge.contains(places[0]), text).toBe(onEdge);
+    }
+    expect(edge.textContent).toContain('Approval required');
+    expect(edge.textContent).toContain('Copy');
+    spies.forEach((spy) => spy.mockRestore());
   });
 
   it('shows no countdown when the start of the wait is not known exactly', () => {
@@ -277,13 +306,6 @@ describe('the approval card in the chat', () => {
     });
     return { ...run, status: 'waiting_for_approval', pendingApproval: open, queuedApprovals };
   }
-
-  beforeEach(() => {
-    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
-  });
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
 
   function renderChat(activeRun: ActiveRunState) {
     const target = document.createElement('div');
