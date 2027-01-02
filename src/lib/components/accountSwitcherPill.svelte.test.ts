@@ -97,4 +97,58 @@ describe('AccountSwitcherPill background polling', () => {
     expect(ipc.getAccountPool).toHaveBeenCalledTimes(2);
     expect(target.querySelector('button')).not.toBeNull();
   });
+
+  it('labels the cooldown-reset action "Try limited accounts again" to match Settings', async () => {
+    const limited: AccountPoolSnapshot = {
+      ...makeSnapshot(2),
+      providers: [
+        {
+          provider: 'openai',
+          name: 'OpenAI',
+          accounts: [
+            {
+              id: 'acc-1',
+              label: 'Primary',
+              authType: 'oauth',
+              priority: 1,
+              active: true,
+              status: 'cooldown',
+              statusDetail: 'Rate limited',
+              requestCount: 4,
+            },
+            {
+              id: 'acc-2',
+              label: 'Backup',
+              authType: 'oauth',
+              priority: 2,
+              active: false,
+              status: 'ready',
+              statusDetail: null,
+              requestCount: 0,
+            },
+          ],
+        },
+      ],
+    };
+    ipc.getAccountPool.mockResolvedValue(limited);
+    ipc.resetAccountPoolCooldowns.mockResolvedValue(makeSnapshot(2).providers[0]);
+
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    mounted.push(mount(AccountSwitcherPill, { target, props: { agentId: 'agent-alpha' } }));
+    await settle();
+
+    target.querySelector<HTMLButtonElement>('button')!.click();
+    await settle();
+
+    const resetBtn = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent?.trim() === 'Try limited accounts again',
+    );
+    expect(resetBtn).toBeDefined();
+    expect(document.body.textContent).not.toContain('Reset cooldowns');
+
+    resetBtn!.click();
+    await settle();
+    expect(ipc.resetAccountPoolCooldowns).toHaveBeenCalledWith('openai', 'agent-alpha');
+  });
 });

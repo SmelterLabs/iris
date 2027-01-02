@@ -41,6 +41,14 @@ fn parse(raw: &Value) -> Option<HermesUpdate> {
     })
 }
 
+fn interpret_response(status: u16, raw: &Value) -> Result<Option<HermesUpdate>, String> {
+    match status {
+        200 => Ok(parse(raw)),
+        404 | 405 => Ok(None),
+        _ => Err(format!("The gateway refused the update check (HTTP {status}).")),
+    }
+}
+
 /// The Hermes update a gateway reports. A gateway that cannot be asked is an error, so that the
 /// answer before it is kept; one whose Hermes or bridge plugin has no such check offers nothing.
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -62,16 +70,12 @@ pub async fn get_hermes_update(
             .map_err(|_| "The gateway did not answer in time.".to_string())?
             .map_err(|err| err.to_string())?,
     };
-    match status {
-        200 => Ok(parse(&raw)),
-        404 | 405 => Ok(None),
-        _ => Err(format!("The gateway refused the update check (HTTP {status}).")),
-    }
+    interpret_response(status, &raw)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, HermesUpdate};
+    use super::{interpret_response, parse, HermesUpdate};
     use serde_json::json;
 
     #[test]
@@ -85,6 +89,51 @@ mod tests {
             parse(&json!({ "update_available": true, "behind": -1, "source_version": "2.4.0" })),
             Some(HermesUpdate { behind: None, version: Some("2.4.0".into()), command: None })
         );
+    }
+
+    #[test]
+    fn bridge_envelope_and_legacy_responses_both_parse_cleanly() {
+        let with_bridge = json!({
+            "bridge": { "version": 1 },
+            "update_available": true,
+            "behind": 5,
+            "source_version": "2.5.0",
+            "rollback_to": null,
+            "update_command": "hermes update"
+        });
+        let legacy = json!({
+            "update_available": true,
+            "behind": 5,
+            "source_version": "2.5.0",
+            "rollback_to": null,
+            "update_command": "hermes update"
+        });
+        let expected = Ok(Some(HermesUpdate {
+            behind: Some(5),
+            version: Some("2.5.0".into()),
+            command: Some("hermes update".into()),
+        }));
+        assert_eq!(interpret_response(200, &with_bridge), expected);
+        assert_eq!(interpret_response(200, &legacy), expected);
+
+        // Both structured iris_bridge_error 404 and bare missing-route 404 map cleanly to None.
+        let bridge_404 = json!({
+            "error": {
+                "message": "This Hermes has no update check.",
+                "type": "iris_bridge_error",
+                "code": "update_check_unavailable"
+            }
+        });
+        assert_eq!(interpret_response(404, &bridge_404), Ok(None));
+        assert_eq!(interpret_response(404, &json!({})), Ok(None));
+        assert_eq!(interpret_response(405, &json!(null)), Ok(None));
+        assert!(interpret_response(502, &json!({
+            "error": {
+                "message": "The Hermes update check failed.",
+                "type": "iris_bridge_error",
+                "code": "update_check_failed"
+            }
+        })).is_err());
     }
 
     #[test]

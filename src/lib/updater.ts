@@ -54,9 +54,11 @@ function countRuns(count: number, noun: string): string {
 
 /**
  * The notice for a gateway restart Iris performs, and what happens to the runs on that gateway.
- * Iris snapshots the active sessions before every gateway restart it starts. Afterwards it sends
- * one continuation to each interrupted session when auto-resume is on, and never to a session
- * that was waiting on an approval or an answer (its prompt is restored instead).
+ * By default `hermes gateway restart` waits for live sessions to finish (up to 30 minutes)
+ * unless the user confirms **Restart now** (`--yes`). Iris snapshots active sessions before
+ * starting the restart; if any were interrupted, it sends one continuation to each when
+ * auto-resume is on, and never to a session waiting on an approval or answer (its prompt is
+ * restored instead).
  */
 export function describeGatewayRestartNotice(options: {
   runs: number;
@@ -74,23 +76,30 @@ export function describeGatewayRestartNotice(options: {
     };
   }
 
-  const parts = ['Your local Hermes gateway will restart.'];
+  const parts: string[] = [];
   let tone: UpdateNoticeTone = 'info';
   let linksResumeSetting = false;
   if (running > 0) {
+    const one = running === 1;
+    parts.push(
+      `Your local Hermes gateway will wait for ${countRuns(running, 'active run')} to finish before restarting (up to 30 minutes) unless you choose Restart now.`,
+    );
     if (options.autoResume) {
       parts.push(
-        `${countRuns(running, 'active run')} will pause and continue automatically afterwards.`,
+        `If interrupted, ${one ? 'it' : 'they'} will continue automatically afterwards.`,
       );
     } else {
-      const one = running === 1;
       parts.push(
-        `${countRuns(running, 'active run')} will be interrupted and will not continue on ${one ? 'its' : 'their'} own.`,
+        `If interrupted, ${one ? 'it' : 'they'} will not continue on ${one ? 'its' : 'their'} own.`,
         `Turn on “Continue interrupted sessions” in Settings → Chat to continue ${one ? 'it' : 'them'} automatically.`,
       );
       tone = 'warn';
       linksResumeSetting = true;
     }
+  } else {
+    parts.push(
+      'Your local Hermes gateway will wait for live runs to finish before restarting (up to 30 minutes) unless you choose Restart now.',
+    );
   }
   if (waiting > 0) {
     parts.push(

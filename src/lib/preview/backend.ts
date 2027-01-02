@@ -1850,19 +1850,28 @@ const handlers: Record<string, Handler> = {
   list_all_sessions: ({ query, hostId }) => {
     const limit = record(query).limit;
     const byAgent = new Map<string, number>();
+    const hasMoreByAgent: Record<string, boolean> = {};
+    for (const agent of state.config.agents) {
+      if (!hostId || agent.hostId === hostId) hasMoreByAgent[agent.id] = false;
+    }
     const sessions = [...state.sessions]
       .filter((s) => !hostId || agentOf(s.agentId).hostId === hostId)
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .filter((s) => {
         const count = byAgent.get(s.agentId) ?? 0;
         byAgent.set(s.agentId, count + 1);
-        return typeof limit !== 'number' || count < limit;
+        if (typeof limit === 'number' && count >= limit) {
+          hasMoreByAgent[s.agentId] = true;
+          return false;
+        }
+        return true;
       })
       .map(summarize);
-    if (!hostId) return { sessions, errors: [] };
+    if (!hostId) return { sessions, errors: [], hasMoreByAgent };
     return {
       sessions,
       errors: [],
+      hasMoreByAgent,
       health: hostsHealth().find((h) => h.hostId === hostId),
       approvals: clone(state.approvals.filter((a) => a.hostId === hostId)),
       approvalCoverage: state.config.agents

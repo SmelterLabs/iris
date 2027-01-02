@@ -159,7 +159,9 @@ describe('updater', () => {
       expect(plan.notices).toEqual([
         {
           tone: 'info',
-          text: 'Your local Hermes gateway will restart. 2 active runs will pause and continue automatically afterwards.',
+          text:
+            'Your local Hermes gateway will wait for 2 active runs to finish before restarting (up to 30 minutes) unless you choose Restart now. ' +
+            'If interrupted, they will continue automatically afterwards.',
         },
       ]);
     });
@@ -173,7 +175,8 @@ describe('updater', () => {
         {
           tone: 'warn',
           text:
-            'Your local Hermes gateway will restart. 2 active runs will be interrupted and will not continue on their own. ' +
+            'Your local Hermes gateway will wait for 2 active runs to finish before restarting (up to 30 minutes) unless you choose Restart now. ' +
+            'If interrupted, they will not continue on their own. ' +
             'Turn on “Continue interrupted sessions” in Settings → Chat to continue them automatically.',
           linksResumeSetting: true,
         },
@@ -185,7 +188,10 @@ describe('updater', () => {
         activeRuns: 1,
         autoResume: false,
       });
-      expect(plan.notices[0].text).toContain('1 active run will be interrupted and will not continue on its own.');
+      expect(plan.notices[0].text).toContain(
+        'Your local Hermes gateway will wait for 1 active run to finish before restarting (up to 30 minutes) unless you choose Restart now.',
+      );
+      expect(plan.notices[0].text).toContain('If interrupted, it will not continue on its own.');
       expect(plan.notices[0].text).toContain('to continue it automatically.');
     });
 
@@ -199,7 +205,8 @@ describe('updater', () => {
         {
           tone: 'info',
           text:
-            'Your local Hermes gateway will restart. 2 active runs will pause and continue automatically afterwards. ' +
+            'Your local Hermes gateway will wait for 2 active runs to finish before restarting (up to 30 minutes) unless you choose Restart now. ' +
+            'If interrupted, they will continue automatically afterwards. ' +
             '1 run waiting on your approval or answer will need your answer again after the restart.',
         },
       ]);
@@ -215,7 +222,7 @@ describe('updater', () => {
         {
           tone: 'info',
           text:
-            'Your local Hermes gateway will restart. ' +
+            'Your local Hermes gateway will wait for live runs to finish before restarting (up to 30 minutes) unless you choose Restart now. ' +
             '1 run waiting on your approval or answer will need your answer again after the restart.',
         },
       ]);
@@ -227,7 +234,10 @@ describe('updater', () => {
         baseDeploy({ appStale: true, pluginStale: true, activeRuns: 2 }),
         { activeRuns: 0 },
       );
-      expect(plan.notices[0].text).toContain('2 active runs will pause and continue automatically');
+      expect(plan.notices[0].text).toContain(
+        'wait for 2 active runs to finish before restarting (up to 30 minutes) unless you choose Restart now',
+      );
+      expect(plan.notices[0].text).toContain('If interrupted, they will continue automatically afterwards.');
     });
 
     it('uses the same notice for the plugin-only Sync & Restart Gateway path', () => {
@@ -241,7 +251,9 @@ describe('updater', () => {
       expect(plan.notices).toEqual([
         {
           tone: 'info',
-          text: 'Your local Hermes gateway will restart. 1 active run will pause and continue automatically afterwards.',
+          text:
+            'Your local Hermes gateway will wait for 1 active run to finish before restarting (up to 30 minutes) unless you choose Restart now. ' +
+            'If interrupted, it will continue automatically afterwards.',
         },
       ]);
     });

@@ -1007,24 +1007,303 @@ describe('turns the gateway or another client started', () => {
     expect(findLiveTurnInHistory(buildHistoryTurns(wokenStored), liveMatchContext(run, 2, wokenStored))).toBe(-1);
   });
 
-  it('shows only the state of a turn that was followed from the middle', () => {
-    const run = play(foreignRun({ runId: 'adm_mid', origin: 'external', noticeKind: null, joined: true }), [
-      { event: 'message.delta', delta: 'the rest of a sentence' },
-      { event: 'tool.started', tool: 'terminal', preview: 'npm test', tool_call_id: 'call-9' },
-    ]);
+  it('renders replayed and live blocks on a joined foreign turn without matching unrelated stored turns', () => {
+    const run = play(
+      foreignRun({
+        runId: 'adm_mid',
+        origin: 'external',
+        noticeKind: null,
+        noticeText: null,
+        joined: true,
+      }),
+      [
+        { event: 'reasoning.delta', delta: 'Inspecting the failing test' },
+        { event: 'tool.started', tool: 'terminal', preview: 'npm test', tool_call_id: 'call-9' },
+        { event: 'message.delta', delta: 'the rest of a sentence' },
+      ],
+    );
     const live = buildLiveTurn(run);
-    expect(live.blocks).toEqual([]);
     expect(live.outcome).toBe('running');
     expect(describeLiveStatus(run)).toMatchObject({ label: 'Working', detail: 'terminal npm test' });
+    expect(activityBlocks(live)[0].items).toMatchObject([
+      { kind: 'reasoning', text: 'Inspecting the failing test' },
+      { kind: 'tool', id: 'call-9', name: 'terminal', state: 'running' },
+    ]);
+    expect(live.blocks.filter((b) => b.kind === 'reply')).toMatchObject([
+      { kind: 'reply', text: 'the rest of a sentence' },
+    ]);
 
-    // The stored transcript keeps every turn; the state line is added after it.
+    // An earlier turn of another kind (`async_delegation_complete`) stays untouched and the
+    // joined live turn appends after it.
     const merged = mergeTurns(buildHistoryTurns(wokenStored), live, liveMatchContext(run, null, wokenStored));
     expect(merged.map((t) => t.id)).toEqual(['m1', 'm3', 'run:adm_mid']);
+
+    // An older completed user turn with a different prompt is not replaced either.
+    const withPrompt = play(
+      foreignRun({
+        runId: 'adm_mid2',
+        origin: 'external',
+        noticeKind: null,
+        noticeText: 'Run the test suite',
+        joined: true,
+      }),
+      [{ event: 'message.delta', delta: 'Starting tests...' }],
+    );
+    const beforeStored = mergeTurns(
+      buildHistoryTurns(earlier),
+      buildLiveTurn(withPrompt),
+      liveMatchContext(withPrompt, null, earlier),
+    );
+    expect(beforeStored.map((t) => t.id)).toEqual(['m1', 'run:adm_mid2']);
 
     // How it ended is still said when it did not end well.
     const failed = buildLiveTurn(play(run, [{ event: 'run.failed', error: 'The provider refused the request.' }]));
     expect(failed.outcome).toBe('failed');
-    expect(activityBlocks(failed)[0].items).toMatchObject([{ kind: 'status', tone: 'error', text: 'The provider refused the request.' }]);
+    expect(activityBlocks(failed).at(-1)?.items).toMatchObject([
+      { kind: 'status', tone: 'error', text: 'The provider refused the request.' },
+    ]);
+  });
+
+  it('merges a joined foreign turn onto its stored partial copy without duplicating blocks or losing truncated steps', () => {
+    // Stored history already has step 0 (dropped from a truncated replay ring) and step 1
+    // (still marked running in DB because the tool result row had not landed yet), plus an
+    // interim reply that the live stream has since continued.
+    const stored: PersistedMessage[] = [
+      ...earlier,
+      { id: 3, role: 'user', content: 'Audit the repository', timestamp: 600 },
+      {
+        id: 4,
+        role: 'assistant',
+        content: '',
+        reasoning: 'First pass over the tree',
+        tool_calls: [{ id: 'call-0', function: { name: 'list_files', arguments: '{"path":"src"}' } }],
+        timestamp: 605,
+      },
+      { id: 5, role: 'tool', tool_call_id: 'call-0', tool_name: 'list_files', content: 'src/a.ts', timestamp: 606 },
+      {
+        id: 6,
+        role: 'assistant',
+        content: 'Checking src/a.ts',
+        tool_calls: [{ id: 'call-1', function: { name: 'read_file', arguments: '{"path":"src/a.ts"}' } }],
+        timestamp: 610,
+      },
+    ];
+
+    // Replayed ring holds call-1 (now completed), a new running call-2, the same interim reply,
+    // and new streaming reply text.
+    const run = play(
+      foreignRun({
+        runId: 'adm_join_merge',
+        origin: 'external',
+        noticeKind: null,
+        noticeText: 'Audit the repository',
+        joined: true,
+      }),
+      [
+        { event: 'reasoning.delta', delta: 'First pass over the tree' },
+        { event: 'tool.started', tool: 'read_file', preview: 'src/a.ts', tool_call_id: 'call-1' },
+        { event: 'tool.completed', tool: 'read_file', tool_call_id: 'call-1', duration: 0.4, result_preview: 'ok' },
+        { event: 'reasoning.delta', delta: 'Looking at imports next' },
+        { event: 'tool.started', tool: 'terminal', preview: 'pnpm test', tool_call_id: 'call-2' },
+        { event: 'message.delta', delta: 'Checking src/a.ts' },
+        { event: 'message.delta', delta: ' and running tests now.' },
+      ],
+    );
+
+    const history = buildHistoryTurns(stored);
+    const live = buildLiveTurn(run);
+    const merged = mergeTurns(history, live, liveMatchContext(run, null, stored));
+
+    expect(merged.map((t) => t.id)).toEqual(['m1', 'run:adm_join_merge']);
+    const joined = merged[1];
+    expect(joined.live).toBe(true);
+    expect(joined.blocks[0]).toMatchObject({ kind: 'user', text: 'Audit the repository', steer: false });
+
+    const allTools = activityBlocks(joined).flatMap((b) =>
+      b.items.filter((i): i is Extract<typeof i, { kind: 'tool' }> => i.kind === 'tool'),
+    );
+    // call-0 from stored history survives; call-1 is upgraded to done once (not duplicated); call-2 is appended.
+    expect(allTools.map((t) => [t.id, t.state])).toEqual([
+      ['call-0', 'done'],
+      ['call-1', 'done'],
+      ['call-2', 'running'],
+    ]);
+
+    const allReasoning = activityBlocks(joined).flatMap((b) =>
+      b.items.filter((i): i is Extract<typeof i, { kind: 'reasoning' }> => i.kind === 'reasoning').map((r) => r.text),
+    );
+    expect(allReasoning).toEqual(['First pass over the tree', 'Looking at imports next']);
+
+    const replies = joined.blocks
+      .filter((b): b is Extract<typeof b, { kind: 'reply' }> => b.kind === 'reply')
+      .map((b) => b.text);
+    // The earlier stored interim reply before call-1 stays once, and only the new tail
+    // after call-2 is appended (never repeating "Checking src/a.ts").
+    expect(replies).toEqual(['Checking src/a.ts', 'and running tests now.']);
+
+    // When no activity sits between a stored reply and a longer live reply, the reply upgrades in place.
+    const storedReplyTail: PersistedMessage[] = [
+      ...earlier,
+      { id: 3, role: 'user', content: 'Audit the repository', timestamp: 600 },
+      { id: 4, role: 'assistant', content: 'Checking src/a.ts', timestamp: 610 },
+    ];
+    const growingRun = play(
+      foreignRun({
+        runId: 'adm_join_grow',
+        origin: 'external',
+        noticeKind: null,
+        noticeText: 'Audit the repository',
+        joined: true,
+      }),
+      [{ event: 'message.delta', delta: 'Checking src/a.ts and running tests now.' }],
+    );
+    const mergedGrow = mergeTurns(
+      buildHistoryTurns(storedReplyTail),
+      buildLiveTurn(growingRun),
+      liveMatchContext(growingRun, null, storedReplyTail),
+    );
+    expect(
+      mergedGrow[1].blocks
+        .filter((b): b is Extract<typeof b, { kind: 'reply' }> => b.kind === 'reply')
+        .map((b) => b.text),
+    ).toEqual(['Checking src/a.ts and running tests now.']);
+  });
+
+  it('keeps activity blocks running and upgrades stored unknown tools when every live step is already stored', () => {
+    // Stored history holds an unanswered tool call (buildHistoryTurns marks it `unknown`
+    // and sets the activity block to `completed`). Live replay has only that same call,
+    // still running (so `keptItems` in mergeJoinedTurn is empty).
+    const storedWithRunningTool: PersistedMessage[] = [
+      ...earlier,
+      { id: 3, role: 'user', content: 'Run tests', timestamp: 600 },
+      {
+        id: 4,
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ id: 'call-1', function: { name: 'terminal', arguments: '{"command":"pnpm test"}' } }],
+        timestamp: 605,
+      },
+    ];
+    const runningCall = play(
+      foreignRun({
+        runId: 'adm_all_stored',
+        origin: 'external',
+        noticeKind: null,
+        noticeText: 'Run tests',
+        joined: true,
+      }),
+      [{ event: 'tool.started', tool: 'terminal', preview: 'pnpm test', tool_call_id: 'call-1' }],
+    );
+    const mergedRunning = mergeTurns(
+      buildHistoryTurns(storedWithRunningTool),
+      buildLiveTurn(runningCall),
+      liveMatchContext(runningCall, null, storedWithRunningTool),
+    );
+    const runningActs = activityBlocks(mergedRunning[1]);
+    expect(runningActs).toHaveLength(1);
+    expect(runningActs[0].state).toBe('running');
+    expect(runningActs[0].durationSec).toBeNull();
+    expect(runningActs[0].items[0]).toMatchObject({ kind: 'tool', id: 'call-1', state: 'running' });
+
+    // Once the tool is stored as done and the model is thinking or waiting on approval with
+    // no newer items, the merged activity block still stays `running` so the status line draws.
+    const storedDoneTool: PersistedMessage[] = [
+      ...storedWithRunningTool,
+      { id: 5, role: 'tool', tool_call_id: 'call-1', tool_name: 'terminal', content: 'ok', timestamp: 608 },
+    ];
+    const thinking = play(runningCall, [
+      { event: 'tool.completed', tool: 'terminal', tool_call_id: 'call-1', duration: 3, result_preview: 'ok' },
+    ]);
+    const mergedThinking = mergeTurns(
+      buildHistoryTurns(storedDoneTool),
+      buildLiveTurn(thinking),
+      liveMatchContext(thinking, null, storedDoneTool),
+    );
+    const thinkingActs = activityBlocks(mergedThinking[1]);
+    expect(thinkingActs[0].state).toBe('running');
+    expect(thinkingActs[0].durationSec).toBeNull();
+
+    // When the joined turn stops or fails, the last activity block carries that outcome and
+    // the whole-turn duration from the live run rather than a short stored block's duration.
+    const stopped = play(runningCall, [{ event: 'run.cancelled' }]);
+    const mergedStopped = mergeTurns(
+      buildHistoryTurns(storedWithRunningTool),
+      buildLiveTurn(stopped),
+      liveMatchContext(stopped, null, storedWithRunningTool),
+    );
+    const stoppedActs = activityBlocks(mergedStopped[1]);
+    expect(stoppedActs[0].state).toBe('stopped');
+    expect(stoppedActs[0].durationSec).toBe(1);
+    expect(stoppedActs[0].items[0]).toMatchObject({ kind: 'tool', id: 'call-1', state: 'unknown' });
+
+    const stoppedAfterLongThink = applyRunStreamPayload(
+      thinking,
+      frame(thinking.runId, 99, { event: 'run.cancelled' }),
+      thinking.startedAt + 180_000,
+    );
+    const mergedLongStopped = mergeTurns(
+      buildHistoryTurns(storedDoneTool),
+      buildLiveTurn(stoppedAfterLongThink),
+      liveMatchContext(stoppedAfterLongThink, null, storedDoneTool),
+    );
+    const longStoppedActs = activityBlocks(mergedLongStopped[1]);
+    expect(longStoppedActs[0].state).toBe('stopped');
+    expect(longStoppedActs[0].durationSec).toBe(180);
+
+    // When a stopped joined turn ends on a stored reply, the appended tail block also carries
+    // the whole-turn duration.
+    const storedWithReply: PersistedMessage[] = [
+      ...storedDoneTool,
+      { id: 6, role: 'assistant', content: 'Halfway done.', timestamp: 612 },
+    ];
+    const mergedStoppedTail = mergeTurns(
+      buildHistoryTurns(storedWithReply),
+      buildLiveTurn(stoppedAfterLongThink),
+      liveMatchContext(stoppedAfterLongThink, null, storedWithReply),
+    );
+    const tailActs = activityBlocks(mergedStoppedTail[1]);
+    expect(tailActs).toHaveLength(2);
+    expect(tailActs[0].state).toBe('completed');
+    expect(tailActs[1].state).toBe('stopped');
+    expect(tailActs[1].durationSec).toBe(180);
+  });
+
+  it('deduplicates a joined automation notice once stored history loads it', () => {
+    const run = play(
+      foreignRun({
+        runId: 'adm_join_wake',
+        origin: 'automation',
+        noticeKind: 'async_delegation_complete',
+        noticeTitle: TITLE,
+        noticeText: NOTICE,
+        joined: true,
+      }),
+      [{ event: 'message.delta', delta: 'Summarizing the audit.' }],
+    );
+
+    const live = buildLiveTurn(run);
+    // Before history loads the notice, the live turn opens with it and streams the reply.
+    expect(live.noticeKind).toBe('async_delegation_complete');
+    expect(activityBlocks(live)[0].items[0]).toMatchObject({ kind: 'status', text: TITLE });
+    expect(live.blocks.filter((b) => b.kind === 'reply')).toMatchObject([{ text: 'Summarizing the audit.' }]);
+
+    // Once stored history holds the notice turn (started recently or matching), the notice is not duplicated.
+    const stored: PersistedMessage[] = [
+      ...earlier,
+      {
+        id: 3,
+        role: 'user',
+        content: NOTICE,
+        display_kind: 'async_delegation_complete',
+        display_metadata: { display_text: TITLE },
+        timestamp: 998,
+      },
+    ];
+    const merged = mergeTurns(buildHistoryTurns(stored), live, liveMatchContext(run, null, stored));
+    expect(merged.map((t) => t.id)).toEqual(['m1', 'run:adm_join_wake']);
+    const notices = activityBlocks(merged[1]).flatMap((b) => b.items.filter((i) => i.kind === 'status'));
+    expect(notices).toHaveLength(1);
+    expect(merged[1].blocks.filter((b) => b.kind === 'reply')).toMatchObject([{ text: 'Summarizing the audit.' }]);
   });
 
   it('says when a turn waits for an answer', () => {

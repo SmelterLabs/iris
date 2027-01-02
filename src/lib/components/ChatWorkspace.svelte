@@ -3383,14 +3383,18 @@
     });
   });
 
+  function isCurrentLiveTurn(turn: Turn): boolean {
+    return liveTurn !== null && turn.id === liveTurn.id;
+  }
+
   /** Whether a block is the place for the running turn's status line. */
   function isLiveTail(turn: Turn, blockIndex: number): boolean {
-    return turn === liveTurn && liveRunning && blockIndex === turn.blocks.length - 1;
+    return isCurrentLiveTurn(turn) && liveRunning && blockIndex === turn.blocks.length - 1;
   }
 
   /** A running turn whose last block is not activity gets the status line on its own. */
   function tailBlock(turn: Turn): ActivityBlock | null {
-    if (turn !== liveTurn || !liveRunning) return null;
+    if (!isCurrentLiveTurn(turn) || !liveRunning) return null;
     const last = turn.blocks[turn.blocks.length - 1];
     if (last && last.kind === 'activity') return null;
     return { kind: 'activity', id: `${turn.id}/tail`, items: [], state: 'running', durationSec: null };
@@ -4513,7 +4517,7 @@
                 {@const replyTokens =
                   block.tokenCount && block.tokenCount > 0
                     ? block.tokenCount
-                    : isLastReplyInTurn && turn === liveTurn
+                    : isLastReplyInTurn && isCurrentLiveTurn(turn)
                       ? usageTotalTokens(activeRun?.usage)
                       : !turn.ephemeral && isLastReplyInTurn && turnIndex === renderedTurns.length - 1
                         ? (usageTotalTokens(lastUsage) ??
@@ -4627,7 +4631,7 @@
             {/each}
             {@render spokenRows(spokenByTurn.get(turn.id))}
 
-            {#if activeRun && turn === liveTurn}
+            {#if activeRun && isCurrentLiveTurn(turn)}
               {#if activeRun.pendingSteer}
                 <div class="iris-tint-warn flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-xs">
                   <span class="truncate">Undelivered steer: "{activeRun.pendingSteer}"</span>

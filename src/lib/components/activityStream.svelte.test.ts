@@ -6,7 +6,20 @@
  */
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ACTIVITY_WINDOW_ROWS, type ActivityBlock, type ActivityItem, type ActivityDetailMode } from '../transcript';
+import {
+  ACTIVITY_WINDOW_ROWS,
+  buildHistoryTurns,
+  buildLiveTurn,
+  describeLiveStatus,
+  liveMatchContext,
+  mergeTurns,
+  type ActivityBlock,
+  type ActivityDetailMode,
+  type ActivityItem,
+  type LiveStatus,
+} from '../transcript';
+import { applyRunStreamPayload, createInitialRunState } from '../runs';
+import type { ActiveRunState, PersistedMessage, RunStreamPayload } from '../types';
 import ActivityStream from './ActivityStream.svelte';
 
 const ROW = 20;
@@ -40,7 +53,7 @@ interface Props {
   mode: ActivityDetailMode;
   choice: boolean | undefined;
   expandedItems: Record<string, boolean>;
-  live: null;
+  live: { status: LiveStatus; startedAtMs: number } | null;
   onToggle: (open: boolean) => void;
   onToggleItem: (id: string) => void;
 }
@@ -293,5 +306,70 @@ describe('failed lines out of view', () => {
     expect(jump('above')!.textContent).toContain('2 errors above');
     // The failed line keeps its red marking.
     expect(line.closest('.iris-activity-item')!.getAttribute('data-error')).toBe('true');
+  });
+});
+
+describe('joined running turn with all steps already stored', () => {
+  it('renders the LiveStatusLine instead of folding to Worked while the turn is still running', async () => {
+    const stored: PersistedMessage[] = [
+      { id: 1, role: 'user', content: 'Run tests', timestamp: 600 },
+      {
+        id: 2,
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ id: 'call-1', function: { name: 'terminal', arguments: '{"command":"pnpm test"}' } }],
+        timestamp: 605,
+      },
+      { id: 3, role: 'tool', tool_call_id: 'call-1', tool_name: 'terminal', content: 'ok', timestamp: 608 },
+    ];
+    const frame = (seq: number, body: Record<string, unknown>): RunStreamPayload => ({
+      agentId: 'agent-alpha',
+      runId: 'adm_joined',
+      kind: 'frame',
+      frame: { event: null, id: String(seq), data: JSON.stringify(body), json: { ...body, seq } },
+      error: null,
+    });
+    let run: ActiveRunState = {
+      ...createInitialRunState({
+        runId: 'adm_joined',
+        agentId: 'agent-alpha',
+        sessionId: 'sess-1',
+        userText: '',
+        origin: 'external',
+        noticeText: 'Run tests',
+        joined: true,
+        nowMs: 1_000_000,
+      }),
+      status: 'running',
+    };
+    run = applyRunStreamPayload(
+      run,
+      frame(1, { event: 'tool.started', tool: 'terminal', preview: 'pnpm test', tool_call_id: 'call-1' }),
+      1_000_001,
+    );
+    run = applyRunStreamPayload(
+      run,
+      frame(2, { event: 'tool.completed', tool: 'terminal', tool_call_id: 'call-1', duration: 3, result_preview: 'ok' }),
+      1_000_004,
+    );
+
+    const merged = mergeTurns(
+      buildHistoryTurns(stored),
+      buildLiveTurn(run),
+      liveMatchContext(run, null, stored),
+    );
+    const activity = merged[0].blocks.find((b): b is ActivityBlock => b.kind === 'activity')!;
+    expect(activity.state).toBe('running');
+
+    await render({
+      block: activity,
+      mode: 'compact',
+      live: { status: describeLiveStatus(run), startedAtMs: run.startedAt },
+    });
+
+    const el = document.querySelector<HTMLElement>('[data-activity-block]')!;
+    expect(el.getAttribute('data-state')).toBe('running');
+    expect(el.textContent).toContain('Working');
+    expect(el.textContent).not.toContain('Worked ·');
   });
 });

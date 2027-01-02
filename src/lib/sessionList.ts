@@ -395,3 +395,32 @@ export function isSessionNotFoundError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? '');
   return /\b404\b|session not found|no longer exists/i.test(msg);
 }
+
+/**
+ * Determine which answering agents returned their complete session list and can safely have
+ * stale local metadata (seen markers, title records, existing-session drafts) pruned.
+ *
+ * Uses the backend's per-agent `hasMoreByAgent` flag when present (`false` => complete even
+ * when a native host paginated `>= pageLimit` rows; `true` => incomplete even when fewer rows
+ * were returned, such as from a startup cache). Falls back to `count < pageLimit` only when
+ * `hasMoreByAgent` has no boolean entry for the agent.
+ */
+export function completeAgentsForPruning(
+  list: readonly Pick<SessionSummary, 'agentId'>[],
+  answered: ReadonlySet<string>,
+  hasMoreByAgent: Readonly<Record<string, boolean>> | undefined,
+  pageLimit: number,
+): Set<string> {
+  const counts = new Map<string, number>();
+  for (const s of list) counts.set(s.agentId, (counts.get(s.agentId) ?? 0) + 1);
+  const complete = new Set<string>();
+  for (const id of answered) {
+    const hasMore = hasMoreByAgent?.[id];
+    if (typeof hasMore === 'boolean') {
+      if (!hasMore) complete.add(id);
+    } else if ((counts.get(id) ?? 0) < pageLimit) {
+      complete.add(id);
+    }
+  }
+  return complete;
+}
