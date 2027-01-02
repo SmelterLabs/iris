@@ -247,6 +247,12 @@ export interface ProjectFilesOutcome {
   truncated: boolean;
 }
 
+export type CheckedFileResult =
+  | { status: 'found'; path: string }
+  | { status: 'ambiguous'; paths: string[] }
+  | { status: 'missing' }
+  | { status: 'unknown' };
+
 export async function searchProjectFiles(
   agentId: string,
   root: string,
@@ -256,6 +262,27 @@ export async function searchProjectFiles(
 ): Promise<ProjectFilesOutcome> {
   requireApp();
   return invokeCommand<ProjectFilesOutcome>('search_project_files', { agentId, root, query, limit, showHidden });
+}
+
+export async function checkWorkspaceFiles(
+  agentId: string,
+  root: string | null,
+  paths: string[],
+): Promise<CheckedFileResult[]> {
+  if (!hasBackendRuntime() || paths.length === 0) {
+    return paths.map(() => ({ status: 'unknown' }));
+  }
+  try {
+    const result = await invokeCommand<CheckedFileResult[] | null>('check_workspace_files', {
+      agentId,
+      root,
+      paths,
+    });
+    if (Array.isArray(result) && result.length === paths.length) return result;
+  } catch {
+    // Host unreachable or older backend: leave pills usable.
+  }
+  return paths.map(() => ({ status: 'unknown' }));
 }
 
 export interface SendTurnRequest {

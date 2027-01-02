@@ -803,6 +803,55 @@ describe('a file named without its folder', () => {
     expect(pillNames()).toEqual(['budget.xlsx']);
     expect(errorState()?.dataset.artifactError).toBe('unsupported');
   });
+
+  it('falls back to dot-folders and opens the single shallowest match directly', async () => {
+    const { load } = loader({
+      '.claude/current-work.md': ok('/workspace/demo-app/.claude/current-work.md', '# Current Work'),
+    });
+    const search = vi.fn<typeof searchProjectFiles>(async (_agentId, root, _query, _limit, showHidden) => ({
+      status: 'ok',
+      message: null,
+      root,
+      entries: showHidden
+        ? [
+            {
+              path: '.claude/current-work.md',
+              name: 'current-work.md',
+              kind: 'file',
+              size: 14,
+              hostPath: `${root}/.claude/current-work.md`,
+            },
+            {
+              path: '.claude/workflow-runs/run-1/backups/current-work.md',
+              name: 'current-work.md',
+              kind: 'file',
+              size: 14,
+              hostPath: `${root}/.claude/workflow-runs/run-1/backups/current-work.md`,
+            },
+          ]
+        : [],
+      truncated: false,
+    }));
+    render(load, { search });
+    open('current-work.md');
+    await settle();
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(search.mock.calls[0][4]).toBe(false);
+    expect(search.mock.calls[1][4]).toBe(true);
+    expect(view()?.textContent).toContain('Current Work');
+    expect(pillNames()).toEqual(['current-work.md']);
+  });
+
+  it('opens the shallowest visible file directly instead of asking when deeper copies exist', async () => {
+    const { load } = loader({ 'src/config.json': ok('/workspace/demo-app/src/config.json', '{}') });
+    render(load, {
+      search: finder(['src/config.json', 'packages/a/config.json', 'packages/b/config.json']).search,
+    });
+    open('config.json');
+    await settle();
+    expect(view()?.dataset.artifactView).toBe('source');
+    expect(pillNames()).toEqual(['config.json']);
+  });
 });
 
 describe('error states', () => {

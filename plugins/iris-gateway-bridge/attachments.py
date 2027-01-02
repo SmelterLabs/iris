@@ -6,6 +6,7 @@ Routes (behind the gateway's bearer-token check, mirrored under ``/p/<profile>``
 - ``PUT    /api/iris/attachments/uploads?name=<file name>[&kind=picture]`` (body: the raw file bytes)
 - ``DELETE /api/iris/attachments/uploads?path=<absolute path>``
 - ``GET    /api/iris/fs/files?root=<absolute folder>&q=<search text>&limit=<n>&hidden=0|1``
+- ``POST   /api/iris/fs/check`` (JSON body: ``{"root": <folder | null>, "paths": [...]}``)
 - ``GET    /api/iris/models/vision?provider=<slug>&model=<id>``
 
 They let Iris hand a file to an agent that runs on another computer (the file is copied to the
@@ -46,6 +47,7 @@ import stat
 import threading
 import time
 import unicodedata
+import urllib.parse
 from collections import deque
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
@@ -59,8 +61,13 @@ BRIDGE_API_VERSION = 1
 CAPABILITIES_PATH = "/api/iris/attachments/capabilities"
 UPLOADS_PATH = "/api/iris/attachments/uploads"
 FILES_PATH = "/api/iris/fs/files"
+CHECK_FILES_PATH = "/api/iris/fs/check"
 VISION_PATH = "/api/iris/models/vision"
 MEDIA_PATH = "/api/iris/media"
+
+MAX_CHECK_PATHS = 100
+MAX_CHECK_BODY_BYTES = 64 * 1024
+MAX_AMBIGUOUS_PATHS = 8
 
 MAX_MEDIA_BYTES = 25 * 1024 * 1024
 MEDIA_MIME_BY_EXT: dict[str, str] = {
@@ -734,6 +741,246 @@ def describe_files(raw_root: Any, raw_query: Any, raw_limit: Any, show_hidden: b
     }
 
 
+def _is_bare_file_name(path: str) -> bool:
+    trimmed = path.strip()
+    if not trimmed or "/" in trimmed or "\\" in trimmed or trimmed == "~":
+        return False
+    if len(trimmed) >= 2 and trimmed[1] == ":":
+        return False
+    return True
+
+
+def _usable_check_root(raw_root: Any) -> Optional[str]:
+    if not isinstance(raw_root, str) or not raw_root.strip():
+        return None
+    try:
+        top = clean_root(raw_root)
+        if in_refused_folder(realpath(top)):
+            return None
+        mode = os.stat(top).st_mode
+    except (AttachmentError, LeadsAway, OSError):
+        return None
+    return top if stat.S_ISDIR(mode) else None
+
+
+def _strip_file_scheme(raw: str) -> str:
+    trimmed = raw.strip()
+    if trimmed.lower().startswith("file://"):
+        rest = trimmed[7:]
+        if rest.lower().startswith("localhost/"):
+            rest = rest[9:]
+        elif not rest.startswith("/"):
+            return ""
+        rest = urllib.parse.unquote(rest)
+        if len(rest) >= 3 and rest[0] == "/" and rest[1].isalpha() and rest[2] == ":":
+            rest = rest[1:]
+        return rest
+    return trimmed
+
+
+def _is_drive_relative(text: str) -> bool:
+    return len(text) >= 2 and text[0].isalpha() and text[1] == ":" and (len(text) < 3 or text[2] not in ("/", "\\"))
+
+
+def _check_direct(raw: str, base: Optional[str], rule: SecretRule) -> bool:
+    text = _strip_file_scheme(raw)
+    if not text or len(text) > MAX_PATH_LENGTH or "\x00" in text or names_elsewhere(text) or _is_drive_relative(text):
+        return False
+    expanded = os.path.expanduser(text)
+    if not os.path.isabs(expanded):
+        if base is None:
+            return False
+        expanded = os.path.join(base, expanded)
+    try:
+        real = realpath(expanded)
+    except (LeadsAway, OSError, ValueError):
+        return False
+    if rule.refuses(real):
+        return False
+    try:
+        return stat.S_ISREG(os.stat(real).st_mode)
+    except OSError:
+        return False
+
+
+def _is_openable_candidate(full_path: str, rule: SecretRule) -> bool:
+    try:
+        real = realpath(full_path)
+        if rule.refuses(real):
+            return False
+        return stat.S_ISREG(os.stat(real).st_mode)
+    except (LeadsAway, OSError, ValueError):
+        return False
+
+
+def _pick_best_by_name(matches: list[str]) -> dict[str, Any]:
+    unique = sorted(set(matches), key=lambda p: (p.count("/"), p.casefold(), p))
+    if not unique:
+        return {"status": "missing"}
+    min_depth = unique[0].count("/")
+    tied = sum(1 for p in unique if p.count("/") == min_depth)
+    if tied == 1:
+        return {"status": "found", "path": unique[0]}
+    return {"status": "ambiguous", "paths": unique[:MAX_AMBIGUOUS_PATHS]}
+
+
+def _find_bare_names(
+    root: str,
+    needed: set[str],
+    rule: SecretRule,
+    max_scan: int = MAX_SCAN,
+    max_depth: int = MAX_DEPTH,
+) -> dict[str, dict[str, Any]]:
+    visible_matches: dict[str, list[str]] = {}
+    hidden_matches: dict[str, list[str]] = {}
+    visible_queue: deque[tuple[str, str, str, int]] = deque([(exact(root), "", "", 0)])
+    hidden_by_depth: dict[int, deque[tuple[str, str, str]]] = {}
+    visible_scanned = 0
+    visible_truncated = False
+
+    while visible_queue and not visible_truncated:
+        folder, relative, folder_name, depth = visible_queue.popleft()
+        subdirs: list[tuple[str, str, str, bool]] = []
+        try:
+            iterator = os.scandir(folder)
+        except OSError:
+            continue
+        with iterator as entries:
+            for entry in entries:
+                if visible_scanned >= max_scan:
+                    visible_truncated = True
+                    break
+                visible_scanned += 1
+                try:
+                    is_dir, is_file, _size = look(entry)
+                    hidden = _is_hidden(entry)
+                    rel = f"{relative}/{entry.name}" if relative else entry.name
+                    if is_dir:
+                        if is_link(entry) or _is_skipped_directory(entry.name, folder_name) or in_refused_folder(entry.name):
+                            continue
+                        subdirs.append((entry.name, entry.path, rel, hidden))
+                    elif is_file:
+                        folded = entry.name.casefold()
+                        if folded in needed and _is_openable_candidate(entry.path, rule):
+                            bucket = hidden_matches if (hidden and not entry.name.startswith(".")) else visible_matches
+                            bucket.setdefault(folded, []).append(rel)
+                except OSError:
+                    continue
+        subdirs.sort(key=lambda row: (row[0].casefold(), row[0]))
+        for name, full, rel, hidden in subdirs:
+            if depth + 1 < max_depth:
+                if hidden:
+                    hidden_by_depth.setdefault(depth + 1, deque()).append((full, rel, name))
+                else:
+                    visible_queue.append((full, rel, name, depth + 1))
+            else:
+                visible_truncated = True
+
+    still_needed = {name for name in needed if name not in visible_matches}
+    hidden_truncated = False
+    if still_needed and hidden_by_depth:
+        hidden_scanned = 0
+        while hidden_by_depth and not hidden_truncated:
+            depth = min(hidden_by_depth)
+            queue = hidden_by_depth[depth]
+            folder, relative, folder_name = queue.popleft()
+            if not queue:
+                del hidden_by_depth[depth]
+            subdirs_h: list[tuple[str, str, str]] = []
+            try:
+                iterator = os.scandir(folder)
+            except OSError:
+                continue
+            with iterator as entries:
+                for entry in entries:
+                    if hidden_scanned >= max_scan:
+                        hidden_truncated = True
+                        break
+                    hidden_scanned += 1
+                    try:
+                        is_dir, is_file, _size = look(entry)
+                        rel = f"{relative}/{entry.name}"
+                        if is_dir:
+                            if is_link(entry) or _is_skipped_directory(entry.name, folder_name) or in_refused_folder(entry.name):
+                                continue
+                            subdirs_h.append((entry.name, entry.path, rel))
+                        elif is_file:
+                            folded = entry.name.casefold()
+                            if folded in still_needed and _is_openable_candidate(entry.path, rule):
+                                hidden_matches.setdefault(folded, []).append(rel)
+                    except OSError:
+                        continue
+            subdirs_h.sort(key=lambda row: (row[0].casefold(), row[0]))
+            for name, full, rel in subdirs_h:
+                if depth + 1 < max_depth:
+                    hidden_by_depth.setdefault(depth + 1, deque()).append((full, rel, name))
+                else:
+                    hidden_truncated = True
+
+    resolved: dict[str, dict[str, Any]] = {}
+    for name in needed:
+        if name in visible_matches:
+            resolved[name] = _pick_best_by_name(visible_matches[name])
+        elif name in hidden_matches:
+            resolved[name] = _pick_best_by_name(hidden_matches[name])
+        elif visible_truncated or hidden_truncated:
+            resolved[name] = {"status": "unknown"}
+        else:
+            resolved[name] = {"status": "missing"}
+    return resolved
+
+
+def check_files(
+    raw_root: Any,
+    raw_paths: Any,
+    max_scan: int = MAX_SCAN,
+    max_depth: int = MAX_DEPTH,
+) -> dict[str, Any]:
+    """Verify candidate file paths from a reply on this host. Blocking: call from a worker thread."""
+    if not isinstance(raw_paths, list):
+        raise AttachmentError("paths must be a list of strings.", 400, "invalid_request")
+    capped = raw_paths[:MAX_CHECK_PATHS]
+    results: list[dict[str, Any]] = [{"status": "unknown"} for _ in capped]
+    root = _usable_check_root(raw_root)
+    rule = SecretRule()
+    pending_bare: list[tuple[int, str]] = []
+    needed: set[str] = set()
+
+    for idx, raw in enumerate(capped):
+        if not isinstance(raw, str):
+            results[idx] = {"status": "missing"}
+            continue
+        trimmed = raw.strip()
+        if not trimmed or len(trimmed) > MAX_PATH_LENGTH or "\x00" in trimmed:
+            results[idx] = {"status": "missing"}
+            continue
+        if not _is_bare_file_name(trimmed):
+            results[idx] = {"status": "found", "path": trimmed} if _check_direct(trimmed, root, rule) else {"status": "missing"}
+            continue
+        if names_secret(trimmed):
+            results[idx] = {"status": "missing"}
+            continue
+        if root is None:
+            results[idx] = {"status": "missing"}
+            continue
+        if _check_direct(trimmed, root, rule):
+            results[idx] = {"status": "found", "path": trimmed}
+            continue
+        folded = trimmed.casefold()
+        needed.add(folded)
+        pending_bare.append((idx, folded))
+
+    if pending_bare and root is not None:
+        found = _find_bare_names(root, needed, rule, max_scan=max_scan, max_depth=max_depth)
+        for idx, folded in pending_bare:
+            results[idx] = found.get(folded, {"status": "missing"})
+
+    return {
+        "bridge": {"version": BRIDGE_API_VERSION},
+        "results": results,
+    }
+
+
 # --------------------------------------------------------------------------- vision lookup
 
 
@@ -1106,6 +1353,47 @@ async def handle_search_files(adapter: Any, request: Any) -> Any:
     return _json(payload)
 
 
+async def _read_json_body(request: Any, max_bytes: int) -> Any:
+    buf = bytearray()
+    content = getattr(request, "content", None)
+    if content is not None and hasattr(content, "iter_chunked"):
+        async for chunk in content.iter_chunked(UPLOAD_CHUNK_BYTES):
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise AttachmentError("The request body is too large.", 413, "body_too_large")
+        raw = bytes(buf)
+    else:
+        raw = await request.read()
+        if len(raw) > max_bytes:
+            raise AttachmentError("The request body is too large.", 413, "body_too_large")
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except Exception:
+        raise AttachmentError("The request body must be valid JSON.", 400, "invalid_json") from None
+
+
+async def handle_check_files(adapter: Any, request: Any) -> Any:
+    if (denied := _denied(adapter, request)) is not None:
+        return denied
+    try:
+        body = await _read_json_body(request, MAX_CHECK_BODY_BYTES)
+        if not isinstance(body, dict):
+            raise AttachmentError("The request body must be a JSON object.", 400, "invalid_request")
+        payload = await asyncio.to_thread(
+            check_files,
+            body.get("root"),
+            body.get("paths"),
+        )
+    except AttachmentError as exc:
+        return _error(exc.message, exc.status, exc.code)
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: file check failed: %s", type(exc).__name__)
+        return _error("The files could not be checked.", 500, "file_check_failed")
+    return _json(payload)
+
+
 async def handle_vision(adapter: Any, request: Any) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
@@ -1202,6 +1490,7 @@ ROUTES: tuple[tuple[str, str, Callable[..., Any]], ...] = (
     ("PUT", UPLOADS_PATH, handle_upload),
     ("DELETE", UPLOADS_PATH, handle_delete_upload),
     ("GET", FILES_PATH, handle_search_files),
+    ("POST", CHECK_FILES_PATH, handle_check_files),
     ("GET", VISION_PATH, handle_vision),
     ("GET", MEDIA_PATH, handle_media),
 )

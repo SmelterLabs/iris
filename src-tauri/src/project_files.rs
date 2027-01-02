@@ -15,18 +15,21 @@ use crate::deploy::is_local_base_url;
 use crate::folders::{classify_response, FolderStatus};
 use crate::gateway::{GatewayClient, GatewayError};
 use crate::local_links;
-use crate::secret_files::in_refused_folder;
-use crate::workspace_files::is_network_path;
+use crate::secret_files::{in_refused_folder, names_secret, SecretRule};
+use crate::workspace_files::{is_network_path, resolve_local_target};
 use reqwest::Method;
 use serde::Serialize;
-use serde_json::Value;
-use std::collections::VecDeque;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const ROUTE: &str = "/api/iris/fs/files";
+const CHECK_ROUTE: &str = "/api/iris/fs/check";
 pub const DEFAULT_LIMIT: usize = 200;
 pub const MAX_LIMIT: usize = 500;
+pub const MAX_CHECK_PATHS: usize = 100;
+const MAX_AMBIGUOUS_PATHS: usize = 8;
 const MAX_SCAN: usize = 20_000;
 const MAX_DEPTH: usize = 12;
 const MAX_PATH_CHARS: usize = 4096;
@@ -379,6 +382,389 @@ pub async fn search_project_files(
     Ok(search_remote(gateway, cfg, agent_id, root.trim(), query, limit, show_hidden).await)
 }
 
+/// Outcome of checking one candidate file path from a reply against the session's host.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum CheckedFile {
+    /// One openable regular file matched (for a bare name, the unique shallowest match).
+    Found { path: String },
+    /// Several files tied at the shallowest depth for a bare file name.
+    Ambiguous { paths: Vec<String> },
+    /// Confirmed absent, not a regular file, or refused as a secret.
+    Missing,
+    /// Could not be verified (host offline, older/missing bridge, or truncated scan).
+    Unknown,
+}
+
+fn is_bare_file_name(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') || trimmed == "~" {
+        return false;
+    }
+    if trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':' {
+        return false;
+    }
+    true
+}
+
+fn usable_local_root(root: Option<&str>) -> Option<String> {
+    let cleaned = crate::folders::clean_path(root?);
+    if cleaned.is_empty() || cleaned.chars().count() > MAX_PATH_CHARS || cleaned.contains('\0') {
+        return None;
+    }
+    let path = Path::new(&cleaned);
+    if !path.is_absolute() || (cfg!(windows) && is_network_path(&cleaned)) {
+        return None;
+    }
+    if !matches!(is_refused_root(path), Ok(false)) {
+        return None;
+    }
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => Some(cleaned),
+        _ => None,
+    }
+}
+
+fn check_direct_local(raw: &str, base: Option<&str>, rule: &mut SecretRule) -> bool {
+    let Ok(target) = resolve_local_target(raw, base) else {
+        return false;
+    };
+    let Ok(canonical) = local_links::canonicalize(&target) else {
+        return false;
+    };
+    canonical.is_file() && !rule.refuses(&canonical)
+}
+
+fn is_openable_candidate(full_path: &Path, rule: &mut SecretRule) -> bool {
+    let Ok(canonical) = local_links::canonicalize(full_path) else {
+        return false;
+    };
+    canonical.is_file() && !rule.refuses(&canonical)
+}
+
+fn pick_best_by_name(mut matches: Vec<String>) -> CheckedFile {
+    matches.sort_by(|a, b| {
+        a.matches('/')
+            .count()
+            .cmp(&b.matches('/').count())
+            .then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+            .then_with(|| a.cmp(b))
+    });
+    matches.dedup();
+    let Some(first) = matches.first() else {
+        return CheckedFile::Missing;
+    };
+    let min_depth = first.matches('/').count();
+    let tied = matches.iter().take_while(|p| p.matches('/').count() == min_depth).count();
+    if tied == 1 {
+        CheckedFile::Found { path: first.clone() }
+    } else {
+        CheckedFile::Ambiguous {
+            paths: matches.into_iter().take(MAX_AMBIGUOUS_PATHS).collect(),
+        }
+    }
+}
+
+/// Two-phase BFS for bare file names under `root`: visible folders first, then normal dot-folders
+/// (such as `.claude/`, `.local/`, `.github/`) only for names with no visible match.
+fn find_bare_names_local(
+    root: &Path,
+    needed: &HashSet<String>,
+    rule: &mut SecretRule,
+    max_scan: usize,
+    max_depth: usize,
+) -> HashMap<String, CheckedFile> {
+    let mut visible_matches: HashMap<String, Vec<String>> = HashMap::new();
+    let mut hidden_matches: HashMap<String, Vec<String>> = HashMap::new();
+    let mut visible_queue: VecDeque<(PathBuf, String, usize)> = VecDeque::new();
+    let mut hidden_by_depth: BTreeMap<usize, VecDeque<(PathBuf, String)>> = BTreeMap::new();
+    visible_queue.push_back((local_links::exact(root), String::new(), 0));
+    let mut visible_scanned = 0usize;
+    let mut visible_truncated = false;
+
+    'visible: while let Some((dir, prefix, depth)) = visible_queue.pop_front() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let mut subdirs: Vec<(String, String, bool)> = Vec::new();
+        for entry in entries.flatten() {
+            visible_scanned += 1;
+            if visible_scanned > max_scan {
+                visible_truncated = true;
+                break 'visible;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+            let Ok(file_type) = entry.file_type() else { continue };
+            let Ok(meta) = entry.metadata() else { continue };
+            let look = local_links::look(&entry);
+            if file_type.is_symlink() && look.as_ref().is_ok_and(|l| l.is_dir) {
+                continue;
+            }
+            let is_dir = file_type.is_dir();
+            let hidden = is_hidden(&name, &meta);
+            let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+            if is_dir {
+                if look.is_err() || file_type.is_symlink() || skipped(&name) || in_refused_folder(Path::new(&name)) {
+                    continue;
+                }
+                subdirs.push((name, rel, hidden));
+            } else {
+                let lower = name.to_lowercase();
+                if needed.contains(&lower) && is_openable_candidate(&dir.join(&name), rule) {
+                    let bucket = if hidden && !name.starts_with('.') {
+                        &mut hidden_matches
+                    } else {
+                        &mut visible_matches
+                    };
+                    bucket.entry(lower).or_default().push(rel);
+                }
+            }
+        }
+        subdirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
+        for (name, rel, hidden) in subdirs {
+            if depth + 1 < max_depth {
+                if hidden {
+                    hidden_by_depth
+                        .entry(depth + 1)
+                        .or_default()
+                        .push_back((dir.join(&name), rel));
+                } else {
+                    visible_queue.push_back((dir.join(&name), rel, depth + 1));
+                }
+            } else {
+                visible_truncated = true;
+            }
+        }
+    }
+
+    let still_needed: HashSet<String> = needed
+        .iter()
+        .filter(|name| !visible_matches.contains_key(*name))
+        .cloned()
+        .collect();
+    let mut hidden_truncated = false;
+    if !still_needed.is_empty() && !hidden_by_depth.is_empty() {
+        let mut hidden_scanned = 0usize;
+        'hidden: while let Some((&depth, _)) = hidden_by_depth.first_key_value() {
+            let Some(queue) = hidden_by_depth.get_mut(&depth) else { break };
+            let Some((dir, prefix)) = queue.pop_front() else {
+                hidden_by_depth.remove(&depth);
+                continue;
+            };
+            if queue.is_empty() {
+                hidden_by_depth.remove(&depth);
+            }
+            let Ok(entries) = fs::read_dir(&dir) else { continue };
+            let mut subdirs: Vec<(String, String)> = Vec::new();
+            for entry in entries.flatten() {
+                hidden_scanned += 1;
+                if hidden_scanned > max_scan {
+                    hidden_truncated = true;
+                    break 'hidden;
+                }
+                let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+                let Ok(file_type) = entry.file_type() else { continue };
+                let look = local_links::look(&entry);
+                if file_type.is_symlink() && look.as_ref().is_ok_and(|l| l.is_dir) {
+                    continue;
+                }
+                let is_dir = file_type.is_dir();
+                let rel = format!("{prefix}/{name}");
+                if is_dir {
+                    if look.is_err() || file_type.is_symlink() || skipped(&name) || in_refused_folder(Path::new(&name)) {
+                        continue;
+                    }
+                    subdirs.push((name, rel));
+                } else {
+                    let lower = name.to_lowercase();
+                    if still_needed.contains(&lower) && is_openable_candidate(&dir.join(&name), rule) {
+                        hidden_matches.entry(lower).or_default().push(rel);
+                    }
+                }
+            }
+            subdirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
+            for (name, rel) in subdirs {
+                if depth + 1 < max_depth {
+                    hidden_by_depth
+                        .entry(depth + 1)
+                        .or_default()
+                        .push_back((dir.join(&name), rel));
+                } else {
+                    hidden_truncated = true;
+                }
+            }
+        }
+    }
+
+    let mut resolved = HashMap::with_capacity(needed.len());
+    for name in needed {
+        if let Some(matches) = visible_matches.remove(name) {
+            resolved.insert(name.clone(), pick_best_by_name(matches));
+        } else if let Some(matches) = hidden_matches.remove(name) {
+            resolved.insert(name.clone(), pick_best_by_name(matches));
+        } else if visible_truncated || hidden_truncated {
+            resolved.insert(name.clone(), CheckedFile::Unknown);
+        } else {
+            resolved.insert(name.clone(), CheckedFile::Missing);
+        }
+    }
+    resolved
+}
+
+/// Check candidate file paths from a reply on this computer, in one batched pass.
+pub fn check_local_files(root: Option<&str>, paths: &[String]) -> Vec<CheckedFile> {
+    check_local_files_with(root, paths, MAX_SCAN, MAX_DEPTH)
+}
+
+pub fn check_local_files_with(
+    root: Option<&str>,
+    paths: &[String],
+    max_scan: usize,
+    max_depth: usize,
+) -> Vec<CheckedFile> {
+    let mut results = vec![CheckedFile::Unknown; paths.len()];
+    let limit = paths.len().min(MAX_CHECK_PATHS);
+    let clean_root = usable_local_root(root);
+    let mut rule = SecretRule::new();
+    let mut pending_bare: Vec<(usize, String)> = Vec::new();
+    let mut needed_names: HashSet<String> = HashSet::new();
+
+    for (idx, raw) in paths.iter().take(limit).enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > MAX_PATH_CHARS || trimmed.contains('\0') {
+            results[idx] = CheckedFile::Missing;
+            continue;
+        }
+        if !is_bare_file_name(trimmed) {
+            results[idx] = if check_direct_local(trimmed, clean_root.as_deref(), &mut rule) {
+                CheckedFile::Found { path: trimmed.to_string() }
+            } else {
+                CheckedFile::Missing
+            };
+            continue;
+        }
+        if names_secret(Path::new(trimmed)) {
+            results[idx] = CheckedFile::Missing;
+            continue;
+        }
+        let Some(ref root_str) = clean_root else {
+            results[idx] = CheckedFile::Missing;
+            continue;
+        };
+        if check_direct_local(trimmed, Some(root_str.as_str()), &mut rule) {
+            results[idx] = CheckedFile::Found { path: trimmed.to_string() };
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+        needed_names.insert(lower.clone());
+        pending_bare.push((idx, lower));
+    }
+
+    if !pending_bare.is_empty() {
+        if let Some(ref root_str) = clean_root {
+            let found = find_bare_names_local(Path::new(root_str), &needed_names, &mut rule, max_scan, max_depth);
+            for (idx, lower) in pending_bare {
+                results[idx] = found.get(&lower).cloned().unwrap_or(CheckedFile::Missing);
+            }
+        }
+    }
+
+    results
+}
+
+/// Rebuild a remote check answer from an allow-list of fields. Relative results that climb out of
+/// the root are dropped to `Unknown`.
+pub fn parse_remote_check(raw: &Value, expected: usize) -> Option<Vec<CheckedFile>> {
+    let rows = raw.get("results").and_then(Value::as_array)?;
+    if rows.len() != expected {
+        return None;
+    }
+    let valid_rel = |p: &str| -> bool {
+        !p.contains('\0')
+            && p.chars().count() <= MAX_PATH_CHARS
+            && !p.split(['/', '\\']).any(|part| part == "..")
+    };
+    let mut out = Vec::with_capacity(expected);
+    for row in rows {
+        let item = match row.get("status").and_then(Value::as_str) {
+            Some("found") => match text(row.get("path")) {
+                Some(path) if valid_rel(&path) => CheckedFile::Found { path },
+                _ => CheckedFile::Unknown,
+            },
+            Some("ambiguous") => {
+                let paths: Vec<String> = row
+                    .get("paths")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| text(Some(v)))
+                            .filter(|p| valid_rel(p))
+                            .take(MAX_AMBIGUOUS_PATHS)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if paths.len() >= 2 {
+                    CheckedFile::Ambiguous { paths }
+                } else {
+                    CheckedFile::Unknown
+                }
+            }
+            Some("missing") => CheckedFile::Missing,
+            _ => CheckedFile::Unknown,
+        };
+        out.push(item);
+    }
+    Some(out)
+}
+
+async fn check_remote_files(
+    gateway: &GatewayClient,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    root: Option<&str>,
+    paths: &[String],
+) -> Vec<CheckedFile> {
+    let capped: Vec<&str> = paths.iter().take(MAX_CHECK_PATHS).map(String::as_str).collect();
+    let body = json!({
+        "root": root,
+        "paths": capped,
+    });
+    let mut out = vec![CheckedFile::Unknown; paths.len()];
+    let Ok(raw) = gateway
+        .agent_json(cfg, agent_id, Method::POST, CHECK_ROUTE, Some(&body))
+        .await
+    else {
+        return out;
+    };
+    if let Some(parsed) = parse_remote_check(&raw, capped.len()) {
+        for (slot, item) in out.iter_mut().zip(parsed) {
+            *slot = item;
+        }
+    }
+    out
+}
+
+/// Verify candidate file paths from a reply on the agent's host.
+pub async fn check_workspace_files(
+    gateway: &GatewayClient,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    root: Option<&str>,
+    paths: Vec<String>,
+) -> Result<Vec<CheckedFile>, String> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (_agent, host) = cfg
+        .host_for_agent(agent_id)
+        .ok_or_else(|| "This agent no longer exists.".to_string())?;
+    if is_local_base_url(&host.base_url) {
+        let root = root.map(ToString::to_string);
+        return tokio::task::spawn_blocking(move || check_local_files(root.as_deref(), &paths))
+            .await
+            .map_err(|e| e.to_string());
+    }
+    Ok(check_remote_files(gateway, cfg, agent_id, root, &paths).await)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -546,5 +932,118 @@ mod tests {
         assert_eq!(entries[2].name, "guide.md");
         assert!(!serde_json::to_string(&entries).unwrap().contains("leak"));
         assert!(parse_remote_listing(&serde_json::json!({"root": "/w"}), "/w").is_none());
+    }
+
+    #[test]
+    fn check_local_files_verifies_paths_dot_folders_depth_and_secrets() {
+        let dir = project();
+        let root = dir.path();
+        for folder in [
+            ".claude/workflow-runs/run-1/backups",
+            ".github/workflows",
+            ".local/wt-1",
+            ".ssh",
+            "packages/a",
+            "packages/b",
+        ] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for (file, body) in [
+            (".claude/current-work.md", "# Current"),
+            (".claude/workflow-runs/run-1/backups/current-work.md", "# Backup"),
+            (".claude/.credentials.json", "{\"token\":\"x\"}"),
+            (".env", "SECRET=1"),
+            (".github/workflows/ci.yml", "name: ci"),
+            (".local/wt-1/notes.txt", "worktree copy"),
+            (".ssh/id_rsa", "key"),
+            ("packages/a/config.json", "{}"),
+            ("packages/b/config.json", "{}"),
+        ] {
+            fs::write(root.join(file), body).unwrap();
+        }
+        let root_str = root.display().to_string();
+        let abs_ok = root.join("README.md").display().to_string();
+        let abs_missing = root.join("nope.md").display().to_string();
+        let paths: Vec<String> = vec![
+            "current-work.md",
+            "ci.yml",
+            "notes.txt",
+            "config.json",
+            "README.md",
+            "src/app.ts",
+            "src/missing.ts",
+            "example.json",
+            "docs",
+            ".env",
+            ".claude/.credentials.json",
+            ".credentials.json",
+            "id_rsa",
+            "app.js",
+            &abs_ok,
+            &abs_missing,
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        let checked = check_local_files(Some(&root_str), &paths);
+        assert_eq!(checked[0], CheckedFile::Found { path: ".claude/current-work.md".into() });
+        assert_eq!(checked[1], CheckedFile::Found { path: ".github/workflows/ci.yml".into() });
+        // Visible src/lib/notes.txt beats hidden .local/wt-1/notes.txt.
+        assert_eq!(checked[2], CheckedFile::Found { path: "src/lib/notes.txt".into() });
+        assert_eq!(
+            checked[3],
+            CheckedFile::Ambiguous {
+                paths: vec!["packages/a/config.json".into(), "packages/b/config.json".into()],
+            }
+        );
+        assert_eq!(checked[4], CheckedFile::Found { path: "README.md".into() });
+        assert_eq!(checked[5], CheckedFile::Found { path: "src/app.ts".into() });
+        assert_eq!(checked[6], CheckedFile::Missing);
+        assert_eq!(checked[7], CheckedFile::Missing);
+        // A folder is not an openable file.
+        assert_eq!(checked[8], CheckedFile::Missing);
+        // Secret files look missing, never clickable.
+        assert_eq!(checked[9], CheckedFile::Missing);
+        assert_eq!(checked[10], CheckedFile::Missing);
+        assert_eq!(checked[11], CheckedFile::Missing);
+        assert_eq!(checked[12], CheckedFile::Missing);
+        // node_modules/pkg/app.js is skipped.
+        assert_eq!(checked[13], CheckedFile::Missing);
+        assert_eq!(checked[14], CheckedFile::Found { path: abs_ok.clone() });
+        assert_eq!(checked[15], CheckedFile::Missing);
+
+        // Without a project folder, relative/bare paths are Missing while absolute paths still verify.
+        let no_root = check_local_files(None, &["README.md".into(), "src/app.ts".into(), abs_ok.clone()]);
+        assert_eq!(no_root, vec![CheckedFile::Missing, CheckedFile::Missing, CheckedFile::Found { path: abs_ok }]);
+
+        // A truncated scan reports Unknown for unmatched bare names instead of Missing.
+        let cut = check_local_files_with(Some(&root_str), &["example.json".into()], 2, 12);
+        assert_eq!(cut, vec![CheckedFile::Unknown]);
+    }
+
+    #[test]
+    fn parse_remote_check_validates_fields_and_rejects_climbing_paths() {
+        let raw = serde_json::json!({
+            "results": [
+                {"status": "found", "path": ".claude/current-work.md"},
+                {"status": "found", "path": "../secret.txt"},
+                {"status": "ambiguous", "paths": ["a/c.json", "b/c.json"]},
+                {"status": "missing"},
+                {"status": "unknown"}
+            ]
+        });
+        let parsed = parse_remote_check(&raw, 5).unwrap();
+        assert_eq!(
+            parsed,
+            vec![
+                CheckedFile::Found { path: ".claude/current-work.md".into() },
+                CheckedFile::Unknown,
+                CheckedFile::Ambiguous { paths: vec!["a/c.json".into(), "b/c.json".into()] },
+                CheckedFile::Missing,
+                CheckedFile::Unknown,
+            ]
+        );
+        assert!(parse_remote_check(&raw, 4).is_none());
     }
 }

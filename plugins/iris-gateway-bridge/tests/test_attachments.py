@@ -618,6 +618,9 @@ def _requests(project, uploads_path):
         at.handle_upload: lambda: FakeRequest([b"data"], name="notes.txt"),
         at.handle_delete_upload: lambda: FakeRequest(path=uploads_path),
         at.handle_search_files: lambda: FakeRequest(root=str(project)),
+        at.handle_check_files: lambda: FakeRequest(
+            [json.dumps({"root": str(project), "paths": ["README.md"]}).encode("utf-8")]
+        ),
         at.handle_vision: lambda: FakeRequest(provider="provider-alpha", model="alpha-large"),
         at.handle_media: lambda: FakeRequest(path=str(project / "preview.png")),
     }
@@ -651,6 +654,7 @@ EXPECTED_ROUTES = [
     ("PUT", "/api/iris/attachments/uploads"),
     ("DELETE", "/api/iris/attachments/uploads"),
     ("GET", "/api/iris/fs/files"),
+    ("POST", "/api/iris/fs/check"),
     ("GET", "/api/iris/models/vision"),
     ("GET", "/api/iris/media"),
 ]
@@ -1175,3 +1179,89 @@ def test_gateway_already_over_limit_accepts_next_upload_and_streaming_reclaims_m
     assert not existing[3].exists()
     assert not existing[4].exists()
     assert first_path.exists()
+
+
+# --------------------------------------------------------------------------- file check
+
+
+def test_check_files_verifies_paths_dot_folders_depth_and_secrets(project):
+    for folder in (
+        ".claude/workflow-runs/run-1/backups",
+        ".github/workflows",
+        ".local/wt-1",
+        ".ssh",
+        "packages/a",
+        "packages/b",
+    ):
+        (project / folder).mkdir(parents=True, exist_ok=True)
+    for rel, body in (
+        (".claude/current-work.md", "# Current"),
+        (".claude/workflow-runs/run-1/backups/current-work.md", "# Backup"),
+        (".claude/.credentials.json", '{"token":"x"}'),
+        (".env", "SECRET=1"),
+        (".github/workflows/ci.yml", "name: ci"),
+        (".local/wt-1/notes.md", "worktree copy"),
+        (".ssh/id_rsa", "key"),
+        ("packages/a/config.json", "{}"),
+        ("packages/b/config.json", "{}"),
+    ):
+        (project / rel).write_text(body, encoding="utf-8")
+
+    abs_ok = str(project / "README.md")
+    abs_missing = str(project / "nope.md")
+    paths = [
+        "current-work.md",
+        "ci.yml",
+        "notes.md",
+        "config.json",
+        "README.md",
+        "src/main.py",
+        "src/missing.py",
+        "example.json",
+        "docs",
+        ".env",
+        ".claude/.credentials.json",
+        ".credentials.json",
+        "id_rsa",
+        "left-pad.js",
+        abs_ok,
+        abs_missing,
+    ]
+    resp = _call(
+        at.handle_check_files,
+        FakeRequest([json.dumps({"root": str(project), "paths": paths}).encode("utf-8")]),
+    )
+    assert resp.status == 200
+    results = _body(resp)["results"]
+    assert results[0] == {"status": "found", "path": ".claude/current-work.md"}
+    assert results[1] == {"status": "found", "path": ".github/workflows/ci.yml"}
+    # Visible docs/notes.md beats hidden .local/wt-1/notes.md.
+    assert results[2] == {"status": "found", "path": "docs/notes.md"}
+    assert results[3] == {"status": "ambiguous", "paths": ["packages/a/config.json", "packages/b/config.json"]}
+    assert results[4] == {"status": "found", "path": "README.md"}
+    assert results[5] == {"status": "found", "path": "src/main.py"}
+    assert results[6] == {"status": "missing"}
+    assert results[7] == {"status": "missing"}
+    assert results[8] == {"status": "missing"}
+    assert results[9] == {"status": "missing"}
+    assert results[10] == {"status": "missing"}
+    assert results[11] == {"status": "missing"}
+    assert results[12] == {"status": "missing"}
+    assert results[13] == {"status": "missing"}
+    assert results[14] == {"status": "found", "path": abs_ok}
+    assert results[15] == {"status": "missing"}
+
+    no_root = at.check_files(None, ["README.md", "src/main.py", abs_ok])["results"]
+    assert no_root == [{"status": "missing"}, {"status": "missing"}, {"status": "found", "path": abs_ok}]
+
+    truncated = at.check_files(str(project), ["example.json"], max_scan=2)["results"]
+    assert truncated == [{"status": "unknown"}]
+    drive_rel = at.check_files(str(project), ["C:README.md", "file://server/share/a.md"])["results"]
+    assert drive_rel == [{"status": "missing"}, {"status": "missing"}]
+
+
+def test_handle_check_files_rejects_bad_or_oversized_body(project):
+    bad = _call(at.handle_check_files, FakeRequest([b"not-json"]))
+    assert bad.status == 400
+    big = _call(at.handle_check_files, FakeRequest([b"x" * (at.MAX_CHECK_BODY_BYTES + 1)]))
+    assert big.status == 413

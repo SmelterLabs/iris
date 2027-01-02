@@ -1710,6 +1710,15 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
             )
             .await,
         ),
+        "check_workspace_files" => map_cmd(
+            attachment_commands::check_workspace_files(
+                state,
+                req_arg(&args, "agentId")?,
+                opt_arg(&args, "root")?,
+                req_arg(&args, "paths")?,
+            )
+            .await,
+        ),
         "send_turn" => map_cmd(
             attachment_commands::send_turn(
                 state,

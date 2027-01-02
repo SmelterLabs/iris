@@ -502,7 +502,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/workspace.md#artifacts-tab)
 
-- **Open files from the chat** — File links, paths and file names written as code, and previewable `MEDIA:` chips are purple pills with a [file type icon](src/assets/file-icons/README.md) and open in Artifacts; other inline code is a gray pill. Relative paths resolve against the session's working folder, and a name alone is [looked up below it](docs/workspace.md#links-in-the-chat).
+- **Open files from the chat** — File links, paths and file names written as code are verified against the session's working folder (including normal dot-folders such as `.claude/` and `.github/`, while skipping `.git` and secret paths) so only openable files appear as purple pills with a [file type icon](src/assets/file-icons/README.md) alongside previewable `MEDIA:` chips; missing or refused names stay gray code pills. A name alone [resolves to the unique shallowest match](docs/workspace.md#links-in-the-chat) or asks **Which one?** when matches tie.
 - **Markdown viewer** — GFM with highlighted code, Mermaid diagrams, local pictures and links that open further artifacts.
 - **Isolated HTML viewer** — Script-only sandboxed frame with a Preview/Source switch and no access to Iris; self-contained pages up to 25 MB, with embedded data left out of a large page's source.
 - **Image and PDF viewer** — Images with Fit/100% on a checkered backdrop; PDFs in the WebView's viewer.

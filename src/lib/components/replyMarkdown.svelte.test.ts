@@ -1133,4 +1133,118 @@ it('appends streaming GFM table rows incrementally while preserving earlier <tr>
     await flushMicrotasks();
     expect(document.querySelectorAll('tbody tr')).toHaveLength(2);
   });
+
+  it('verifies file pills against the chat folder, demoting missing files and opening resolved dot-folder matches directly', async () => {
+    const openArtifact = vi.fn<(agentId: string, path: string) => void>();
+    const checkFiles = vi.fn(async (_agentId: string, _root: string | null, paths: string[]) =>
+      paths.map((p) => {
+        if (p === 'current-work.md') return { status: 'found' as const, path: '.claude/current-work.md' };
+        if (p === 'config.json') return { status: 'ambiguous' as const, paths: ['a/config.json', 'b/config.json'] };
+        if (p === 'remote-only.ts') return { status: 'unknown' as const };
+        return { status: 'missing' as const };
+      }),
+    );
+    mounted = mount(ReplyMarkdown, {
+      target: document.body,
+      props: {
+        text: 'Check `current-work.md`, `example.json`, `config.json`, `src/gone.ts`, and `remote-only.ts`.',
+        agentId: 'agent-alpha',
+        cwd: '/workspace/demo-app',
+        onPreview: vi.fn(),
+        openArtifact,
+        checkFiles,
+      },
+    });
+    flushSync();
+    // Before verification finishes, nothing is styled as a clickable purple pill.
+    expect(document.querySelectorAll('[data-artifact-path]')).toHaveLength(0);
+
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(checkFiles).toHaveBeenCalledTimes(1);
+    expect(checkFiles).toHaveBeenCalledWith('agent-alpha', '/workspace/demo-app', [
+      'current-work.md',
+      'example.json',
+      'config.json',
+      'src/gone.ts',
+      'remote-only.ts',
+    ]);
+
+    // Only real (found/ambiguous) and unverifiable (unknown) pills stay purple and clickable.
+    const clickable = [...document.querySelectorAll<HTMLElement>('[data-artifact-path]')];
+    expect(clickable.map((el) => el.textContent)).toEqual(['current-work.md', 'config.json', 'remote-only.ts']);
+
+    // Missing files stay plain neutral code pills: no icon, no button, clicking does nothing.
+    const missing = [...document.querySelectorAll<HTMLElement>('[data-artifact-state="missing"]')];
+    expect(missing.map((el) => el.textContent)).toEqual(['example.json', 'src/gone.ts']);
+    for (const el of missing) {
+      expect(el.classList.contains('iris-artifact-link')).toBe(false);
+      expect(el.querySelector('button')).toBeNull();
+      el.querySelector('code')?.click();
+    }
+
+    // Clicking the resolved dot-folder bare name opens its resolved path directly.
+    clickable[0].querySelector('code')?.click();
+    // Clicking the ambiguous pill opens by bare name so Artifacts shows the picker.
+    clickable[1].querySelector('code')?.click();
+    expect(openArtifact.mock.calls).toEqual([
+      ['agent-alpha', '.claude/current-work.md'],
+      ['agent-alpha', 'config.json'],
+    ]);
+  });
+
+  it('holds a trailing streaming file pill neutral until more text follows or streaming ends', async () => {
+    const checkFiles = vi.fn(async (_agentId: string, _root: string | null, paths: string[]) =>
+      paths.map((p) => ({ status: 'found' as const, path: p })),
+    );
+    const props = $state({
+      text: 'See `notes.md`',
+      agentId: 'agent-alpha',
+      cwd: '/workspace/demo-app',
+      streaming: true,
+      onPreview: vi.fn(),
+      checkFiles,
+    });
+    mounted = mount(ReplyMarkdown, { target: document.body, props });
+    flushSync();
+    await flushMicrotasks();
+    expect(checkFiles).not.toHaveBeenCalled();
+    expect(document.querySelectorAll('[data-artifact-path]')).toHaveLength(0);
+
+    props.streaming = false;
+    flushSync();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(checkFiles).toHaveBeenCalledTimes(1);
+    expect(document.querySelectorAll('[data-artifact-path]')).toHaveLength(1);
+  });
+
+  it('re-checks missing pills once a streaming turn finishes so newly created files become clickable', async () => {
+    let created = false;
+    const checkFiles = vi.fn(async (_agentId: string, _root: string | null, paths: string[]) =>
+      paths.map((p) => (created ? { status: 'found' as const, path: p } : { status: 'missing' as const })),
+    );
+    const props = $state({
+      text: 'Creating `report.md` now...',
+      agentId: 'agent-alpha',
+      cwd: '/workspace/demo-app',
+      streaming: true,
+      onPreview: vi.fn(),
+      checkFiles,
+    });
+    mounted = mount(ReplyMarkdown, { target: document.body, props });
+    flushSync();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(document.querySelectorAll('[data-artifact-path]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-artifact-state="missing"]')).toHaveLength(1);
+
+    created = true;
+    props.streaming = false;
+    flushSync();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(checkFiles).toHaveBeenCalledTimes(2);
+    expect(document.querySelectorAll('[data-artifact-path]')).toHaveLength(1);
+  });
 });

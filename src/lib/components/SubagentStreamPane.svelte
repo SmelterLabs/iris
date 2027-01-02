@@ -66,6 +66,7 @@
     roster: SessionSubagentRoster | null;
     agentId: string;
     sessionId: string;
+    cwd?: string | null;
     onRefresh?: () => void;
     /** Open a picture of the returned output in the host's preview. */
     onPreview?: (subject: PreviewSubject) => void;
@@ -92,6 +93,7 @@
     roster,
     agentId,
     sessionId,
+    cwd = null,
     onRefresh,
     onPreview = () => {},
     onOpenFile = null,
@@ -841,7 +843,7 @@
               <span>{entry.isLast ? (liveWorker ? 'latest' : 'final') : ''}</span>
             </div>
             <div class="iris-stream-reasoning text-scaled-[12px]" data-stream-reasoning>
-              <ReplyMarkdown text={turn.reasoning} {agentId} streaming={entry.isLast && liveWorker} {onPreview} />
+              <ReplyMarkdown text={turn.reasoning} {agentId} {cwd} streaming={entry.isLast && liveWorker} {onPreview} />
             </div>
           {/if}
 
@@ -951,7 +953,7 @@
                 <span>Returned output</span><span>{formatSubagentDuration(worker, secondTick.now)}</span>
               </div>
               <div class="iris-stream-reply text-scaled-[12.5px]" data-stream-output>
-                <ReplyMarkdown text={turn.output} {agentId} {onPreview} />
+                <ReplyMarkdown text={turn.output} {agentId} {cwd} {onPreview} />
               </div>
             {:else}
               <div class="iris-stream-note text-scaled-[11px]" data-stream-no-output>
@@ -967,7 +969,7 @@
               <span>Reply</span><span></span>
             </div>
             <div class="iris-stream-reply text-scaled-[12.5px]" data-stream-turn-output>
-              <ReplyMarkdown text={turn.output} {agentId} {onPreview} />
+              <ReplyMarkdown text={turn.output} {agentId} {cwd} {onPreview} />
             </div>
           {/if}
         {/each}

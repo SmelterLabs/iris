@@ -363,6 +363,17 @@ pub async fn search_project_files(
     .await
 }
 
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn check_workspace_files(
+    state: State<'_, AppState>,
+    agent_id: String,
+    root: Option<String>,
+    paths: Vec<String>,
+) -> Result<Vec<project_files::CheckedFile>, String> {
+    let cfg = state.snapshot_config()?;
+    project_files::check_workspace_files(&state.gateway, &cfg, &agent_id, root.as_deref(), paths).await
+}
+
 // --- Sending ---------------------------------------------------------------------------------
 
 /// One chip of the message being sent, in the order shown.

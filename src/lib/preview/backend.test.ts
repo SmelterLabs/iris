@@ -917,6 +917,13 @@ describe('the Preview mode backend', () => {
         await call('search_messages', { agentId: agent.id, query: 'dark mode' });
       }
       await call('search_project_files', { agentId: dark.agentId, root: '/workspace/demo-app', query: 'theme' });
+      expect(
+        await call('check_workspace_files', {
+          agentId: dark.agentId,
+          root: '/workspace/demo-app',
+          paths: ['README.md', 'does-not-exist.md'],
+        }),
+      ).toEqual([{ status: 'found', path: 'README.md' }, { status: 'missing' }]);
 
       expect(info).not.toHaveBeenCalled();
     } finally {
