@@ -182,6 +182,12 @@
 
   const notFoundIn = (folder: string) => `No file with this name was found in ${folder}.`;
 
+  /** The chat a file was asked from. Another one can be open by the time the file is read or found. */
+  interface AskedFrom {
+    session: RightRailTabProps['context']['session'];
+    shelfKey: string;
+  }
+
   /** Most files of one name that are offered. */
   const MAX_FOUND = 8;
 
@@ -190,13 +196,14 @@
    * view has moved on: to the one file of that name, or to a choice between several. Otherwise the
    * folder that has no such file, or null when there was nothing to look for or nowhere to look.
    */
-  async function findByName(target: ArtifactItem, token: number): Promise<'done' | { emptyIn: string } | null> {
-    const session = context.session;
+  async function findByName(
+    target: ArtifactItem,
+    token: number,
+    { session, shelfKey }: AskedFrom,
+  ): Promise<'done' | { emptyIn: string } | null> {
     const root = (session?.agentId === target.agentId && session.cwd) || target.base;
     if (!root || !isBareFileName(target.path)) return null;
     const name = target.path.toLowerCase();
-    // The chat can change while the search runs; the answer belongs on the shelf it was asked from.
-    const shelfKey = sessionKey;
     const found = await search(target.agentId, root, name, undefined, name.startsWith('.')).catch(() => null);
     if (token !== loadToken) return 'done';
     if (found?.status !== 'ok') return null;
@@ -228,6 +235,7 @@
 
   async function show(target: ArtifactItem) {
     const token = ++loadToken;
+    const from: AskedFrom = { session: context.session, shelfKey: sessionKey };
     releaseView();
     imageSize = null;
     copied = false;
@@ -243,12 +251,12 @@
       return;
     }
     if (target.format.kind === 'unsupported') {
+      const sessionIsLocal = context.sessionIsLocal !== false;
       view = { phase: 'loading', id: target.id };
-      const found = await findByName(target, token);
+      const found = await findByName(target, token, from);
       if (found === 'done') return;
       // The backend is not asked about this file, so where it is comes from its session.
-      const local =
-        target.agentId === context.session?.agentId && context.sessionIsLocal !== false;
+      const local = target.agentId === from.session?.agentId && sessionIsLocal;
       const preview = found
         ? failedPreview('missing', target, notFoundIn(found.emptyIn))
         : { ...failedPreview('unsupported', target, ''), local };
@@ -310,7 +318,7 @@
       preview = failedPreview('error', target, '');
     }
     if (preview.status === 'missing') {
-      const found = await findByName(target, token);
+      const found = await findByName(target, token, from);
       if (found === 'done') return;
       if (found) preview = { ...preview, reason: notFoundIn(found.emptyIn) };
     }

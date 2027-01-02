@@ -677,6 +677,34 @@ describe('a file named without its folder', () => {
     release();
   });
 
+  it('looks in the folder of the chat the name was clicked in, also when another one opens first', async () => {
+    const { load } = loader({ 'src/tiles.js': ok('/workspace/demo-app/src/tiles.js', 'let a;') });
+    let fail = () => {};
+    const slow: ArtifactLoader = async (...args) => {
+      if (args[1] === 'tiles.js') await new Promise<void>((resolve) => (fail = resolve));
+      return load(...args);
+    };
+    const { search } = finder(['src/tiles.js']);
+    const { props } = render(slow, { search });
+    open('tiles.js');
+    await settle();
+    // Another rail tab and a chat in another folder, before the first read has come back.
+    props.active = false;
+    props.context = { ...props.context, session: { ...OTHER_SESSION, cwd: '/workspace/other-app' } };
+    flushSync();
+    fail();
+    await settle();
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(search.mock.calls[0][1]).toBe('/workspace/demo-app');
+    expect(pillNames()).toEqual([]);
+
+    props.active = true;
+    props.context = { ...props.context, session: SESSION };
+    await settle();
+    expect(pillNames()).toEqual(['tiles.js']);
+    expect(view()?.dataset.artifactView).toBe('source');
+  });
+
   it('asks which one when several files have the name', async () => {
     const { load } = loader({ 'docs/README.md': ok('/workspace/demo-app/docs/README.md', '# Docs') });
     render(load, { search: finder(['docs/README.md', 'plugins/README.md']).search });
