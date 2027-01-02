@@ -203,7 +203,8 @@ function decodePath(encoded: string | undefined): string | null {
 function linkedPathItems(target: Element, { files, report }: ChatMenuActions): MenuEntry[] {
   const link = target.closest<HTMLElement>('.iris-md :is([data-artifact-path], [data-reveal-path])');
   const path = decodePath(link?.dataset.artifactPath ?? link?.dataset.revealPath);
-  if (!files || !path) return [];
+  // Where a name alone leads is known once the file is open; the viewer has these actions then.
+  if (!files || !path || link?.dataset.byName !== undefined) return [];
   const { agentId, hostId, local, base, openFolder } = files;
   const reason = !openFolder
     ? 'Opening the file manager needs the Iris desktop app'

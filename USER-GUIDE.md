@@ -1135,7 +1135,7 @@ Right-click shows the actions of what is under the pointer, in an Iris menu. `Sh
 | A message | **Copy message**, **Copy as Markdown** (agent replies), **Quote in reply**, **Save request** ([messages you sent](#saved-requests-and-ideas)), **Fork from here** ([when available](#message-actions-copy-usage-pill-and-fork-from-here)) |
 | Selected text in the conversation | **Copy**, **Quote in reply**, **Ask about this in a new session** (a new session with the same agent, its message starting with the quote) |
 | A code block | **Copy code**, **Send to terminal** (puts the code on the command line of the Terminal tab), **Save as file…**, then the message's items |
-| A file or folder path in a reply | **Reveal in file manager**, followed by the message actions. A web page also has **Open in Artifacts** and **Open in browser** |
+| A file or folder path in a reply | **Reveal in file manager**, followed by the message actions. A web page also has **Open in Artifacts** and **Open in browser**. For a file name without its folder, open the file first: the Artifacts tab has the same actions |
 | A web link | **Open in external browser**, **Copy link** |
 | A picture in the conversation | **Open preview**, **Copy image**, **Copy image address** |
 | An attached file in the conversation | **Open preview**, or **Open** for a file in a reply. A web page has **Open in Artifacts** and **Open in browser** |

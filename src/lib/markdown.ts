@@ -14,7 +14,7 @@ import typescript from 'highlight.js/lib/languages/typescript';
 import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
 import { Marked, type Token, type Tokens } from 'marked';
-import { artifactLinkTarget, artifactPathFromCode, cleanArtifactTarget } from './artifacts';
+import { artifactLinkTarget, artifactPathFromCode, cleanArtifactTarget, isBareFileName } from './artifacts';
 import { fileIcon } from './fileIcons';
 import {
   isLocalMediaTarget,
@@ -108,7 +108,7 @@ function unbroken(text: string): Record<string, string> {
  * text flow. The empty button provides keyboard activation without adding
  * anything to the text copied from the message.
  */
-function renderArtifactLink(target: string, labelHtml: string, label: string): string {
+function renderArtifactLink(target: string, labelHtml: string, label: string, byName = false): string {
   const action = `Open ${target} in Artifacts`;
   const attributes = {
     class: 'iris-artifact-link',
@@ -116,6 +116,8 @@ function renderArtifactLink(target: string, labelHtml: string, label: string): s
     title: action,
     'data-file-icon': fileIcon(target),
     ...unbroken(label),
+    // Named without its folder, so that it may not be where the path says.
+    ...(byName ? { 'data-by-name': '' } : {}),
   };
   const mark = slots.mark(attributes, `<button type="button" aria-label="${escapeHtml(action)}"></button>`);
   return `<span ${mark}>${labelHtml}</span>`;
@@ -375,7 +377,8 @@ const markedInstance = new Marked({
         const folder = name
           ? `<span ${slots.mark({ class: 'iris-file-folder' })}>${breakable(token.text.slice(0, name))}</span>`
           : '';
-        return renderArtifactLink(artifact, `<code>${folder}${escapeHtml(token.text.slice(name))}</code>`, token.text);
+        const code = `<code>${folder}${escapeHtml(token.text.slice(name))}</code>`;
+        return renderArtifactLink(artifact, code, token.text, isBareFileName(artifact));
       }
       const attr = linkDepth ? '' : revealAttribute(token.text, true);
       if (attr) return `<code${attr}>${breakable(token.text)}</code>`;
