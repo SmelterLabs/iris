@@ -88,12 +88,15 @@ export function describeDeployBanner(
 
   // Busy states always show and cannot be dismissed.
   if (status.buildingApp) {
+    const hasError = Boolean(status.lastError);
     return {
       visible: true,
-      tone: 'indigo',
+      tone: hasError ? 'amber' : 'indigo',
       busy: true,
       headline: status.buildStage ?? 'Building & restarting Iris…',
-      detail: 'Iris will relaunch automatically once the build finishes.',
+      detail: hasError
+        ? `${status.lastError} Iris is still rebuilding and will relaunch once ready.`
+        : 'Iris will relaunch automatically once the build finishes.',
       shaBadge,
       activeRunsWarning: appActiveRunsWarning,
       primaryAction: null,
