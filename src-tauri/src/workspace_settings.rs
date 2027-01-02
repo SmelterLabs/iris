@@ -4156,14 +4156,14 @@ mod tests {
     #[tokio::test]
     async fn connection_test_reports_unreachable_and_invalid_addresses() {
         let client = probe_client();
-        // Bind and drop a listener to get a port with nothing listening on it.
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        drop(listener);
+        // Hold a bound, non-listening loopback port so parallel tests cannot steal it.
+        let closed = crate::loopback::test_support::ClosedLoopbackPort::reserve();
+        let addr = closed.v4_addr();
 
         let unreachable = probe_connection(&client, &format!("http://{addr}"), Some("t")).await;
         assert_eq!(unreachable.outcome, ConnectionOutcome::Unreachable);
         assert!(unreachable.latency_ms.is_none());
+        drop(closed);
 
         let invalid = probe_connection(&client, "gateway.example.test", None).await;
         assert_eq!(invalid.outcome, ConnectionOutcome::InvalidUrl);

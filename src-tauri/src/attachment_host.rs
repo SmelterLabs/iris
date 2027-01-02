@@ -421,12 +421,12 @@ mod tests {
         let plain = host_capabilities(&client, &cfg, "agent-alpha").await.unwrap();
         assert!(plain.reachable && !plain.bridge && !plain.uploads && plain.project_files);
 
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
+        let closed = crate::loopback::test_support::ClosedLoopbackPort::reserve();
+        let addr = closed.v4_addr();
         let (client, cfg) = setup(&format!("http://{addr}"), TOKEN);
         let offline = host_capabilities(&client, &cfg, "agent-alpha").await.unwrap();
         assert!(!offline.reachable && !offline.bridge);
+        drop(closed);
 
         assert!(host_capabilities(&client, &cfg, "agent-gone").await.is_err());
     }

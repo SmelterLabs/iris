@@ -269,9 +269,10 @@ mod tests {
 
     #[tokio::test]
     async fn conflict_port_reports_a_listener_on_either_address() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let number = listener.local_addr().unwrap().port();
+        let listener = crate::loopback::test_support::ExclusiveLoopbackListener::bind_v4().await;
+        let number = listener.port();
         assert_eq!(conflict_listener(number).await, Some(true));
+        drop(listener);
     }
 
     #[tokio::test]

@@ -1258,10 +1258,9 @@ mod tests {
         };
         let old_url = spawn_mock_gateway(mock_old).await;
 
-        // Bind a TCP port and drop it immediately so `host-offline` fails fast without blocking.
-        let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let dead_port = closed_listener.local_addr().unwrap().port();
-        drop(closed_listener);
+        // Hold a bound, non-listening loopback port so `host-offline` fails fast without a race.
+        let _closed_port = crate::loopback::test_support::ClosedLoopbackPort::reserve();
+        let dead_port = _closed_port.port();
 
         let dir = tempfile::tempdir().unwrap();
         let cfg_path = dir.path().join("config.json");
