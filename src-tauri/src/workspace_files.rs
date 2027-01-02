@@ -221,7 +221,7 @@ fn is_plain_text_path(text: &str) -> bool {
 /// Turn a requested path into an absolute one. A relative path is joined to `base`, which must
 /// itself be absolute. Network (UNC) paths are refused so a link in a chat cannot make the
 /// computer authenticate to a file server.
-fn resolve_local_target(raw: &str, base: Option<&str>) -> Result<PathBuf, &'static str> {
+pub(crate) fn resolve_local_target(raw: &str, base: Option<&str>) -> Result<PathBuf, &'static str> {
     let cleaned = strip_file_scheme(raw);
     if !is_plain_text_path(&cleaned) {
         return Err("This is not a valid file path.");

@@ -117,7 +117,7 @@ fn summary_from_channels(
     }
 }
 
-/// Parse a dual-channel (`0.18.0`+) or single-channel (native `/api/hermes/update/check` or
+/// Parse a dual-channel (`0.19.0`+) or single-channel (native `/api/hermes/update/check` or
 /// `0.17.0` bridge) update payload. Returns `Some(HermesUpdate)` even when up to date (`behind ==
 /// 0`), and `None` only when no usable channel or version status was returned.
 fn parse(raw: &Value) -> Option<HermesUpdate> {
@@ -337,7 +337,7 @@ mod tests {
     #[test]
     fn parses_dual_channel_bridge_payloads_including_current_and_ahead() {
         let raw = json!({
-            "bridge": { "version": 1, "plugin_version": "0.18.0" },
+            "bridge": { "version": 1, "plugin_version": "0.19.0" },
             "current_version": "1.2.0",
             "active_channel": "stable",
             "channels": {

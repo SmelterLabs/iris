@@ -7639,6 +7639,7 @@
   <SubagentCompareModal
     agentId={railSession.agentId}
     sessionId={railSession.id}
+    cwd={railSession.cwd}
     workers={railSubagentRoster.items}
     runIds={runMembers(railSubagentRoster.items, anchoredSubagents, compareSubagents.runIds)}
     firstId={compareSubagents.subagentId}

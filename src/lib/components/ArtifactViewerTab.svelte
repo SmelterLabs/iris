@@ -51,6 +51,7 @@
     type ArtifactLoader,
   } from '../artifactsIpc';
   import { searchProjectFiles } from '../attachmentsIpc';
+  import { chooseByNameMatch } from '../chatFileCheck';
   import { isTauriRuntime } from '../transport';
   import { formatMediaSize, isRemoteHttpUrl } from '../inlineMedia';
   import { codeBlockText } from '../codeBlock';
@@ -204,31 +205,55 @@
     const root = (session?.agentId === target.agentId && session.cwd) || target.base;
     if (!root || !isBareFileName(target.path)) return null;
     const name = target.path.toLowerCase();
-    const found = await search(target.agentId, root, name, undefined, name.startsWith('.')).catch(() => null);
+    const startsHidden = name.startsWith('.');
+    let found: Awaited<ReturnType<typeof search>> | null;
+    try {
+      found = await search(target.agentId, root, name, undefined, startsHidden);
+    } catch {
+      return null;
+    }
     if (token !== loadToken) return 'done';
     if (found?.status !== 'ok') return null;
-    const paths = found.entries
+    let truncated = found.truncated;
+    let paths = found.entries
       .filter((entry) => entry.kind === 'file' && entry.name.toLowerCase() === name)
       .map((entry) => entry.path);
+    let choice = chooseByNameMatch(paths, root, target.path, target.base);
+    if (choice.kind === 'none' && !startsHidden) {
+      let hidden: Awaited<ReturnType<typeof search>> | null;
+      try {
+        hidden = await search(target.agentId, root, name, undefined, true);
+      } catch {
+        return null;
+      }
+      if (token !== loadToken) return 'done';
+      if (hidden?.status !== 'ok') return null;
+      truncated = truncated || hidden.truncated;
+      paths = hidden.entries
+        .filter((entry) => entry.kind === 'file' && entry.name.toLowerCase() === name)
+        .map((entry) => entry.path);
+      choice = chooseByNameMatch(paths, root, target.path, target.base);
+    }
     // A search that stopped early does not prove that there is none.
-    if (paths.length === 0) return found.truncated ? null : { emptyIn: root };
+    if (choice.kind === 'none') return truncated ? null : { emptyIn: root };
+    const matched = choice.kind === 'single' ? [choice.path] : choice.paths;
     // The name alone already leads to this one.
-    if (root === target.base && paths.some(isBareFileName)) return null;
-    if (paths.length === 1) {
-      replaceArtifactFile(shelfKey, target.id, { path: paths[0], agentId: target.agentId, base: root });
+    if (root === target.base && matched.some(isBareFileName)) return null;
+    if (choice.kind === 'single') {
+      replaceArtifactFile(shelfKey, target.id, { path: choice.path, agentId: target.agentId, base: root });
       return 'done';
     }
-    const some = paths.length > MAX_FOUND ? ` The first ${MAX_FOUND} are listed.` : '';
+    const some = choice.paths.length > MAX_FOUND ? ` The first ${MAX_FOUND} are listed.` : '';
     view = {
       phase: 'failed',
       id: target.id,
       preview: failedPreview('missing', target, ''),
       problem: {
         title: 'Which one?',
-        detail: `${paths.length} files have this name. Choose one to open.${some}`,
+        detail: `${choice.paths.length} files have this name. Choose one to open.${some}`,
         retry: false,
       },
-      found: { root, paths: paths.slice(0, MAX_FOUND) },
+      found: { root, paths: choice.paths.slice(0, MAX_FOUND) },
     };
     return 'done';
   }

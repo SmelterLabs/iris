@@ -293,6 +293,7 @@ These routes (also under `/p/<profile>`) let Iris attach files to a message for 
 | `PUT /api/iris/attachments/uploads?name=<file name>[&kind=picture]` | Store one file. The request body is the raw file. Answers `201` with the file's `path` on the host, its cleaned `name` and its `size`. With `kind=picture` (a picture sent with a steer of a running turn) the file must be a PNG, JPEG, GIF or WebP picture and is kept in `<HERMES_HOME>/cache/iris-pictures`, where Hermes's vision tool may read it even when the agent's commands run in a sandbox; otherwise `400 not_a_picture`. An older bridge ignores `kind` and keeps the picture with the other uploads. |
 | `DELETE /api/iris/attachments/uploads?path=<absolute path>` | Remove a file stored by the route above (in either folder). Answers `{"deleted": true}`, or `false` when it was already gone. |
 | `GET /api/iris/fs/files?root=<absolute folder>&q=<text>&limit=<n>&hidden=0\|1` | Files and folders under a project folder, for a file picker. |
+| `POST /api/iris/fs/check` | Verify candidate file paths from a reply (`{"root": <folder \| null>, "paths": [...]}`) so only openable files render as clickable pills, resolving bare names across visible folders first and then non-secret dot-folders. |
 | `GET /api/iris/models/vision?provider=<slug>&model=<id>` | Whether a model accepts images: `{"supports_vision": true \| false \| null}`. |
 | `GET /api/iris/media?path=<absolute path>[&meta=1]` | One image, audio or video file on the host, streamed with its media type and `X-Iris-Media-Name` / `X-Iris-Media-Size` headers. With `meta=1`: `{ "kind", "name", "size", "mime" }` without reading the file. |
 
@@ -314,6 +315,11 @@ File search:
 - `limit` is 1 to 500 (default 200). At most 20000 entries and 12 folder levels are examined; `truncated` is `true` when any of these limits cut the answer.
 - Dependency, build and tool folders are skipped: `.git`, `node_modules`, `target`, `dist`, `build`, `out`, `.venv`, `venv`, `env`, `__pycache__`, `.next`, `.nuxt`, `.svelte-kit`, `.cache`, `.idea`, `.vscode`, `.gradle`, `.mypy_cache`, `.pytest_cache`, `.tox`, `coverage` and `vendor/bundle`. Hidden files and folders are skipped unless `hidden=1`.
 - Names and sizes only: no file is opened or read, and linked folders are named but never entered.
+
+Reply file check (`POST /api/iris/fs/check`):
+
+- Takes up to 100 candidate paths (body capped at 64 KB) and an optional `root` folder. Returns `{"bridge": {"version": 1}, "results": [...]}` in the same order, with each entry `found` (`path`), `ambiguous` (`paths`, up to 8), `missing`, or `unknown` (when the bounded scan stopped early).
+- Direct paths check `SecretRule` and links that lead away, and confirm a regular file exists. Bare names check the root first, then visible folders, then normal dot-folders (such as `.claude/` or `.github/`) only for names with no visible match, picking the unique shallowest match and refusing `.git`, build/dependency folders, and all secret paths.
 
 Vision lookup:
 

@@ -2449,6 +2449,7 @@ pub fn run() {
             attachment_commands::attachments_capabilities,
             attachment_commands::attachments_model_vision,
             attachment_commands::search_project_files,
+            attachment_commands::check_workspace_files,
             attachment_commands::send_turn,
             attachment_commands::sent_image_thumbnails,
             attachment_commands::sent_image_preview,

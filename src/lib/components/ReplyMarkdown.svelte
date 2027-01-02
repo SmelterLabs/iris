@@ -1,7 +1,18 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import { isArtifactPreviewable, openInArtifacts } from '../artifacts';
+  import {
+    checkChatFile,
+    clearMissingFileChecks,
+    demoteFilePill,
+    getCachedFileCheck,
+    promoteFilePill,
+    readPillOrigin,
+    type FileChecker,
+  } from '../chatFileCheck';
+  import { checkWorkspaceFiles } from '../attachmentsIpc';
   import { fileIcon } from '../fileIcons';
+  import { hasBackendRuntime } from '../transport';
   import {
     classifyMediaExtension,
     formatMediaSize,
@@ -23,6 +34,8 @@
   interface Props {
     text: string;
     agentId: string;
+    /** Session working folder used to verify file pills before showing them as openable. */
+    cwd?: string | null;
     streaming?: boolean;
     onPreview: (subject: PreviewSubject) => void;
     /** Optional override for tests. */
@@ -31,11 +44,14 @@
     openFile?: (agentId: string, path: string) => Promise<void>;
     /** Shows a file in the Artifacts tab. Optional override for tests. */
     openArtifact?: (agentId: string, path: string) => void;
+    /** Verifies candidate file pills against the host. Optional override for tests. */
+    checkFiles?: FileChecker;
   }
 
   let {
     text,
     agentId,
+    cwd = null,
     streaming = false,
     onPreview,
     loadMedia = resolveInlineMedia,
@@ -43,6 +59,7 @@
     openArtifact = (artifactAgentId, path) => {
       openInArtifacts({ agentId: artifactAgentId, path });
     },
+    checkFiles,
   }: Props = $props();
 
   let containerEl = $state<HTMLDivElement | null>(null);
@@ -52,6 +69,7 @@
   // Only changes to their primitive values should render the text or restart slot observation.
   const plainText = $derived(text);
   const mediaAgent = $derived(agentId);
+  const fileCwd = $derived(cwd ?? null);
   const isStreaming = $derived(streaming);
   const reply = new ReplyStream();
   const listQuoteStream = new StreamingListBlockquote();
@@ -623,6 +641,81 @@
     return () => {
       cancelled = true;
       observer?.disconnect();
+    };
+  });
+
+  // Verify candidate file pills against the chat's folder so only real files get the purple
+  // openable pill. Settled pills are checked once per `(agentId, cwd, path)` via the batched cache.
+  const fileCheckTrigger = $derived(
+    activeTable
+      ? `table:${activeTable.id}:${activeTable.completedRows.length}`
+      : activeStream
+        ? `stream:${activeStream.id}:${activeStream.completedItems.length}`
+        : pieces,
+  );
+  let wasStreamingForFiles = false;
+  const verifiedPills = new WeakMap<HTMLElement, string>();
+  $effect(() => {
+    const root = containerEl;
+    const _trigger = fileCheckTrigger;
+    const currentAgentId = mediaAgent;
+    const currentCwd = fileCwd;
+    const streamingNow = isStreaming;
+    const customChecker = checkFiles;
+    const wasStreaming = wasStreamingForFiles;
+    wasStreamingForFiles = streamingNow;
+    if (!root) return;
+    const shouldVerify = customChecker !== undefined || hasBackendRuntime();
+    if (!shouldVerify) return;
+    const checker = customChecker ?? checkWorkspaceFiles;
+    if (wasStreaming && !streamingNow && checker === checkWorkspaceFiles) {
+      clearMissingFileChecks(currentAgentId, currentCwd);
+    }
+
+    let cancelled = false;
+    const pills = root.querySelectorAll<HTMLElement>('[data-artifact-path], [data-artifact-candidate]');
+    for (const pill of pills) {
+      const origin = readPillOrigin(pill);
+      if (!origin) continue;
+      const checkKey = `${currentAgentId}\0${currentCwd ?? ''}\0${origin.path}`;
+      if (streamingNow && isTrailingInContainer(root, pill)) {
+        verifiedPills.delete(pill);
+        demoteFilePill(pill, 'pending');
+        continue;
+      }
+      if (wasStreaming && !streamingNow && pill.dataset.artifactState === 'missing') {
+        verifiedPills.delete(pill);
+      }
+      if (verifiedPills.get(pill) === checkKey) continue;
+
+      const apply = (res: Awaited<ReturnType<typeof checkChatFile>>) => {
+        verifiedPills.set(pill, checkKey);
+        if (res.status === 'found') {
+          promoteFilePill(pill, res.path);
+        } else if (res.status === 'ambiguous' || res.status === 'unknown') {
+          promoteFilePill(pill);
+        } else {
+          demoteFilePill(pill, 'missing');
+        }
+      };
+
+      if (checker === checkWorkspaceFiles) {
+        const cached = getCachedFileCheck(currentAgentId, currentCwd, origin.path);
+        if (cached) {
+          apply(cached);
+          continue;
+        }
+      }
+
+      demoteFilePill(pill, 'pending');
+      void checkChatFile(currentAgentId, currentCwd, origin.path, checker).then((res) => {
+        if (cancelled || !pill.isConnected || !root.contains(pill)) return;
+        apply(res);
+      });
+    }
+
+    return () => {
+      cancelled = true;
     };
   });
 

@@ -156,6 +156,7 @@
         {api}
         agentId={session.agentId}
         sessionId={session.id}
+        cwd={session.cwd}
         onRefresh={context.onRefreshSubagents}
         onPreview={(subject) => (preview = subject)}
         onOpenFile={openStepFile}
