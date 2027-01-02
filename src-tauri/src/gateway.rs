@@ -247,6 +247,10 @@ pub struct SessionListPage {
     pub limit: u32,
     pub offset: u32,
     pub has_more: bool,
+    /// `Some(flag)` when the gateway explicitly reported pagination completeness (`has_more` or
+    /// `total`), or `None` when omitted so callers can fall back to the page-limit heuristic.
+    #[serde(skip)]
+    pub has_more_known: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -542,7 +546,7 @@ struct RawSessionList {
     #[serde(default)]
     offset: u32,
     #[serde(default)]
-    has_more: bool,
+    has_more: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1354,11 +1358,17 @@ impl GatewayClient {
         let most = query.limit.unwrap_or(0) as usize + MAX_EXTRA_SESSIONS;
         if raw.data.len() > most {
             raw.data.truncate(most);
-            raw.has_more = true;
+            raw.has_more = Some(true);
         }
         raw.data = raw.data.into_iter().filter_map(|s| s.admit().ok()).collect();
+        let has_more_known = raw.has_more;
+        let has_more = has_more_known.unwrap_or(false);
+        let is_complete_list = match has_more_known {
+            Some(more) => !more,
+            None => query.limit.is_none_or(|l| raw.data.len() < l as usize),
+        };
         let is_full_unfiltered = query.offset.unwrap_or(0) == 0
-            && !raw.has_more
+            && is_complete_list
             && query.source.is_none()
             && query.title.is_none()
             && query.include_hidden != Some(false);
@@ -1390,7 +1400,8 @@ impl GatewayClient {
             sessions,
             limit: raw.limit,
             offset: raw.offset,
-            has_more: raw.has_more,
+            has_more,
+            has_more_known,
         })
     }
 
@@ -1405,7 +1416,7 @@ impl GatewayClient {
             let agent_name = agent.name.clone();
             async move {
                 match self.list_sessions(cfg, &agent_id, query).await {
-                    Ok(page) => Ok((page.agent_id, page.has_more, page.sessions)),
+                    Ok(page) => Ok((page.agent_id, page.has_more_known, page.sessions)),
                     Err(err) => Err(AgentFetchError {
                         host_id,
                         agent_id,
@@ -1422,8 +1433,10 @@ impl GatewayClient {
         let mut has_more_by_agent = HashMap::new();
         for res in results {
             match res {
-                Ok((agent_id, has_more, mut list)) => {
-                    has_more_by_agent.insert(agent_id, has_more);
+                Ok((agent_id, has_more_known, mut list)) => {
+                    if let Some(has_more) = has_more_known {
+                        has_more_by_agent.insert(agent_id, has_more);
+                    }
                     sessions.append(&mut list);
                 }
                 Err(err) => errors.push(err),
@@ -3834,6 +3847,26 @@ mod tests {
             assert_eq!((page.sessions.len(), page.has_more), (kept, more));
             handle.abort();
         }
+    }
+
+    #[tokio::test]
+    async fn list_all_sessions_omits_has_more_by_agent_when_gateway_omits_has_more() {
+        let rows: Vec<String> = (0..100).map(|n| format!(r#"{{"id":"sess-{n}"}}"#)).collect();
+        let body = format!(r#"{{"data":[{}],"limit":100,"offset":0}}"#, rows.join(","));
+        let response = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}");
+        let (base_url, _, handle) = spawn_endless_gateway(response, Vec::new()).await;
+        let mut cfg = test_config(base_url);
+        cfg.hosts.retain(|h| h.id == "host-local");
+        cfg.agents.retain(|a| a.id == "agent-root");
+        let query = SessionListQuery {
+            limit: Some(100),
+            ..SessionListQuery::default()
+        };
+        let all = endless_client().list_all_sessions(&cfg, &query).await;
+        assert!(all.errors.is_empty(), "{:?}", all.errors);
+        assert_eq!(all.sessions.len(), 100);
+        assert_eq!(all.has_more_by_agent.get("agent-root"), None);
+        handle.abort();
     }
 
     #[test]

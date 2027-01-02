@@ -1169,6 +1169,72 @@ describe('turns the gateway or another client started', () => {
     ).toEqual(['Checking src/a.ts and running tests now.']);
   });
 
+  it('keeps activity blocks running and upgrades stored unknown tools when every live step is already stored', () => {
+    // Stored history holds an unanswered tool call (buildHistoryTurns marks it `unknown`
+    // and sets the activity block to `completed`). Live replay has only that same call,
+    // still running (so `keptItems` in mergeJoinedTurn is empty).
+    const storedWithRunningTool: PersistedMessage[] = [
+      ...earlier,
+      { id: 3, role: 'user', content: 'Run tests', timestamp: 600 },
+      {
+        id: 4,
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ id: 'call-1', function: { name: 'terminal', arguments: '{"command":"pnpm test"}' } }],
+        timestamp: 605,
+      },
+    ];
+    const runningCall = play(
+      foreignRun({
+        runId: 'adm_all_stored',
+        origin: 'external',
+        noticeKind: null,
+        noticeText: 'Run tests',
+        joined: true,
+      }),
+      [{ event: 'tool.started', tool: 'terminal', preview: 'pnpm test', tool_call_id: 'call-1' }],
+    );
+    const mergedRunning = mergeTurns(
+      buildHistoryTurns(storedWithRunningTool),
+      buildLiveTurn(runningCall),
+      liveMatchContext(runningCall, null, storedWithRunningTool),
+    );
+    const runningActs = activityBlocks(mergedRunning[1]);
+    expect(runningActs).toHaveLength(1);
+    expect(runningActs[0].state).toBe('running');
+    expect(runningActs[0].durationSec).toBeNull();
+    expect(runningActs[0].items[0]).toMatchObject({ kind: 'tool', id: 'call-1', state: 'running' });
+
+    // Once the tool is stored as done and the model is thinking or waiting on approval with
+    // no newer items, the merged activity block still stays `running` so the status line draws.
+    const storedDoneTool: PersistedMessage[] = [
+      ...storedWithRunningTool,
+      { id: 5, role: 'tool', tool_call_id: 'call-1', tool_name: 'terminal', content: 'ok', timestamp: 608 },
+    ];
+    const thinking = play(runningCall, [
+      { event: 'tool.completed', tool: 'terminal', tool_call_id: 'call-1', duration: 3, result_preview: 'ok' },
+    ]);
+    const mergedThinking = mergeTurns(
+      buildHistoryTurns(storedDoneTool),
+      buildLiveTurn(thinking),
+      liveMatchContext(thinking, null, storedDoneTool),
+    );
+    const thinkingActs = activityBlocks(mergedThinking[1]);
+    expect(thinkingActs[0].state).toBe('running');
+    expect(thinkingActs[0].durationSec).toBeNull();
+
+    // When the joined turn stops or fails, the last activity block carries that outcome.
+    const stopped = play(runningCall, [{ event: 'run.cancelled' }]);
+    const mergedStopped = mergeTurns(
+      buildHistoryTurns(storedWithRunningTool),
+      buildLiveTurn(stopped),
+      liveMatchContext(stopped, null, storedWithRunningTool),
+    );
+    const stoppedActs = activityBlocks(mergedStopped[1]);
+    expect(stoppedActs[0].state).toBe('stopped');
+    expect(stoppedActs[0].items[0]).toMatchObject({ kind: 'tool', id: 'call-1', state: 'unknown' });
+  });
+
   it('deduplicates a joined automation notice once stored history loads it', () => {
     const run = play(
       foreignRun({

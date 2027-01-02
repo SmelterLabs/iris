@@ -2232,11 +2232,12 @@ function mergeJoinedTurn(stored: Turn, live: Turn): Turn {
       if (item.kind === 'tool') {
         storedToolIds.add(item.id);
         const liveTool = liveToolsById.get(item.id);
-        if (
+        const canUpgrade =
           liveTool &&
-          (item.state === 'running' || item.state === 'unknown') &&
-          (liveTool.state === 'done' || liveTool.state === 'error')
-        ) {
+          ((item.state === 'unknown' &&
+            (liveTool.state === 'running' || liveTool.state === 'done' || liveTool.state === 'error')) ||
+            (item.state === 'running' && (liveTool.state === 'done' || liveTool.state === 'error')));
+        if (canUpgrade) {
           upgraded = true;
           return {
             ...item,
@@ -2347,9 +2348,43 @@ function mergeJoinedTurn(stored: Turn, live: Turn): Turn {
     }
   }
 
+  const running = live.outcome === 'running';
+  if (!running && live.outcome !== 'completed') {
+    const tail = merged[merged.length - 1];
+    if (!tail || tail.kind !== 'activity') {
+      merged.push({
+        kind: 'activity',
+        id: `${live.id}/tail`,
+        items: [],
+        state: live.outcome,
+        durationSec: null,
+      });
+    }
+  }
+
+  // Match `finishTurn`: while a turn is running, every activity block stays `running` so
+  // nothing folds and the tail block renders `LiveStatusLine` without a stale duration; once
+  // ended, earlier blocks are `completed` and the final activity block carries `live.outcome`.
+  const normalized: TurnBlock[] = merged.map((block, index) => {
+    if (block.kind !== 'activity') return block;
+    const isLast = index === merged.length - 1;
+    const state: TurnOutcome = running ? 'running' : isLast ? live.outcome : 'completed';
+    const durationSec = running && isLast ? null : block.durationSec;
+    const needsToolSettle = state !== 'running' && block.items.some((i) => i.kind === 'tool' && i.state === 'running');
+    if (block.state === state && block.durationSec === durationSec && !needsToolSettle) {
+      return block;
+    }
+    const items = needsToolSettle
+      ? block.items.map((item) =>
+          item.kind === 'tool' && item.state === 'running' ? { ...item, state: 'unknown' as const } : item,
+        )
+      : block.items;
+    return { ...block, items, state, durationSec };
+  });
+
   return {
     ...live,
-    blocks: merged,
+    blocks: normalized,
     noticeKind: stored.noticeKind ?? live.noticeKind,
   };
 }

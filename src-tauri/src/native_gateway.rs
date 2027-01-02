@@ -641,7 +641,7 @@ async fn fetch_sessions_page_native(
     path: &str,
     default_limit: u32,
     default_offset: u32,
-) -> Result<(Vec<Value>, u32, u32, bool), String> {
+) -> Result<(Vec<Value>, u32, u32, Option<bool>), String> {
     let raw = match host_link
         .native_http_get_cached(state.gateway.http_client(), path, profile, HTTP_TIMEOUT)
         .await
@@ -665,11 +665,11 @@ async fn fetch_sessions_page_native(
         .and_then(Value::as_u64)
         .map(|n| n as u32)
         .unwrap_or(default_offset);
-    let total = raw
+    let has_more = raw
         .get("total")
         .and_then(Value::as_u64)
-        .unwrap_or(rows.len() as u64);
-    let has_more = (offset as u64) + (rows.len() as u64) < total;
+        .map(|total| (offset as u64) + (rows.len() as u64) < total)
+        .or_else(|| raw.get("has_more").and_then(Value::as_bool));
     Ok((rows, limit, offset, has_more))
 }
 
@@ -694,12 +694,12 @@ pub async fn list_sessions_native(
         && query.title.is_none()
         && query.include_hidden != Some(true);
 
-    let (rows, limit, offset, has_more, is_full_unfiltered) = if split_active_archived {
+    let (rows, limit, offset, has_more_known, is_full_unfiltered) = if split_active_archived {
         let mut combined: Vec<Value> = Vec::new();
         let mut seen_ids: HashSet<String> = HashSet::new();
         let mut effective_limit = page_limit;
         let mut active_offset: u32 = 0;
-        let mut active_has_more = false;
+        let mut active_has_more: Option<bool> = Some(false);
 
         for _ in 0..MAX_ACTIVE_SESSION_PAGES {
             let path = build_sessions_query_with(
@@ -731,7 +731,7 @@ pub async fn list_sessions_native(
                 added += 1;
             }
             active_has_more = page_has_more;
-            if !page_has_more || page_count == 0 || added == 0 {
+            if page_has_more != Some(true) || page_count == 0 || added == 0 {
                 break;
             }
             active_offset = returned_offset.saturating_add(page_count);
@@ -758,12 +758,20 @@ pub async fn list_sessions_native(
             }
             combined.push(row);
         }
-        let has_more = active_has_more || archived_has_more;
-        let is_full_unfiltered = !has_more && query.include_hidden != Some(false);
-        (combined, effective_limit, 0, has_more, is_full_unfiltered)
+        let has_more_known = match (active_has_more, archived_has_more) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        };
+        let is_complete = match has_more_known {
+            Some(more) => !more,
+            None => combined.len() < effective_limit as usize,
+        };
+        let is_full_unfiltered = is_complete && query.include_hidden != Some(false);
+        (combined, effective_limit, 0, has_more_known, is_full_unfiltered)
     } else {
         let path = build_sessions_query(profile.as_deref(), query);
-        let (rows, limit, offset, has_more) = fetch_sessions_page_native(
+        let (rows, limit, offset, has_more_known) = fetch_sessions_page_native(
             state,
             &host_link,
             profile.as_deref(),
@@ -772,12 +780,16 @@ pub async fn list_sessions_native(
             query.offset.unwrap_or(0),
         )
         .await?;
+        let is_complete = match has_more_known {
+            Some(more) => !more,
+            None => rows.len() < limit as usize,
+        };
         let is_full_unfiltered = offset == 0
-            && !has_more
+            && is_complete
             && query.source.is_none()
             && query.title.is_none()
             && query.include_hidden != Some(false);
-        (rows, limit, offset, has_more, is_full_unfiltered)
+        (rows, limit, offset, has_more_known, is_full_unfiltered)
     };
 
     let sessions = state
@@ -794,7 +806,8 @@ pub async fn list_sessions_native(
         sessions,
         limit,
         offset,
-        has_more,
+        has_more: has_more_known.unwrap_or(false),
+        has_more_known,
     }))
 }
 
@@ -843,7 +856,7 @@ pub async fn list_all_sessions_hybrid(
             let agent_name = agent.name.clone();
             async move {
                 match list_sessions_native(state, cfg, &agent_id, query).await {
-                    Ok(Some(page)) => Ok((host_id, page.agent_id, page.has_more, page.sessions)),
+                    Ok(Some(page)) => Ok((host_id, page.agent_id, page.has_more_known, page.sessions)),
                     Ok(None) => match state.gateway.list_sessions(cfg, &agent_id, query).await {
                         Ok(page) => {
                             for s in &page.sessions {
@@ -851,7 +864,7 @@ pub async fn list_all_sessions_hybrid(
                                     .links
                                     .note_source(&s.agent_id, &s.id, s.source.as_deref());
                             }
-                            Ok((host_id, page.agent_id, page.has_more, page.sessions))
+                            Ok((host_id, page.agent_id, page.has_more_known, page.sessions))
                         }
                         Err(err) => Err(AgentFetchError {
                             host_id,
@@ -875,8 +888,10 @@ pub async fn list_all_sessions_hybrid(
     let mut errored_hosts: HashSet<String> = HashSet::new();
     for res in results {
         match res {
-            Ok((host_id, agent_id, has_more, mut list)) => {
-                has_more_by_agent.insert(agent_id, has_more);
+            Ok((host_id, agent_id, has_more_known, mut list)) => {
+                if let Some(has_more) = has_more_known {
+                    has_more_by_agent.insert(agent_id, has_more);
+                }
                 by_host.entry(host_id).or_default().extend(list.clone());
                 sessions.append(&mut list);
             }
@@ -4164,6 +4179,43 @@ mod tests {
         assert_eq!(res.sessions.iter().filter(|s| s.agent_id == "worker").count(), 500);
         assert_eq!(res.has_more_by_agent.get("alpha"), Some(&false));
         assert_eq!(res.has_more_by_agent.get("worker"), Some(&true));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn list_host_sessions_omits_has_more_when_native_gateway_omits_total_and_has_more() {
+        let app = axum::Router::new().fallback(|uri: axum::http::Uri| async move {
+            if uri.path() == "/api/status" {
+                return axum::Json(json!({ "status": "ok", "version": "1.0.0" }));
+            }
+            let is_archived = uri.query().is_some_and(|q| q.contains("archived=only"));
+            let rows: Vec<_> = if is_archived {
+                Vec::new()
+            } else {
+                (0..100)
+                    .map(|i| json!({ "id": format!("s-{i}"), "title": format!("Chat {i}"), "started_at": 100 + i }))
+                    .collect()
+            };
+            // Neither `total` nor `has_more` is reported by the gateway.
+            axum::Json(json!({ "sessions": rows }))
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(&dir, origin);
+        let cfg = state.snapshot_config().unwrap();
+
+        let query = SessionListQuery {
+            limit: Some(100),
+            ..SessionListQuery::default()
+        };
+        let res = list_host_sessions(&state, cfg, "host-a", &query).await.unwrap();
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        assert_eq!(res.sessions.len(), 100);
+        assert_eq!(res.has_more_by_agent.get("alpha"), None);
         server.abort();
     }
 
