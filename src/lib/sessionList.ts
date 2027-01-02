@@ -2,7 +2,7 @@
 // than what happened on screen: a session list requested before a session was created, a
 // list that arrives while a turn runs, and the answer to a pin, archive or rename.
 import type { GatewayPushEvent } from './ipc';
-import { sessionKeyOf } from './pendingSessions';
+import { UNTITLED_SESSION_TITLE, sessionKeyOf } from './pendingSessions';
 import { mergeLiveSummary } from './sessionTitles';
 import type { AgentConfig, SessionSummary } from './types';
 
@@ -164,6 +164,50 @@ export function upsertSessionFront(
       return drop ? !drop.has(itemKey) : itemKey !== key;
     }),
   ];
+}
+
+export interface InFlightCreateSpec {
+  agentId: string;
+  requestedTitle?: string | null;
+}
+
+/**
+ * Whether a previously unknown gateway session row looks like the empty session currently being
+ * created by an in-flight `createSession` call for the same agent, and should be held back from
+ * the sidebar until `createSession` settles so no duplicate row appears.
+ */
+export function matchesInFlightCreate(
+  session: Pick<
+    SessionSummary,
+    'agentId' | 'archived' | 'messageCount' | 'preview' | 'title' | 'titleOrigin'
+  >,
+  inFlight: readonly InFlightCreateSpec[],
+  options: { known: boolean; hasLiveRun: boolean },
+): boolean {
+  if (inFlight.length === 0 || options.known || options.hasLiveRun) return false;
+  if (session.archived || session.messageCount > 0) return false;
+  if (session.preview.trim() !== '') return false;
+  const title = session.title.trim();
+  const isUntitled = (session.titleOrigin ?? 'none') === 'none' || title === UNTITLED_SESSION_TITLE;
+  for (const create of inFlight) {
+    if (create.agentId !== session.agentId) continue;
+    if (isUntitled) return true;
+    const requested = create.requestedTitle?.trim();
+    if (requested && title === requested) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether an orphaned session (one Iris created for a failed first turn and could not delete yet)
+ * still looks empty on the gateway and should remain hidden. Once the gateway reports messages,
+ * a preview, or a live run on it, it holds a real conversation and must be shown.
+ */
+export function isEmptyOrphanedSession(
+  session: Pick<SessionSummary, 'messageCount' | 'preview'>,
+  hasLiveRun: boolean,
+): boolean {
+  return !hasLiveRun && session.messageCount === 0 && session.preview.trim() === '';
 }
 
 /**

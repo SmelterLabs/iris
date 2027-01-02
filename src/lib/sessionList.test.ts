@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_TARGETED_SESSION_UPDATES,
   TITLE_FIELDS,
+  isEmptyOrphanedSession,
   isSessionNotFoundError,
+  matchesInFlightCreate,
   mergeSessionList,
   planSessionPush,
   preserveSessionPlacement,
@@ -172,6 +174,62 @@ describe('upsertSessionFront', () => {
       'agent-alpha:other',
     ]);
     expect(out[0]).toBe(mergedFork);
+  });
+});
+
+describe('matchesInFlightCreate', () => {
+  it('holds previously unknown empty untitled sessions for an agent with an in-flight create', () => {
+    const inFlight = [{ agentId: 'agent-alpha', requestedTitle: null }];
+    expect(
+      matchesInFlightCreate(session('s-new'), inFlight, { known: false, hasLiveRun: false }),
+    ).toBe(true);
+    // Different agent, already-known row, archived row, non-empty row, or live run are not held.
+    expect(
+      matchesInFlightCreate(session('s-new', { agentId: 'agent-beta' }), inFlight, { known: false, hasLiveRun: false }),
+    ).toBe(false);
+    expect(
+      matchesInFlightCreate(session('s-new'), inFlight, { known: true, hasLiveRun: false }),
+    ).toBe(false);
+    expect(
+      matchesInFlightCreate(session('s-new', { archived: true }), inFlight, { known: false, hasLiveRun: false }),
+    ).toBe(false);
+    expect(
+      matchesInFlightCreate(session('s-new', { messageCount: 1 }), inFlight, { known: false, hasLiveRun: false }),
+    ).toBe(false);
+    expect(
+      matchesInFlightCreate(session('s-new', { preview: 'Hello' }), inFlight, { known: false, hasLiveRun: false }),
+    ).toBe(false);
+    expect(
+      matchesInFlightCreate(session('s-new'), inFlight, { known: false, hasLiveRun: true }),
+    ).toBe(false);
+    expect(
+      matchesInFlightCreate(
+        session('s-new', { title: 'Other named chat', titleOrigin: 'gateway' }),
+        inFlight,
+        { known: false, hasLiveRun: false },
+      ),
+    ).toBe(false);
+  });
+
+  it('matches an explicit requestedTitle when the pending session was renamed before sending', () => {
+    const inFlight = [{ agentId: 'agent-alpha', requestedTitle: 'Sprint notes' }];
+    expect(
+      matchesInFlightCreate(
+        session('s-new', { title: 'Sprint notes', titleOrigin: 'gateway' }),
+        inFlight,
+        { known: false, hasLiveRun: false },
+      ),
+    ).toBe(true);
+  });
+});
+
+describe('isEmptyOrphanedSession', () => {
+  it('suppresses orphans only while the gateway still reports them as empty and idle', () => {
+    expect(isEmptyOrphanedSession({ messageCount: 0, preview: '' }, false)).toBe(true);
+    expect(isEmptyOrphanedSession({ messageCount: 0, preview: '   ' }, false)).toBe(true);
+    expect(isEmptyOrphanedSession({ messageCount: 1, preview: '' }, false)).toBe(false);
+    expect(isEmptyOrphanedSession({ messageCount: 0, preview: 'First message' }, false)).toBe(false);
+    expect(isEmptyOrphanedSession({ messageCount: 0, preview: '' }, true)).toBe(false);
   });
 });
 

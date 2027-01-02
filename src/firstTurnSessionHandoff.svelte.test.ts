@@ -339,11 +339,17 @@ it('shows only one row when sessions.changed and refreshAll arrive between creat
   expect(sidebarTitles()).toContain('Launch Plan');
 });
 
-it('does not leave duplicate keys when a fast sessions.changed inserts created before createSession resolves', async () => {
+it('holds back fast pushes and refreshes while createSession is still in flight and releases unrelated rows', async () => {
   const createdSession = makeSession({
     id: 's-fast-push',
     title: 'Untitled session',
     updatedAt: 1300,
+    messageCount: 0,
+  });
+  const unrelatedEmpty = makeSession({
+    id: 's-other-client',
+    title: 'Untitled session',
+    updatedAt: 1290,
     messageCount: 0,
   });
   const createGate = deferred<SessionSummary>();
@@ -352,30 +358,67 @@ it('does not leave duplicate keys when a fast sessions.changed inserts created b
   vi.mocked(ipc.createSession).mockImplementation(() => {
     // Gateway writes the session and pushes sessions.changed BEFORE createSession RPC resolves!
     store.set('agent-alpha:s-fast-push', createdSession);
-    pushChanged(['s-fast-push']);
+    store.set('agent-alpha:s-other-client', unrelatedEmpty);
+    pushChanged(['s-fast-push', 's-other-client']);
     return createGate.promise;
   });
   vi.mocked(sendTurn).mockImplementation(() => runGate.promise);
 
   await startNewAndSend('Fast push race');
 
-  // Let the targeted push debounce and fetch s-fast-push into `sessions` BEFORE createSession resolves.
+  // Targeted push fires BEFORE createSession resolves: sidebar must STILL show only 1 Untitled row.
   await settle(300);
   expect(ipc.getSession).toHaveBeenCalledWith('agent-alpha', 's-fast-push');
+  expect(sidebarRows()).toHaveLength(2);
+  expect(sidebarTitles().filter((t) => t === 'Untitled session')).toHaveLength(1);
 
-  // Now createSession resolves: the prematurely inserted copy is immediately hidden while requestRun is in flight.
+  // A full refreshAll() arriving BEFORE createSession resolves must also show only 1 Untitled row.
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', ctrlKey: true }));
+  await settle(50);
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(1);
+  expect(sidebarRows()).toHaveLength(2);
+  expect(sidebarTitles().filter((t) => t === 'Untitled session')).toHaveLength(1);
+
+  // Now createSession resolves with s-fast-push: s-fast-push stays staged while s-other-client is released.
   createGate.resolve({ ...createdSession });
   await settle(20);
 
-  expect(sidebarRows()).toHaveLength(2);
-  expect(sidebarTitles().filter((t) => t === 'Untitled session')).toHaveLength(1);
+  expect(sidebarRows()).toHaveLength(3); // Existing Chat + our 1 pending row + released s-other-client
+  expect(sidebarTitles().filter((t) => t === 'Untitled session')).toHaveLength(2);
 
   // Completing requestRun promotes pending -> real with zero duplicate keys in sessions.
   runGate.resolve({ runId: 'run-fast', status: 'running', inputText: 'Fast push race', images: [] });
   await settle(50);
 
+  expect(sidebarRows()).toHaveLength(3);
+  expect(sidebarTitles()).toContain('Existing Chat');
+});
+
+it('releases held sessions if createSession fails', async () => {
+  const unrelatedEmpty = makeSession({
+    id: 's-other-client-fail',
+    title: 'Untitled session',
+    updatedAt: 1310,
+    messageCount: 0,
+  });
+  const createGate = deferred<SessionSummary>();
+
+  vi.mocked(ipc.createSession).mockImplementation(() => {
+    store.set('agent-alpha:s-other-client-fail', unrelatedEmpty);
+    pushChanged(['s-other-client-fail']);
+    return createGate.promise;
+  });
+
+  await startNewAndSend('Create fails');
+  await settle(300);
   expect(sidebarRows()).toHaveLength(2);
-  expect(sidebarTitles().filter((t) => t !== 'Existing Chat')).toHaveLength(1);
+
+  createGate.reject(new Error('Gateway create failed'));
+  await settle(30);
+
+  // Pending placeholder keeps the draft and the unrelated session is released back to the sidebar.
+  expect(document.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Create fails');
+  expect(sidebarRows()).toHaveLength(3);
 });
 
 it('cleans up without leaving an orphan row when setSessionModel fails after createSession', async () => {
@@ -462,7 +505,7 @@ it('cleans up without leaving an orphan row when requestRun fails and even if de
   expect(sidebarTitles().filter((t) => t === 'Untitled session')).toHaveLength(1);
 
   // Even though deleteSession failed (queued in orphanedSessions), subsequent refreshes and
-  // sessions.changed pushes must not re-introduce the orphan duplicate row.
+  // sessions.changed pushes keep it hidden while the gateway still reports it as empty.
   pushChanged(['s-run-fail']);
   await settle(300);
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', ctrlKey: true }));
@@ -470,6 +513,60 @@ it('cleans up without leaving an orphan row when requestRun fails and even if de
 
   expect(sidebarRows()).toHaveLength(2);
   expect(sidebarTitles().filter((t) => t === 'Untitled session')).toHaveLength(1);
+
+  // If the gateway actually received the user's message (non-empty), the orphan is no longer hidden.
+  store.set(
+    'agent-alpha:s-run-fail',
+    makeSession({
+      id: 's-run-fail',
+      title: 'Recovered Conversation',
+      titleOrigin: 'gateway',
+      titleSource: 'llm',
+      updatedAt: 1550,
+      messageCount: 2,
+    }),
+  );
+  pushChanged(['s-run-fail']);
+  await settle(300);
+
+  expect(sidebarTitles()).toContain('Recovered Conversation');
+});
+
+it('refreshes and reveals a restored orphan if launch cleanup discovers it holds messages', async () => {
+  await unmount(app);
+  document.body.innerHTML = '';
+
+  const orphanSummary = makeSession({
+    id: 's-kept-orphan',
+    title: 'Untitled session',
+    updatedAt: 1580,
+    messageCount: 0,
+    preview: '',
+  });
+  store.set('agent-alpha:s-kept-orphan', orphanSummary);
+  vi.mocked(ipc.loadLocalSessionState).mockResolvedValueOnce({
+    version: 1,
+    pendingSessions: [],
+    orphanedSessions: [{ agentId: 'agent-alpha', sessionId: 's-kept-orphan' }],
+    leftoverCleanupAgents: ['agent-alpha'],
+    titleRecords: {},
+  });
+  vi.mocked(ipc.getSessionMessages).mockImplementation(async (_agentId, sessionId) => {
+    if (sessionId === 's-kept-orphan') {
+      return { data: [{ id: 1, role: 'user', content: 'Turn that actually landed' }] };
+    }
+    return { data: [] };
+  });
+
+  app = mount(App, { target: document.body });
+  await settle(100);
+
+  // Launch cleanup discovered messages in s-kept-orphan, dropped it from orphanedSessions,
+  // and refreshed so the session is visible in the sidebar instead of staying hidden.
+  expect(ipc.deleteSession).not.toHaveBeenCalledWith('agent-alpha', 's-kept-orphan');
+  expect(sidebarRows()).toHaveLength(2);
+  expect(sidebarTitles()).toContain('Untitled session');
+  expect(sidebarTitles()).toContain('Existing Chat');
 });
 
 it('deduplicates forked sessions when sessions.changed pushes the fork before forkSession resolves', async () => {
