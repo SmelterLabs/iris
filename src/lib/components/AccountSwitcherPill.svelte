@@ -265,7 +265,7 @@
                       disabled={resettingProvider === group.provider}
                       onclick={() => handleResetCooldowns(group.provider)}
                     >
-                      {resettingProvider === group.provider ? 'Resetting…' : 'Reset cooldowns'}
+                      {resettingProvider === group.provider ? 'Resetting…' : 'Try limited accounts again'}
                     </button>
                   {/if}
                 </div>

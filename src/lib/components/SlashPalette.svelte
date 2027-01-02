@@ -19,7 +19,7 @@
 >
   <div class="mb-1 flex items-center justify-between px-2 py-0.5 text-scaled-[10px] uppercase tracking-wider iris-dim">
     <span>Commands &amp; Agent Skills</span>
-    <span>{loadingSkills ? 'Loading skills…' : `${items.length} shown · ${viewport.compact ? 'Tap' : 'Tab/Enter'} to insert`}</span>
+    <span>{loadingSkills ? 'Loading skills…' : `${items.length} shown · ${viewport.compact ? 'Tap' : 'Tab/Enter'} to run or insert`}</span>
   </div>
 
   {#if items.length === 0}

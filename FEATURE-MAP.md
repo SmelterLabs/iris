@@ -459,7 +459,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Accounts menu** — Inspect the open chat's profile and switch which pooled account a provider uses first from the top bar (requires the bridge plugin).
 - **Account order** — Drag pooled accounts (or use touch controls on a phone) into the order they are tried in **Settings → Providers & accounts**.
 - **Rename an account** — Give a pooled account a readable name.
-- **Try limited accounts again** — Clear rate-limit and quota marks on a provider's accounts in **Settings → Providers & accounts**.
+- **Try limited accounts again** — Clear rate-limit and quota marks on a provider's accounts in **Settings → Providers & accounts** and the top-bar **Accounts** menu.
 
 ## Sub-agents and @model routing
 
