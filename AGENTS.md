@@ -60,7 +60,7 @@ python -m pytest scripts/tests
 
 - While working, run the tests for what you changed. The pull request runs the full set on GitHub, and a change merges only after every check there has passed.
 - When the change is ready, `gh pr merge --auto --squash` lets GitHub merge it by itself once every check has passed.
-- Reviewers follow [REVIEW.md](REVIEW.md).
+- Every change is checked against [REVIEW.md](REVIEW.md) before merging, including quick fixes made in a chat.
 - When a check fails, find the cause and fix it. Never delete, skip or loosen a test to make it pass, and never merge around a failed check.
 
 ## Engineering Guardrails
@@ -71,7 +71,7 @@ python -m pytest scripts/tests
 - **Stateless HTTP/SSE resilience:** the gateway may restart independently (e.g., during provider account switches or headless updates). Iris must degrade gracefully and reconnect cleanly when `/health` returns `200`, never requiring an app restart.
 - **No Hermes core forks:** any gateway extension Iris benefits from (such as exposing session `cwd` and git metadata) ships as an optional standalone Hermes plugin under `plugins/iris-gateway-bridge/` and degrades cleanly when absent.
 - **Single-instance & live UI testing:** Iris enforces a single desktop instance by default. When launching a temporary dev or test window while another Iris instance is already running, set `IRIS_ALLOW_MULTI_INSTANCE=1` and `IRIS_WEB_ACCESS_LOCAL_ONLY=1`, and always close the test window when finished. Without the second one, a copied configuration with web access on makes the computer's firewall ask about every new build.
-- **Documentation stays current:** update `TECHNICAL-GUIDE.md` on architecture or contract changes and `USER-GUIDE.md` on any user-facing behavior change before finishing a milestone.
+- **Documentation stays current:** update `TECHNICAL-GUIDE.md` on architecture or contract changes, `USER-GUIDE.md` on any user-facing behavior change, `FEATURE-MAP.md` when capabilities or workflows change, and `CHANGELOG.md` for user-visible changes. Every change is checked against [REVIEW.md](REVIEW.md) before merging, including quick fixes made in a chat.
 
 ## GitHub Front Page Standard (`README.md`)
 
