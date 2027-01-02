@@ -16,6 +16,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+HERMES_UPDATE_API_VERSION = 1
 ROUTE = "/api/iris/hermes-update"
 
 
@@ -42,19 +43,24 @@ def _json(payload: dict[str, Any], status: int = 200) -> Any:
     return web.json_response(payload, status=status, headers={"Cache-Control": "no-store"})
 
 
+def _error(message: str, status: int, code: str) -> Any:
+    return _json({"error": {"message": message, "type": "iris_bridge_error", "code": code}}, status)
+
+
 async def handle_update(adapter: Any, request: Any) -> Any:
     check = getattr(adapter, "_check_auth", None)
     if not callable(check):
-        return _json({"error": {"message": "Gateway auth check unavailable."}}, 503)
+        return _error("Gateway auth check unavailable.", 503, "auth_check_unavailable")
     if (denied := check(request)) is not None:
         return denied
     try:
-        return _json(await asyncio.to_thread(read_update))
+        result = await asyncio.to_thread(read_update)
+        return _json({"bridge": {"version": HERMES_UPDATE_API_VERSION}, **result})
     except ImportError:
-        return _json({"error": {"message": "This Hermes has no update check."}}, 404)
+        return _error("This Hermes has no update check.", 404, "update_check_unavailable")
     except Exception as exc:
         logger.warning("iris-gateway-bridge: Hermes update check failed: %s", exc)
-        return _json({"error": {"message": "The Hermes update check failed."}}, 502)
+        return _error("The Hermes update check failed.", 502, "update_check_failed")
 
 
 def install_routes(adapter_cls: Any) -> bool:
@@ -66,10 +72,14 @@ def install_routes(adapter_cls: Any) -> bool:
 
     @functools.wraps(orig)
     def wrapped(self: Any, *args: Any, **kwargs: Any) -> list[tuple]:
-        async def route(request: Any) -> Any:
-            return await handle_update(self, request)
+        routes = list(orig(self, *args, **kwargs))
+        if not any(len(row) >= 2 and (row[0], row[1]) == ("GET", ROUTE) for row in routes):
+            async def route(request: Any, __adapter: Any = self) -> Any:
+                return await handle_update(__adapter, request)
 
-        return [*orig(self, *args, **kwargs), ("GET", ROUTE, route)]
+            route.__name__ = "iris_handle_hermes_update"
+            routes.append(("GET", ROUTE, route))
+        return routes
 
     wrapped._iris_hermes_update_route_patched = True
     adapter_cls._http_route_table = wrapped

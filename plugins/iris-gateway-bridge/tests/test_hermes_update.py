@@ -61,6 +61,7 @@ def test_answer_follows_the_passive_check(hermes, status, available, rollback):
     hermes.status = status
     code, body = ask()
     assert code == 200
+    assert body["bridge"] == {"version": 1}
     assert (body["update_available"], body["rollback_to"]) == (available, rollback)
     assert body["behind"] == status["behind"]
     assert body["update_command"] == "hermes update"
@@ -69,7 +70,15 @@ def test_answer_follows_the_passive_check(hermes, status, available, rollback):
 
 def test_a_refused_caller_starts_no_check(hermes):
     assert ask("denied")[0] == 401
-    assert asyncio.run(mod.handle_update(object(), None)).status == 503
+    missing_auth = asyncio.run(mod.handle_update(object(), None))
+    assert missing_auth.status == 503
+    assert json.loads(missing_auth.text) == {
+        "error": {
+            "message": "Gateway auth check unavailable.",
+            "type": "iris_bridge_error",
+            "code": "auth_check_unavailable",
+        }
+    }
     assert hermes.calls == []
 
 
@@ -77,8 +86,23 @@ def test_a_failed_or_missing_check_is_not_an_answer(hermes, monkeypatch):
     hermes.status = RuntimeError("private detail")
     code, body = ask()
     assert code == 502 and "private detail" not in json.dumps(body)
+    assert body == {
+        "error": {
+            "message": "The Hermes update check failed.",
+            "type": "iris_bridge_error",
+            "code": "update_check_failed",
+        }
+    }
     monkeypatch.setitem(sys.modules, "hermes_cli.source_check", None)
-    assert ask()[0] == 404
+    code_404, body_404 = ask()
+    assert code_404 == 404
+    assert body_404 == {
+        "error": {
+            "message": "This Hermes has no update check.",
+            "type": "iris_bridge_error",
+            "code": "update_check_unavailable",
+        }
+    }
 
 
 def test_route_is_added_once():
@@ -89,3 +113,16 @@ def test_route_is_added_once():
     assert mod.install_routes(Table) and mod.install_routes(Table)
     assert [row[:2] for row in Table()._http_route_table()] == [("GET", "/health"), ("GET", mod.ROUTE)]
     assert not mod.install_routes(None)
+
+
+def test_route_install_is_additive_and_keeps_existing_gateway_route():
+    existing_handler = object()
+
+    class ExistingRouteAdapter(Adapter):
+        def _http_route_table(self):
+            return [("GET", "/health", None), ("GET", mod.ROUTE, existing_handler)]
+
+    assert mod.install_routes(ExistingRouteAdapter)
+    rows = ExistingRouteAdapter()._http_route_table()
+    assert [row[:2] for row in rows] == [("GET", "/health"), ("GET", mod.ROUTE)]
+    assert rows[1][2] is existing_handler
