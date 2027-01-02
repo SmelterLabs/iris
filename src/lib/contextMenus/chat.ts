@@ -13,7 +13,7 @@ import type { FavoriteModel } from '../types';
 import { editableMenuItems, pasteClipboardText } from './editable';
 import { isAbsoluteArtifactPath } from '../artifacts';
 import type { FileExplorerBackend } from '../fileExplorerIpc';
-import { revealMenuItem } from './files';
+import { revealMenuItem, webPageMenuItems } from './files';
 
 export interface ChatMenuActions {
   files?: {
@@ -191,16 +191,19 @@ function askRequestScope(
   });
 }
 
+/** The path an element of the chat carries in a data attribute, or null. */
+function decodePath(encoded: string | undefined): string | null {
+  try {
+    return encoded ? decodeURIComponent(encoded) : null;
+  } catch {
+    return null;
+  }
+}
+
 function linkedPathItems(target: Element, { files, report }: ChatMenuActions): MenuEntry[] {
   const link = target.closest<HTMLElement>('.iris-md :is([data-artifact-path], [data-reveal-path])');
-  const encoded = link?.dataset.artifactPath ?? link?.dataset.revealPath;
-  if (!files || !encoded) return [];
-  let path: string;
-  try {
-    path = decodeURIComponent(encoded);
-  } catch {
-    return [];
-  }
+  const path = decodePath(link?.dataset.artifactPath ?? link?.dataset.revealPath);
+  if (!files || !path) return [];
   const { agentId, hostId, local, base, openFolder } = files;
   const reason = !openFolder
     ? 'Opening the file manager needs the Iris desktop app'
@@ -210,6 +213,7 @@ function linkedPathItems(target: Element, { files, report }: ChatMenuActions): M
         ? 'This relative path needs a project folder'
         : '';
   return [
+    ...webPageMenuItems({ agentId, path, base, local }),
     revealMenuItem({ canReveal: !reason, revealTitle: reason }, async () => {
       if (reason || !openFolder) return;
       try {
@@ -356,14 +360,21 @@ export function registerChatMenus(actions: () => ChatMenuActions): () => void {
       items: ({ element }) => {
         const button = element as HTMLButtonElement;
         const sent = button.matches('[data-sent-file]');
+        const path = decodePath(
+          button.dataset.sentPath ?? button.closest<HTMLElement>('.iris-media-slot')?.dataset.mediaPath,
+        );
+        const files = actions().files;
+        const page = files && path ? webPageMenuItems({ ...files, path }) : [];
         return [
-          {
+          // A web page in a reply already opens in Artifacts, which its own items say.
+          (sent || page.length === 0) && {
             id: 'open-attachment',
             label: sent ? 'Open preview' : 'Open',
             icon: 'eye',
             title: button.title || undefined,
             run: () => button.click(),
           },
+          ...page,
         ];
       },
     },

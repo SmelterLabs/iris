@@ -35,6 +35,8 @@
     type SessionChanges,
   } from '../changes';
   import { changesApi, errorText, type ChangesApi } from '../changesIpc';
+  import { menuTarget } from '../contextMenu.svelte';
+  import { webPageMenu } from '../contextMenus/files';
   import { provideRailTabActions } from '../contextMenus/rightRail';
   import { railRequests } from '../railRequests.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
@@ -370,6 +372,13 @@
     }
   }
 
+  // Plain values: the session and the context are replaced with every piece of a streaming reply.
+  const pageAgentId = $derived(session?.agentId ?? '');
+  const pageIsLocal = $derived(context.sessionIsLocal !== false);
+  /** A click on a changed web page shows its diff; its right-click opens the page itself. */
+  const pageMenu = (path: string, base: string | null) =>
+    webPageMenu({ agentId: pageAgentId, path, base, local: pageIsLocal });
+
   // --- Scratchpad ---
 
   const project = $derived(context.project ?? null);
@@ -657,6 +666,9 @@
                 disabled={opening !== null}
                 onclick={() => void openSessionRow(row)}
                 onkeydown={handleListKeydown}
+                use:menuTarget={row.action === 'deleted' || row.gitFile?.kind === 'deleted'
+                  ? null
+                  : pageMenu(row.openPath, row.openBase)}
               >
                 <span class="iris-change-mark iris-change-mark-{badge.tone}" aria-hidden="true">
                   {badge.letter}
@@ -777,6 +789,7 @@
               disabled={opening !== null}
               onclick={() => void openDiff(file)}
               onkeydown={handleListKeydown}
+              use:menuTarget={file.kind === 'deleted' ? null : pageMenu(file.path, changes?.root ?? null)}
             >
               <span class="iris-change-mark iris-change-mark-{badge.tone}" aria-hidden="true">
                 {badge.letter}

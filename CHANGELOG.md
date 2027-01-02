@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Open a web page where you want it:** right-click an HTML file in a reply, in a message you sent, or in Files, Changes or Environment, and choose **Open in Artifacts** or **Open in browser** (your default browser, in the desktop app, for files on this computer).
+
 ### Fixed
 
 - **Combined app and local gateway updates:** when an update also restarts the local Hermes gateway and that restart fails to start, Iris now surfaces the error in the update result and top deploy banner while rebuilding instead of silently discarding it.

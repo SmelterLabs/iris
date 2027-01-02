@@ -479,6 +479,7 @@
     return fileEntryMenuItems(
       {
         kind: entry.kind,
+        location: { agentId, path: entry.path, base: null, local: isLocal },
         canOpen: canOpen(entry),
         canAttach,
         canReveal,

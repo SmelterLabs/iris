@@ -4483,6 +4483,7 @@
                           class="iris-pill iris-focus-ring inline-flex max-w-full items-center gap-1.5 px-2 py-1 text-scaled-[10.5px]"
                           title={[file.detail, file.path].filter(Boolean).join('\n') || file.name}
                           data-sent-file={file.kind}
+                          data-sent-path={file.kind === 'file' && file.path ? encodeURIComponent(file.path) : undefined}
                           onclick={() => previewSentFile(file)}
                         >
                           <SidebarIcon
